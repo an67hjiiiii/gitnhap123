@@ -24,7 +24,7 @@ DOC_TYPES: dict[str, str] = {
 }
 
 # đổi khi đổi luật: nhãn tự gán với phiên bản cũ được phân loại lại một lần (nhãn người dùng sửa thì giữ)
-DOC_TYPE_VERSION = "doc-type-v5"
+DOC_TYPE_VERSION = "doc-type-v6"
 MIN_SCORE = 4  # dưới ngưỡng này coi là chưa đủ dấu hiệu → "other"
 _CONTRACT_ANCHOR = re.compile(r"\b(ben a|ben b|hop dong (?:mua ban|lao dong|dich vu|kinh te|cung cap|nguyen tac))\b")
 
@@ -44,6 +44,8 @@ _PRIMARY = [
     ("quotation", r"\b(bao gia|chao gia)\b", 10),
     ("minutes", r"\bbien ban\b", 10),
     ("report", r"\bbao cao\b", 10),
+    # "Lecture 2 - SA Drivers": chữ kiến trúc, API trong thân không được lấn át tên bài giảng
+    ("lecture", r"\b(bai giang|giao trinh|lecture)\b", 14),
 ]
 # văn bản của Nhà nước có dấu hiệu riêng; thiếu cả quốc hiệu lẫn "căn cứ" thì điểm "văn bản pháp quy" giảm một nửa
 _STATE = r"\bcong hoa xa hoi chu nghia viet nam\b|\bcan cu\b"

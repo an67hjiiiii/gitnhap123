@@ -47,3 +47,12 @@ def test_cung_mau_khac_gia_khong_bi_coi_la_ban_trung():
     flags = {frozenset((p["a_id"], p["b_id"])): p["numbers_differ"] for p in out["duplicates"]}
     assert flags == {frozenset("ab"): True, frozenset("ac"): False, frozenset("bc"): True}
     assert {d["source_id"] for d in out["docs"] for i in d["issues"] if i["code"] == "duplicate_doc"} == {"a", "c"}
+
+
+@pytest.mark.parametrize("name, body, kind", [
+    ("Lecture 2 - SA Drivers.pdf", "Software Architecture Drivers\n" + "use case API shall FR-01 FR-02 FR-03 NFR-04 PostgreSQL Redis endpoint " * 4, "lecture"),
+    ("Bai_giang_kien_truc.pdf", "Kiến trúc hệ thống\n" + "use case API shall FR-01 FR-02 endpoint " * 4, "lecture"),
+    ("SRS_PayNhanh.md", "Software Requirements Specification\nFR-01 hệ thống shall. Xem lecture note.", "software_spec"),
+])
+def test_ten_bai_giang_thang_tu_ngu_kien_truc(name, body, kind):
+    assert classify_document(name, body) == kind
