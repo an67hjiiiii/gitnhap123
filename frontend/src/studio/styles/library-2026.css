@@ -357,7 +357,7 @@ main.lib .sr{position:absolute;width:1px;height:1px;margin:0;overflow:hidden;cli
 .pv-view{position:relative;min-height:0;overflow:auto;display:grid;place-items:center;padding:20px 20px 76px}
 .pv-view img{max-width:100%;max-height:100%;min-height:0;background:#fff;border-radius:6px;box-shadow:0 0 0 1px rgba(20,60,120,.08),0 18px 40px -22px rgba(20,50,100,.5);opacity:0;transition:opacity .15s}
 .pv-view img.is-ok{opacity:1}
-.pv-view:not(.is-big) img{height:100%;width:auto;object-fit:contain}
+.pv-view:not(.is-big) img{width:auto;height:auto;min-width:0}
 .pv-view.is-big{place-items:start center}.pv-view.is-big img{max-width:none;max-height:none;width:1400px}
 .pv-wait{position:absolute;inset:0;display:grid;place-items:center}
 .pv-err{display:grid;justify-items:center;gap:14px;color:var(--muted)}.pv-err b{font-weight:600}
