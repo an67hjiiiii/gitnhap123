@@ -64,3 +64,11 @@ test('mỗi tài liệu một câu dễ hiểu, lỗi nặng đứng trước, s
     ['d', true, 'Không đọc được, hãy tải lại'], ['a', false, 'Giống b'], ['b', false, 'Giống a'], ['c', false, 'Có đoạn giống a và 1 tệp'], ['e', false, 'Chưa rõ loại tài liệu']]);
   assert.equal(t.length, h.attention);
 });
+
+test('báo giá 103 từ không bị coi là lỗi, kể cả khi máy chủ bản cũ xếp nặng; 3 từ thì báo rõ số từ', () => {
+  const few = n => ({ level: 'high', code: 'too_short', message: `Chỉ đọc được ${n} từ; tệp có thể trống.` });
+  const docs = [doc('gia'), doc('ghi')];
+  const h = libraryHealth(q([['gia', few(103)], ['ghi', few(3)]]), docs);
+  assert.deepEqual(troubles(h, docs).map(x => [x.id, x.text]), [['ghi', 'Chỉ đọc được 3 từ']]);
+  assert.equal(h.short, 1);
+});

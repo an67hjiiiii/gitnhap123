@@ -123,12 +123,14 @@ export const LibraryView: React.FC<Props> = ({ docs, loading = false, workspaceI
   const TAG = { failed: ['is-fail', 'Lỗi nạp', XCircle], quality: ['is-q', 'Chất lượng', AlertTriangle], type: ['is-q', 'Phân loại', HelpCircle] } as const;
   const kinds = docs.reduce<Record<string, number>>((m, d) => { const k = kindOf(d.source_file); m[k] = (m[k] || 0) + 1; return m; }, {});
   const page = shown.slice(0, limit);
+  const parts = KINDS.map(([k, icon]) => { const l = docs.filter(d => kindOf(d.source_file) === k); return { k, icon, n: l.length, chunks: l.reduce((a, d) => a + (d.chunks_count || 0), 0) }; }).filter(p => p.n).sort((a, b) => b.n - a.n);
   const flags = (d: DocumentInfo) => { const v = validity[String(d.id)]; return <>
     {d.classification && <span className={`lib-cls is-${d.classification.toLowerCase()}`}>{CLS[d.classification] ?? d.classification}</span>}
-    {trouble.has(String(d.id)) ? <span className={`lib-flag ${trouble.get(String(d.id))!.bad ? 'is-bad' : 'is-warn'}`} title={trouble.get(String(d.id))!.text}>{trouble.get(String(d.id))!.text}</span>
-      : d.status === 'failed' && <span className="lib-flag is-bad">Không đọc được</span>}
     {v?.status === 'REPLACED' && <span className="lib-flag is-old" title={v.status_note}>Bản cũ</span>}
     {(v?.replaces.length ?? 0) > 0 && v.status !== 'REPLACED' && <span className="lib-flag is-new" title={`Thay thế ${v.replaces.join(', ')}`}>Bản mới</span>}</>; };
+  // tệp cần xem: chỉ một chấm ở góc biểu tượng, rê chuột đọc lý do, bấm mở chi tiết
+  const fileIco = (d: DocumentInfo, size: number) => { const t = trouble.get(String(d.id)); return <span className="lx-fi"><FileIcon name={d.source_file} size={size} />
+    {t && <button type="button" className={`lx-mark${t.bad ? ' is-bad' : ''}`} title={t.text} aria-label={`${titleOf(d.source_file)}: ${t.text}`} onClick={() => setIssuesOpen(true)} />}</span>; };
   const typeBox = (d: DocumentInfo) => { const t = typeOf(d); return canEdit(d)
     ? <select className="lx-type" aria-label={`Loại tài liệu của ${d.source_file}`} value={t} onChange={e => change(d, e.target.value)}>
         {!t && <option value="">Chưa phân loại</option>}{Object.entries(DOC_TYPES).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select>
@@ -185,7 +187,7 @@ export const LibraryView: React.FC<Props> = ({ docs, loading = false, workspaceI
               </button>
               : shown.length === 0 ? <div className="lx-none"><span>Không có tài liệu khớp bộ lọc.</span><button type="button" className="lx-pill is-all" onClick={() => { setQ(''); setKind(''); setType(''); }}>Xóa lọc</button></div>
               : grid ? <ul className="lx-grid">{page.map(d => <li key={String(d.id)} className="lx-it">
-                  <header><FileIcon name={d.source_file} size={21} /><b title={d.source_file}>{titleOf(d.source_file)}</b>{more(d)}</header>
+                  <header>{fileIco(d, 21)}<b title={d.source_file}>{titleOf(d.source_file)}</b>{more(d)}</header>
                   <div className="lx-view"><button type="button" className="lx-open" aria-label={`Mở hồ sơ ${d.source_file}`} onClick={() => onOpenProfile(String(d.id))}><Cover doc={d} type={typeOf(d)} /></button>
                     <button type="button" className="lx-ask" aria-label={`Hỏi về ${d.source_file}`} onClick={() => ask(d)}><MessageSquare size={16} />Hỏi</button></div>
                   <div className="lx-ft">{typeBox(d)}<span title={facts(d)}>{d.chunks_count} đoạn</span></div>
@@ -193,7 +195,7 @@ export const LibraryView: React.FC<Props> = ({ docs, loading = false, workspaceI
                 </li>)}</ul>
               : <><div className="lx-hd" aria-hidden="true"><span /><span>Tên</span><span>Loại</span><span className="lx-n">Đoạn</span><span /></div>
                 <ul className="lx-list">{page.map(d => <li key={String(d.id)}>
-                  <FileIcon name={d.source_file} size={25} />
+                  {fileIco(d, 25)}
                   <div className="lx-nm"><button type="button" className="lx-name" title={d.source_file} onClick={() => onOpenProfile(String(d.id))}>{titleOf(d.source_file)}</button>{flags(d)}<small>{facts(d)}</small></div>
                   <span className="lx-type-w">{typeBox(d)}</span>
                   <span className="lx-n">{d.chunks_count}</span>
@@ -209,16 +211,19 @@ export const LibraryView: React.FC<Props> = ({ docs, loading = false, workspaceI
             <Gauge total={docs.length} warn={list.length - bad} bad={bad} state={!docs.length || h ? 'ready' : healthError ? 'error' : 'wait'} />
             {docs.length > 0 && (healthError ? <button type="button" className="hx2-go" onClick={() => setHealthTry(n => n + 1)}>Không kiểm tra được. Thử lại</button>
               : !h ? <span className="hx2-pill is-idle" role="status">Đang kiểm tra…</span>
-              : !list.length ? <p className="lx-fine" role="status"><CheckCircle2 size={18} />Mọi tài liệu đều dùng tốt</p> : <ul className="lx-leg" role="status">
-                <li className="is-ok"><span className="lx-dot" aria-hidden="true"><CheckCircle2 size={17} /></span><span>Dùng tốt<small>AI đọc được</small></span><b>{docs.length - list.length}</b></li>
-                {list.length > bad && <li className="is-warn"><span className="lx-dot" aria-hidden="true"><AlertTriangle size={17} /></span><span>Nên xem lại<small>Vẫn hỏi được</small></span><b>{list.length - bad}</b></li>}
-                {bad > 0 && <li className="is-bad"><span className="lx-dot" aria-hidden="true"><XCircle size={17} /></span><span>Không đọc được<small>AI chưa dùng được</small></span><b>{bad}</b></li>}
-              </ul>)}
+              : !list.length && <p className="lx-fine" role="status"><CheckCircle2 size={18} />Mọi tài liệu đều dùng tốt</p>)}
           </section>
+          {parts.length > 0 && <section className="lx-parts" aria-label="Trong kho"><h2>Trong kho</h2>
+            <ul>{parts.slice(0, list.length ? 4 : 3).map(p => <li key={p.k}><button type="button" aria-pressed={kind === p.k} onClick={() => setKind(kind === p.k ? '' : p.k)}><span className="lx-dot" aria-hidden="true"><FileIcon name={p.icon} size={21} /></span><span>{p.k}<small>{p.n} tệp</small></span><b>{p.chunks.toLocaleString('vi-VN')} đoạn</b></button></li>)}</ul></section>}
           {list.length > 0 && <section className="lx-todo" aria-label="Tài liệu cần xem">
-            <header><h2>Cần xem</h2><button type="button" onClick={() => setIssuesOpen(true)}>{list.length > 3 ? `Tất cả ${list.length}` : 'Chi tiết'}<ChevronRight size={15} /></button></header>
-            <ul>{list.slice(0, 3).map(t => <li key={t.id}><button type="button" onClick={() => onOpenProfile(t.id)}><FileIcon name={t.name} size={24} /><span><b>{titleOf(t.name)}</b><small className={t.bad ? 'is-bad' : ''}>{t.text}</small></span></button></li>)}</ul>
+            <header><h2>Cần xem</h2><button type="button" onClick={() => setIssuesOpen(true)}>{list.length > (parts.length > 2 ? 2 : 3) ? `Tất cả ${list.length}` : 'Chi tiết'}<ChevronRight size={15} /></button></header>
+            <ul>{list.slice(0, parts.length > 2 ? 2 : 3).map(t => <li key={t.id}><button type="button" onClick={() => onOpenProfile(t.id)}><FileIcon name={t.name} size={24} /><span><b>{titleOf(t.name)}</b><small>{t.text}</small></span></button></li>)}</ul>
           </section>}
+          {!list.length && <div className="lx-cta">
+            <span className="lx-cta-i" aria-hidden="true"><FileIcon name="a.docx" size={34} /><FileIcon name="a.pdf" size={46} /><FileIcon name="a.xlsx" size={34} /><i><MessageSquare size={17} /></i></span>
+            <b>{docs.length ? 'Hỏi cả kho tài liệu' : 'Kho đang trống'}</b><small>{docs.length ? 'Câu trả lời kèm nguồn trích dẫn' : 'Thêm tệp đầu tiên để bắt đầu hỏi'}</small>
+            <button type="button" onClick={() => docs.length ? window.dispatchEvent(new CustomEvent('oq-go', { detail: 'orchestration' })) : fileRef.current?.click()}>{docs.length ? 'Đặt câu hỏi' : 'Tải tệp lên'}</button>
+          </div>}
         </aside>
       </div>
 

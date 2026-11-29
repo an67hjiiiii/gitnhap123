@@ -5,6 +5,8 @@ type Doc = { id: string; name: string; failed: boolean; typed: boolean };
 export type HealthReason = { kind: 'failed' | 'quality' | 'type'; message: string; code?: string };
 export type HealthRow = { id: string; name: string; reasons: HealthReason[] };
 
+const wordsIn = (message: string) => Number(message.match(/(\d+) từ/)?.[1] ?? 0);
+
 export function libraryHealth(q: Quality, docs: Doc[]) {
   const here = new Set(docs.map(d => d.id));
   const pairs = q.duplicates.filter(p => here.has(p.a_id) && here.has(p.b_id));
@@ -28,8 +30,11 @@ export function libraryHealth(q: Quality, docs: Doc[]) {
   const rows: HealthRow[] = [];
   let short = 0;
   for (const d of docs) {
-    const all = issuesOf.get(d.id) ?? [];
-    if (all.some(i => i.code === 'too_short' && i.level === 'low')) short++;
+    const brief = (i: Issue) => i.code === 'too_short' && (i.level === 'low' || wordsIn(i.message) >= 20);
+    const every = issuesOf.get(d.id) ?? [];
+    if (every.some(brief)) short++;
+    // báo giá, thông báo vài chục từ là bình thường, kể cả khi máy chủ bản cũ xếp vào lỗi nặng
+    const all = every.filter(i => !brief(i));
     const reasons: HealthReason[] = [];
     // lỗi lập chỉ mục luôn kèm "không trích được chữ": chỉ nêu một lần; cặp trùng đã có dòng riêng
     if (d.failed) reasons.push({ kind: 'failed', message: all.find(i => i.code === 'no_text')?.message ?? 'Chưa lập chỉ mục được. Hãy tải lại tệp.' });
@@ -61,7 +66,7 @@ export function troubles(h: ReturnType<typeof libraryHealth>, docs: { id: string
     const x = r.reasons[0];
     const near = x.message.split(': ').slice(1).join(': ').split(', ');
     const text = x.kind === 'failed' ? 'Không đọc được, hãy tải lại' : x.kind === 'type' ? 'Chưa rõ loại tài liệu'
-      : x.code === 'no_text' ? 'Không có chữ, có thể là bản scan' : x.code === 'too_short' ? 'Gần như trống' : x.code === 'low_text' ? 'Ít chữ, nhiều ký hiệu'
+      : x.code === 'no_text' ? 'Không có chữ, có thể là bản scan' : x.code === 'too_short' ? `Chỉ đọc được ${wordsIn(x.message)} từ` : x.code === 'low_text' ? 'Ít chữ, nhiều ký hiệu'
       : x.code === 'near_duplicate_docs' && near[0] ? `Có đoạn giống ${bare(near[0])}${near.length > 1 ? ` và ${near.length - 1} tệp` : ''}` : x.message;
     const old = out.get(r.id);
     if (!old || x.kind !== 'type') out.set(r.id, { id: r.id, name: r.name, bad: x.kind === 'failed' || x.code === 'no_text', text });
