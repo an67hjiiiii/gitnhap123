@@ -898,13 +898,24 @@ def build_router(
         )
 
     @router.get("/library-quality")
-    def library_quality(request: Request) -> dict:
+    def library_quality(request: Request, workspace_id: str | None = None) -> dict:
+        """Có workspace_id (thư mục cá nhân): chỉ xét tài liệu của không gian đó, kể cả khi dò trùng."""
         user = current_user(request)
         store = owner_pipeline(user).source_store
+        inside = None
+        if workspace_id:
+            _personal_only(user)
+            with _db() as db:
+                if db.execute(text("SELECT 1 FROM studio_workspaces WHERE workspace_id = :w AND owner_user_id = :o"),
+                              {"w": workspace_id, "o": str(user["user_id"])}).scalar() is None:
+                    raise HTTPException(404, "Không tìm thấy không gian làm việc.")
+                inside = set(db.execute(text("SELECT item_id FROM studio_workspace_items WHERE workspace_id = :w AND item_type = 'source'"),
+                                        {"w": workspace_id}).scalars())
         by_source: dict[str, list] = {}
         for c in store.chunks(None):
-            by_source.setdefault(c.source_id, []).append(c)
-        sources = store.list_sources()
+            if inside is None or c.source_id in inside:
+                by_source.setdefault(c.source_id, []).append(c)
+        sources = [x for x in store.list_sources() if inside is None or x["source_id"] in inside]
         names = {x["source_id"]: x["source_name"] for x in sources}
         pairs = replacement_pairs([(sid, names.get(sid, sid), "\n\n".join(c.text for c in cs)) for sid, cs in by_source.items()])
         return reading.library_quality(sources, by_source, versions=pairs)

@@ -12,18 +12,18 @@ const ago = (iso: string) => {
   return m < 1 ? 'vừa xong' : m < 60 ? `${m} phút trước` : m < 1440 ? `${Math.round(m / 60)} giờ trước` : `${Math.round(m / 1440)} ngày trước`;
 };
 
-export const OverviewActions: React.FC<{ recent: Conv[]; spaceId?: string; onOpenConversation: (id: string) => void; onGo: (t: NavigationTab) => void }> = ({ recent, spaceId, onOpenConversation, onGo }) => {
+export const OverviewActions: React.FC<{ recent: Conv[]; spaceId?: string; workspaceId?: number | string; onOpenConversation: (id: string) => void; onGo: (t: NavigationTab) => void }> = ({ recent, spaceId, workspaceId, onOpenConversation, onGo }) => {
   const [issues, setIssues] = useState<number | null>(null);
   const [pending, setPending] = useState<number | null>(null);
   const [watch, setWatch] = useState<number | null>(null);
   useEffect(() => {
     let alive = true;
-    libraryQuality().then(q => alive && setIssues(q.docs.reduce((n, d) => n + d.issues.filter(i => i.level !== 'low').length, 0) + q.duplicates.length)).catch(() => alive && setIssues(null));
+    libraryQuality().then(q => alive && setIssues(new Set([...q.docs.filter(d => d.issues.some(i => i.level !== 'low')).map(d => d.source_id), ...q.duplicates.flatMap(p => [p.a_id, p.b_id])]).size)).catch(() => alive && setIssues(null));
     getNotifications().then(r => alive && setWatch(r.items.filter(n => n.kind === 'doc_watch' && !n.read).length)).catch(() => alive && setWatch(null));
     if (spaceId) listRequests(spaceId).then(r => alive && setPending(r.to_me.filter(x => x.status === 'PENDING' && x.can_decide).length)).catch(() => alive && setPending(null));
     else setPending(null);
     return () => { alive = false; };
-  }, [spaceId]);
+  }, [spaceId, workspaceId]);
   const last = recent[0];
   const card = (key: string, I: typeof ClipboardList, tone: string, title: string, body: React.ReactNode, cta: string, go: () => void, quiet = false) =>
     <button key={key} type="button" className={`ova-card is-${tone}${quiet ? ' is-quiet' : ''}`} onClick={go}>
@@ -35,7 +35,7 @@ export const OverviewActions: React.FC<{ recent: Conv[]; spaceId?: string; onOpe
         last ? <>“{last.title || 'Không tên'}” · {ago(last.updated_at)}</> : 'Chưa có cuộc trò chuyện nào.',
         last ? 'Mở cuộc trò chuyện' : 'Hỏi câu đầu tiên', () => last ? onOpenConversation(last.conversation_id) : onGo('orchestration'), !last)}
       {card('kb', FileWarning, issues ? 'amber' : 'green', 'Cảnh báo kho',
-        issues === null ? 'Chưa tải được.' : issues ? `${issues} vấn đề: tài liệu trùng, quá ngắn hoặc không đọc được chữ.` : 'Không có vấn đề chất lượng nào.',
+        issues === null ? 'Chưa tải được.' : issues ? `${issues} tài liệu cần xem: trùng nhau, gần như trống hoặc không đọc được chữ.` : 'Không có vấn đề chất lượng nào.',
         'Mở Tài liệu', () => onGo('library'), !issues)}
       {spaceId && card('req', ClipboardList, pending ? 'violet' : 'green', 'Đơn chờ bạn duyệt',
         pending === null ? 'Chưa tải được.' : pending ? `${pending} đơn đang chờ.` : 'Không có đơn nào chờ bạn.',

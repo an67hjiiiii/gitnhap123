@@ -14,7 +14,8 @@ export const NOT_SUPPORTED = 'Chức năng này chưa có trong backend CAP1.';
 // để backend chỉ trả tài liệu, lượt chạy, hội thoại người dùng được phép (luật nằm ở backend app/core/access.py).
 let orgScope: string | null = null;
 export const isOrgId = (ws?: number | string | null): ws is string => typeof ws === 'string' && ws.startsWith('sp_');
-export function setOrgScope(ws?: number | string | null) { orgScope = isOrgId(ws) ? ws : null; }
+let personalWs: string | null = null;
+export function setOrgScope(ws?: number | string | null) { orgScope = isOrgId(ws) ? ws : null; personalWs = typeof ws === 'string' && ws.startsWith('ws_') ? ws : null; }
 
 // Đội tác tử mặc định thống nhất: 11 Agent 3D thật (bộ `office` trong backend app/research/registry.py).
 // Giữ export DOMAIN_PACKS để tương thích kiểu dữ liệu cũ của các công cụ nội bộ.
@@ -276,7 +277,8 @@ export async function getDocuments(ws?: WorkspaceId): Promise<DocumentInfo[]> {
 // Loại tài liệu hệ thống tự nhận khi tải lên (backend ingestion/doc_type.py); người tải lên sửa được.
 export const DOC_TYPES: Record<string, string> = {
   contract: 'Hợp đồng', regulation: 'Quy chế', internal_rules: 'Nội quy', transcript: 'Bảng điểm',
-  legal_doc: 'Văn bản pháp quy', software_spec: 'Đặc tả phần mềm', lecture: 'Bài giảng', internal_policy: 'Chính sách, quy trình nội bộ', other: 'Khác',
+  legal_doc: 'Văn bản pháp quy', software_spec: 'Đặc tả phần mềm', lecture: 'Bài giảng', internal_policy: 'Chính sách, quy trình nội bộ',
+  quotation: 'Báo giá', minutes: 'Biên bản', report: 'Báo cáo', other: 'Khác',
 };
 export const setDocType = (sourceId: string, docType: string) =>
   call<{ source_id: string; doc_type: string }>(`/sources/${encodeURIComponent(sourceId)}/doc-type`, { method: 'PUT', body: JSON.stringify({ doc_type: docType }) });
@@ -816,7 +818,8 @@ export interface LibraryQuality {
 }
 export interface RelatedDoc { source_id: string; source_name: string; score: number; shared_terms: string[] }
 export const relatedDocs = (sourceId: string) => post<{ related: RelatedDoc[] }>('/studio/related', { source_id: sourceId });
-export const libraryQuality = () => call<LibraryQuality>('/studio/library-quality');
+// chỉ xét tài liệu của không gian đang mở (tổ chức: space_id do scoped() gắn)
+export const libraryQuality = () => call<LibraryQuality>(`/studio/library-quality${personalWs ? `?workspace_id=${encodeURIComponent(personalWs)}` : ''}`);
 export interface AdminFeedbackItem { run_id: string; rating: 1 | -1; note: string; created_at: string; user: string; query: string; answer: string; status: string; condition: string }
 // ---------------- Chấm mù nhiều người
 export interface RatingStudy { study_id: string; title: string; code: string; created_at: string; items: number; failed: number; ratings: number; raters: number }

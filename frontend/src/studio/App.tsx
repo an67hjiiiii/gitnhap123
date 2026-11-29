@@ -213,7 +213,7 @@ function DashboardWorkspace({
   // Đội ngũ 11 Agent 3D tự động định tuyến đa ngành, không khóa bộ lọc theo gói Phần mềm cũ
   const isSoftware = false;
 
-  const overviewActions = React.useMemo(() => <OverviewActions recent={conversations} spaceId={inOrg ? String(currentWorkspaceId) : undefined}
+  const overviewActions = React.useMemo(() => <OverviewActions recent={conversations} workspaceId={currentWorkspaceId} spaceId={inOrg ? String(currentWorkspaceId) : undefined}
     onOpenConversation={id => { setActiveConversationId(id); setActiveTab('orchestration'); }} onGo={setActiveTab} />, [conversations, inOrg, currentWorkspaceId]);
   const refreshSequence = useRef(0);
   const selectedWorkspace = useRef(currentWorkspaceId);

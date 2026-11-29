@@ -17,13 +17,16 @@ DOC_TYPES: dict[str, str] = {
     "software_spec": "Đặc tả phần mềm",
     "lecture": "Bài giảng",
     "internal_policy": "Chính sách, quy trình nội bộ",  # P2-2 (20/11): trước đây "Chính sách bảo mật" bị nhận là văn bản pháp quy
+    "quotation": "Báo giá",
+    "minutes": "Biên bản",
+    "report": "Báo cáo",
     "other": "Khác",
 }
 
 # đổi khi đổi luật: nhãn tự gán với phiên bản cũ được phân loại lại một lần (nhãn người dùng sửa thì giữ)
-DOC_TYPE_VERSION = "doc-type-v4"
+DOC_TYPE_VERSION = "doc-type-v5"
 MIN_SCORE = 4  # dưới ngưỡng này coi là chưa đủ dấu hiệu → "other"
-_CONTRACT_ANCHOR = re.compile(r"\b(ben a|ben b|gia tri hop dong|hop dong (?:mua ban|lao dong|dich vu|kinh te|cung cap|nguyen tac))\b")
+_CONTRACT_ANCHOR = re.compile(r"\b(ben a|ben b|hop dong (?:mua ban|lao dong|dich vu|kinh te|cung cap|nguyen tac))\b")
 
 # (nhãn, mẫu, điểm). Tiêu đề (vài dòng đầu) nặng điểm; dấu hiệu trong thân nhẹ hơn và tính tối đa 3 lần mỗi mẫu.
 _TITLE = [
@@ -33,8 +36,14 @@ _TITLE = [
     ("transcript", r"\bbang diem\b|\bket qua hoc tap\b", 6),
     ("legal_doc", r"\b(nghi dinh|thong tu|luat|quyet dinh|nghi quyet|chi thi)\b", 5),
     ("software_spec", r"\b(dac ta|software requirements?|srs|kien truc he thong|thiet ke co so du lieu|thiet ke he thong|technical architecture|system architecture|database design|database schema|architecture|api spec|openapi)\b", 6),
-    ("internal_policy", r"\b(chinh sach|quy trinh|so tay|huong dan noi bo|quy dinh noi bo|cam nang)\b", 6),
+    ("internal_policy", r"\b(chinh sach|quy trinh|so tay|tieu chi\b.{0,40}\bnoi bo|huong dan noi bo|quy dinh noi bo|cam nang)\b", 6),
     ("lecture", r"\b(bai giang|giao trinh|lecture)\b", 6),
+]
+# 29/11: chỉ xét tên tệp và chữ mở đầu dòng đầu, để "theo báo giá", "lập biên bản" trong thân bài không đổi loại của văn bản khác
+_PRIMARY = [
+    ("quotation", r"\b(bao gia|chao gia)\b", 10),
+    ("minutes", r"\bbien ban\b", 10),
+    ("report", r"\bbao cao\b", 10),
 ]
 # văn bản của Nhà nước có dấu hiệu riêng; thiếu cả quốc hiệu lẫn "căn cứ" thì điểm "văn bản pháp quy" giảm một nửa
 _STATE = r"\bcong hoa xa hoi chu nghia viet nam\b|\bcan cu\b"
@@ -94,6 +103,11 @@ def classify_document(source_name: str, text: str) -> str:
         elif re.search(pattern, head):
             # "ket qua hoc tap" ở mục con trong Quy chế không nên ngang hàng với tiêu đề chính
             scores[label] += (weight // 2) if label == "transcript" else weight
+    stem = _fold(source_name.rsplit(".", 1)[0].replace("_", " ").replace("-", " "))
+    first = _fold(next((ln.strip() for ln in text.splitlines() if ln.strip()), ""))
+    for label, pattern, weight in _PRIMARY:
+        if re.search(pattern, stem) or re.match(r"[\W_]*" + pattern, first):
+            scores[label] += weight
     for label, pattern, weight in _BODY:
         scores[label] += weight * min(3, len(re.findall(pattern, body)))
     if scores["legal_doc"] and not re.search(_STATE, body):

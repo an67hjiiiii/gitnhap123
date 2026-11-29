@@ -736,7 +736,7 @@ def library_quality(sources: list[dict], chunks_by_source: dict[str, list], dupl
         sid, chunks = s["source_id"], chunks_by_source.get(s["source_id"]) or []
         if not chunks:
             docs.append({"source_id": sid, "source_name": s["source_name"], "score": 0, "words": 0, "chunks": 0,
-                         "issues": [{"level": "high", "code": "no_text", "message": "Không trích được chữ nào; có thể là bản scan (ảnh) hoặc tệp hỏng. Hệ thống chưa nhận dạng chữ trong ảnh."}]})
+                         "issues": [{"level": "high", "code": "no_text", "message": "Không trích được chữ nào; có thể là bản scan (ảnh) hoặc tệp hỏng. Hãy nạp bản có chữ chọn được."}]})
             continue
         # shortcut: so từng đoạn với mọi đoạn khác (bình phương số đoạn); kho vài nghìn đoạn thì cần chỉ mục MinHash
         others = [c for oid, och in chunks_by_source.items() if oid != sid and frozenset((sid, oid)) not in versions for c in och]

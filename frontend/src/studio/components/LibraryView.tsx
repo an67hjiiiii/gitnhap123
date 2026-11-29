@@ -3,6 +3,7 @@
 import { FileIcon } from './FileIcon';
 import React, { useMemo, useRef, useState } from 'react';
 import { Activity, AlertTriangle, ArrowUpRight, CheckCircle2, Copy, FileDiff, FileSearch, Globe, HardDrive, HelpCircle, History, XCircle, FileText, Filter, GitCompareArrows, Library, Search, Upload } from 'lucide-react';
+import { libraryHealth } from '../utils/libraryHealth';
 import { Classification, DOC_TYPES, OrgTerms, setDocType, libraryQuality, LibraryQuality, documentValidity, DocValidity, WorkspaceId } from '../services/api';
 import type { DocumentInfo } from '../types';
 import { ToolHeader } from './analysis/shared';
@@ -45,18 +46,20 @@ export const LibraryView: React.FC<Props> = ({ docs, loading = false, workspaceI
   const [drag, setDrag] = useState(false);
   // Sức khỏe kho (Đợt 7): số thật từ máy chủ (kiểm tra chất lượng, luật hiệu lực văn bản), không ước tính
   const [health, setHealth] = useState<LibraryQuality | null>(null);
+  const [healthError, setHealthError] = useState(false);
+  const [healthTry, setHealthTry] = useState(0);
+  const [allRows, setAllRows] = useState(false);
   const [validity, setValidity] = useState<Record<string, DocValidity>>({});
   const idsKey = docs.map(d => String(d.id)).join(',');
   React.useEffect(() => {
     if (!docs.length) { setHealth(null); setValidity({}); return; }
     let alive = true;
-    libraryQuality().then(q => alive && setHealth(q)).catch(() => alive && setHealth(null));
+    setHealth(null); setHealthError(false); setAllRows(false);
+    libraryQuality().then(q => alive && setHealth(q)).catch(() => alive && setHealthError(true));
     documentValidity(docs.slice(0, 60).map(d => String(d.id))).then(r => alive && setValidity(Object.fromEntries(r.documents.map(x => [x.source_id, x])))).catch(() => undefined);
     return () => { alive = false; };
-  }, [idsKey]);
-  const failed = docs.filter(d => d.status === 'failed').length;
+  }, [idsKey, workspaceId, healthTry]);
   const replaced = Object.values(validity).filter(v => v.status === 'REPLACED').length;
-  const issues = (health?.docs ?? []).flatMap(d => d.issues.filter(i => i.level !== 'low').map(i => ({ name: d.source_name, id: d.source_id, msg: i.message })));
   const upload = async (list?: FileList | File[] | null) => {
     const files = Array.from(list ?? []); if (!files.length) return; setUploading(true); setError('');
     const errors: string[] = [];
@@ -125,30 +128,33 @@ export const LibraryView: React.FC<Props> = ({ docs, loading = false, workspaceI
         </section>
 
         {docs.length > 0 && (() => {
-          const dups = health?.duplicates ?? [];
-          const unknown = (counts.none || 0) + (counts.other || 0);
-          const total = health ? issues.length + dups.length + failed + unknown : null;
+          const h = health && libraryHealth(health, docs.map(d => ({ id: String(d.id), name: d.source_file, failed: d.status === 'failed', typed: Boolean(typeOf(d)) })));
           const stats = [
-            { n: health ? issues.length : null, label: 'Vấn đề chất lượng', tone: issues.length ? 'warn' : 'ok', Icon: AlertTriangle },
-            { n: health ? dups.length : null, label: 'Cặp có thể trùng', tone: dups.length ? 'warn' : 'ok', Icon: Copy },
-            { n: failed, label: 'Lỗi lập chỉ mục', tone: failed ? 'bad' : 'ok', Icon: XCircle },
-            { n: unknown, label: 'Chưa rõ loại', tone: unknown ? 'warn' : 'ok', Icon: HelpCircle },
-            { n: replaced, label: 'Bản đã bị thay thế', tone: replaced ? 'info' : 'ok', Icon: History },
+            { n: h ? h.quality : null, label: 'Vấn đề chất lượng', tone: 'warn', Icon: AlertTriangle },
+            { n: h ? h.duplicates.length : null, label: 'Cặp có thể trùng', tone: 'warn', Icon: Copy },
+            { n: docs.filter(d => d.status === 'failed').length, label: 'Lỗi lập chỉ mục', tone: 'bad', Icon: XCircle },
+            { n: docs.filter(d => !typeOf(d)).length, label: 'Chưa phân loại', tone: 'warn', Icon: HelpCircle },
+            { n: replaced, label: 'Bản đã bị thay thế', tone: 'info', Icon: History },
           ];
+          const rows = h ? (allRows ? h.rows : h.rows.slice(0, 4)) : [];
+          const dups = h ? (allRows ? h.duplicates : h.duplicates.slice(0, 3)) : [];
+          const hidden = h ? h.rows.length - rows.length + h.duplicates.length - dups.length : 0;
+          const TAG = { failed: ['is-fail', 'Lỗi nạp', XCircle], quality: ['is-q', 'Chất lượng', AlertTriangle], type: ['is-q', 'Phân loại', HelpCircle] } as const;
           return <section className="dz-card lib-health hx2" aria-label="Sức khỏe kho tài liệu">
             <header className="hx2-head">
               <span className="hx2-ico" aria-hidden="true"><Activity size={18} /></span>
-              <span className="hx2-title"><b>Sức khỏe kho</b><small>Kiểm tra trên {docs.length} tài liệu · cập nhật khi danh sách thay đổi</small></span>
-              <span className={`hx2-pill is-${total === null ? 'idle' : total ? 'warn' : 'ok'}`}>
-                {total === null ? 'Đang kiểm tra…' : total ? `${total} mục cần xem` : <><CheckCircle2 size={14} />Ổn định</>}</span>
+              <span className="hx2-title"><b>Sức khỏe kho</b><small>{docs.length} tài liệu của không gian đang mở</small></span>
+              {healthError ? <button type="button" className="hx2-go" onClick={() => setHealthTry(n => n + 1)}>Không kiểm tra được. Thử lại</button>
+                : <span className={`hx2-pill is-${!h ? 'idle' : h.attention ? 'warn' : 'ok'}`} role="status">
+                {!h ? 'Đang kiểm tra…' : h.attention ? `${h.attention}/${docs.length} tài liệu cần xem` : <><CheckCircle2 size={14} />Ổn định</>}</span>}
             </header>
             <div className="hx2-stats">
-              {stats.map(({ n, label, tone, Icon }) => <div key={label} className={`hx2-stat is-${n === null ? 'idle' : tone}`}>
+              {stats.map(({ n, label, tone, Icon }) => <div key={label} className={`hx2-stat is-${n === null ? 'idle' : n ? tone : 'ok'}`}>
                 <span className="hx2-stat-ico" aria-hidden="true">{n === 0 ? <CheckCircle2 size={15} /> : <Icon size={15} />}</span>
-                <b>{n === null ? '…' : n}</b><small>{label}</small></div>)}
+                <b>{n === null ? (healthError ? '–' : '…') : n}</b><small>{label}</small></div>)}
             </div>
-            {(issues.length > 0 || dups.length > 0) && <ul className="hx2-list">
-              {dups.slice(0, 3).map(d => <li key={d.a_id + d.b_id} className="hx2-row">
+            {(rows.length > 0 || dups.length > 0) && <ul className="hx2-list">
+              {dups.map(d => <li key={d.a_id + d.b_id} className="hx2-row">
                 <span className="hx2-tag is-dup"><Copy size={13} />Trùng</span>
                 <div className="hx2-body">
                   <div className="hx2-pair"><span className="hx2-doc"><FileIcon name={d.a} size={18} /><span>{d.a}</span></span>
@@ -158,15 +164,17 @@ export const LibraryView: React.FC<Props> = ({ docs, loading = false, workspaceI
                 </div>
                 <span className="hx2-meter" title={`Giống nhau ${Math.round(d.score * 100)}%`}><i style={{ width: `${Math.round(d.score * 100)}%` }} /><em>{Math.round(d.score * 100)}%</em></span>
               </li>)}
-              {issues.slice(0, 4).map((i, k) => <li key={k} className="hx2-row">
-                <span className="hx2-tag is-q"><AlertTriangle size={13} />Chất lượng</span>
+              {rows.map(r => { const [cls, label, Icon] = TAG[r.reasons[0].kind]; return <li key={r.id} className="hx2-row">
+                <span className={`hx2-tag ${cls}`}><Icon size={13} />{label}</span>
                 <div className="hx2-body">
-                  <span className="hx2-doc"><FileIcon name={i.name} size={18} /><span>{i.name}</span></span>
-                  <small>{i.msg}</small>
+                  <span className="hx2-doc"><FileIcon name={r.name} size={18} /><span>{r.name}</span></span>
+                  {r.reasons.map(x => <small key={x.message}>{x.message}</small>)}
                 </div>
-                <button type="button" className="hx2-go" onClick={() => onOpenProfile(i.id)}>Xem hồ sơ<ArrowUpRight size={14} /></button>
-              </li>)}
+                <button type="button" className="hx2-go" onClick={() => onOpenProfile(r.id)}>Xem hồ sơ<ArrowUpRight size={14} /></button>
+              </li>; })}
             </ul>}
+            {(hidden > 0 || allRows) && <button type="button" className="hx2-go hx2-more" aria-expanded={allRows} onClick={() => setAllRows(v => !v)}>{allRows ? 'Thu gọn' : `Xem thêm ${hidden} mục`}</button>}
+            {h && h.short > 0 && <p className="hx2-note">{h.short} tài liệu ngắn (dưới 150 từ). Dùng bình thường, không cần sửa.</p>}
           </section>;
         })()}
 

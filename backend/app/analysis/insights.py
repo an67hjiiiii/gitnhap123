@@ -161,8 +161,10 @@ def quality_report(chunks, other_chunks) -> dict:
     text = _doc_text(chunks)
     words = len(text.split())
     issues = []
-    if words < 150:
-        issues.append({"level": "high", "code": "too_short", "message": f"Tài liệu chỉ có {words} từ; quá ít để trả lời câu hỏi chi tiết."})
+    if words < 20:
+        issues.append({"level": "high", "code": "too_short", "message": f"Chỉ đọc được {words} từ; tệp có thể trống, là bản scan hoặc trích chữ chưa đủ."})
+    elif words < 150:  # báo giá, biên bản, thông báo ngắn là bình thường: ghi chú nhẹ, không phải lỗi
+        issues.append({"level": "low", "code": "too_short", "message": f"Tài liệu ngắn ({words} từ); chỉ trả lời được những gì có trong đó."})
     bad = text.count("�") + len(re.findall(r"[ÃÂÆ][\x80-\xbf]", text))
     if bad:
         issues.append({"level": "high", "code": "encoding", "message": f"Có {bad} ký tự lỗi mã hóa (ví dụ “�”); nên lưu lại tệp dạng UTF-8 rồi nạp lại."})

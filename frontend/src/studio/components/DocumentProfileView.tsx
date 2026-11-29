@@ -378,11 +378,11 @@ function LibraryPanel({ onClose, onOpen }: { onClose: () => void; onOpen: (id: s
   const [error, setError] = useState<string | null>(null);
   useEffect(() => { libraryQuality().then(setData).catch(e => setError(e.message)); }, []);
   return <section className="dz-card dp-lib">
-    <header><h3><Library size={16} />Kiểm tra cả kho tài liệu</h3><button className="icon-btn is-sm" onClick={onClose} aria-label="Đóng"><X size={15} /></button></header>
-    {error ? <p className="note is-error">{error}</p> : !data ? <p className="muted-line"><span className="spin is-dark" />Đang đọc toàn bộ kho…</p> : <>
+    <header><h3><Library size={16} />Kiểm tra tài liệu của không gian</h3><button className="icon-btn is-sm" onClick={onClose} aria-label="Đóng"><X size={15} /></button></header>
+    {error ? <p className="note is-error">{error}</p> : !data ? <p className="muted-line"><span className="spin is-dark" />Đang đọc tài liệu…</p> : <>
       <div className="dp-kpis is-4">
         <div><b>{data.documents}</b><span>tài liệu</span></div>
-        <div className={data.with_issues ? 'is-mid' : 'is-ok'}><b>{data.with_issues}</b><span>có vấn đề</span></div>
+        <div className={data.docs.some(d => d.issues.some(i => i.level !== 'low')) ? 'is-mid' : 'is-ok'}><b>{data.docs.filter(d => d.issues.some(i => i.level !== 'low')).length}</b><span>cần xem</span></div>
         <div className={data.duplicates.length ? 'is-no' : 'is-ok'}><b>{data.duplicates.length}</b><span>cặp trùng nhau</span></div>
         <div className={data.docs.some(d => d.chunks === 0) ? 'is-no' : 'is-ok'}><b>{data.docs.filter(d => d.chunks === 0).length}</b><span>không đọc được chữ</span></div>
       </div>
@@ -394,7 +394,7 @@ function LibraryPanel({ onClose, onOpen }: { onClose: () => void; onOpen: (id: s
           <td>{d.issues.length === 0 ? <span className="is-muted">Không có</span> : <ul className="dp-issues">{d.issues.map(i => <li key={i.code} className={`is-${i.level}`}><span>{LEVEL[i.level]}</span>{i.message}</li>)}</ul>}</td>
         </tr>)}
       </tbody></table></div>
-      <p className="tl-note">Chạy tại máy. Hệ thống chưa nhận dạng chữ trong ảnh (OCR), nên bản scan được báo là "không đọc được chữ" thay vì "mờ".</p>
+      <p className="tl-note">Chạy tại máy. Tệp PDF chỉ có ảnh quét được báo là "không đọc được chữ".</p>
     </>}
   </section>;
 }
