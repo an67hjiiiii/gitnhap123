@@ -131,7 +131,7 @@ export const LibraryView: React.FC<Props> = ({ docs, loading = false, workspaceI
           const h = health && libraryHealth(health, docs.map(d => ({ id: String(d.id), name: d.source_file, failed: d.status === 'failed', typed: Boolean(typeOf(d)) })));
           const stats = [
             { n: h ? h.quality : null, label: 'Vấn đề chất lượng', tone: 'warn', Icon: AlertTriangle },
-            { n: h ? h.duplicates.length : null, label: 'Cặp có thể trùng', tone: 'warn', Icon: Copy },
+            { n: h ? h.duplicates.length : null, label: 'Nhóm có thể trùng', tone: 'warn', Icon: Copy },
             { n: docs.filter(d => d.status === 'failed').length, label: 'Lỗi lập chỉ mục', tone: 'bad', Icon: XCircle },
             { n: docs.filter(d => !typeOf(d)).length, label: 'Chưa phân loại', tone: 'warn', Icon: HelpCircle },
             { n: replaced, label: 'Bản đã bị thay thế', tone: 'info', Icon: History },
@@ -154,12 +154,11 @@ export const LibraryView: React.FC<Props> = ({ docs, loading = false, workspaceI
                 <b>{n === null ? (healthError ? '–' : '…') : n}</b><small>{label}</small></div>)}
             </div>
             {(rows.length > 0 || dups.length > 0) && <ul className="hx2-list">
-              {dups.map(d => <li key={d.a_id + d.b_id} className="hx2-row">
+              {dups.map(d => <li key={d.key} className="hx2-row">
                 <span className="hx2-tag is-dup"><Copy size={13} />Trùng</span>
                 <div className="hx2-body">
-                  <div className="hx2-pair"><span className="hx2-doc"><FileIcon name={d.a} size={18} /><span>{d.a}</span></span>
-                    <span className="hx2-vs" aria-hidden="true">≈</span>
-                    <span className="hx2-doc"><FileIcon name={d.b} size={18} /><span>{d.b}</span></span></div>
+                  <div className="hx2-pair">{d.names.slice(0, 4).map((n, k) => <React.Fragment key={`${n}-${k}`}>{k > 0 && <span className="hx2-vs" aria-hidden="true">≈</span>}
+                    <span className="hx2-doc"><FileIcon name={n} size={18} /><span>{n}</span></span></React.Fragment>)}{d.names.length > 4 && <small>và {d.names.length - 4} tài liệu khác</small>}</div>
                   <small>Nội dung giống nhau {Math.round(d.score * 100)}%. Nên giữ một bản hoặc đánh dấu bản cũ đã bị thay thế.</small>
                 </div>
                 <span className="hx2-meter" title={`Giống nhau ${Math.round(d.score * 100)}%`}><i style={{ width: `${Math.round(d.score * 100)}%` }} /><em>{Math.round(d.score * 100)}%</em></span>
@@ -174,6 +173,7 @@ export const LibraryView: React.FC<Props> = ({ docs, loading = false, workspaceI
               </li>; })}
             </ul>}
             {(hidden > 0 || allRows) && <button type="button" className="hx2-go hx2-more" aria-expanded={allRows} onClick={() => setAllRows(v => !v)}>{allRows ? 'Thu gọn' : `Xem thêm ${hidden} mục`}</button>}
+            {h && h.template > 0 && <p className="hx2-note">{h.template} tài liệu cùng mẫu nhưng khác số liệu. Không phải bản trùng, hãy giữ cả.</p>}
             {h && h.short > 0 && <p className="hx2-note">{h.short} tài liệu ngắn (dưới 150 từ). Dùng bình thường, không cần sửa.</p>}
           </section>;
         })()}

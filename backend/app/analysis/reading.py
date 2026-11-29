@@ -723,13 +723,21 @@ def library_quality(sources: list[dict], chunks_by_source: dict[str, list], dupl
     norms = {sid: (sum(v * v for v in vec.values()) ** 0.5) or 1.0 for sid, vec in vectors.items()}
     sids = sorted(vectors)
     pairs = []
+
+    def numbers(sid: str) -> set[str]:
+        return {n for c in chunks_by_source[sid] for n in re.findall(r"[0-9]+(?:[.,][0-9]+)*", c.text)}
+
     for i, a in enumerate(sids):
         for b in sids[i + 1:]:
             score = sum(vectors[a][t] * vectors[b][t] for t in set(vectors[a]) & set(vectors[b])) / (norms[a] * norms[b])
             if score >= duplicate_at and frozenset((a, b)) not in versions:
-                pairs.append({"a": names.get(a, a), "b": names.get(b, b), "a_id": a, "b_id": b, "score": round(score, 3)})
+                pairs.append({"a": names.get(a, a), "b": names.get(b, b), "a_id": a, "b_id": b, "score": round(score, 3),
+                              # vector bỏ qua con số: hai báo giá cùng mẫu khác giá không phải bản trùng
+                              "numbers_differ": numbers(a) != numbers(b)})
     twin = {}
     for p in pairs:
+        if p["numbers_differ"]:
+            continue
         twin.setdefault(p["a_id"], []).append(p["b"]); twin.setdefault(p["b_id"], []).append(p["a"])
     docs = []
     for s in sources:

@@ -35,3 +35,22 @@ test('cặp trùng: hai tài liệu, không lặp lại thành vấn đề chấ
   const h = libraryHealth(q([['a', dup, near], ['b', dup]], [{ a: 'a', b: 'b', a_id: 'a', b_id: 'b', score: 1 }]), [doc('a'), doc('b')]);
   assert.deepEqual([h.attention, h.rows.length, h.duplicates.length], [2, 0, 1]);
 });
+
+const pair = (a, b, o = {}) => ({ a, b, a_id: a, b_id: b, score: 1, ...o });
+
+test('6 bản giống nhau là 1 nhóm, không phải 15 cặp', () => {
+  const ids = ['a', 'b', 'c', 'd', 'e', 'f'];
+  const h = libraryHealth(q(ids.map(i => [i]), ids.flatMap((a, i) => ids.slice(i + 1).map(b => pair(a, b)))), ids.map(i => doc(i)));
+  assert.deepEqual([h.duplicates.length, h.duplicates[0].names.length, h.attention], [1, 6, 6]);
+});
+
+test('hai nhóm rời được nối khi có cặp bắc cầu', () => {
+  const h = libraryHealth(q([['a'], ['b'], ['c'], ['d']], [pair('a', 'b'), pair('c', 'd'), pair('b', 'c')]), ['a', 'b', 'c', 'd'].map(i => doc(i)));
+  assert.deepEqual([h.duplicates.length, h.duplicates[0].names.length], [1, 4]);
+});
+
+test('cùng mẫu khác số liệu không phải bản trùng', () => {
+  const near = { level: 'medium', code: 'near_duplicate_docs', message: 'x' };
+  const h = libraryHealth(q([['a', near], ['b', near]], [pair('a', 'b', { numbers_differ: true })]), [doc('a'), doc('b')]);
+  assert.deepEqual([h.attention, h.duplicates.length, h.template], [0, 0, 2]);
+});

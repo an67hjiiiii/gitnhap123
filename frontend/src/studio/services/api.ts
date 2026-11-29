@@ -813,11 +813,16 @@ export async function exportDocx(markdown: string, template?: DocxTemplatePayloa
 export interface QualityIssue { level: 'high' | 'medium' | 'low'; code: string; message: string }
 export interface LibraryQuality {
   documents: number; with_issues: number;
-  duplicates: { a: string; b: string; a_id: string; b_id: string; score: number }[];
+  duplicates: { a: string; b: string; a_id: string; b_id: string; score: number; numbers_differ?: boolean }[];
   docs: { source_id: string; source_name: string; score: number; words: number; chunks: number; issues: QualityIssue[] }[];
 }
 export interface RelatedDoc { source_id: string; source_name: string; score: number; shared_terms: string[] }
 export const relatedDocs = (sourceId: string) => post<{ related: RelatedDoc[] }>('/studio/related', { source_id: sourceId });
+/** Cảnh báo thật sự cần xem; trùng đoạn của cặp đã nêu ở duplicates thì không nhắc lại. */
+export const realIssues = (q: LibraryQuality, d: LibraryQuality['docs'][number]) => {
+  const paired = q.duplicates.some(p => p.a_id === d.source_id || p.b_id === d.source_id);
+  return d.issues.filter(i => i.level !== 'low' && !(paired && /^(near_)?duplicate_doc/.test(i.code)));
+};
 // chỉ xét tài liệu của không gian đang mở (tổ chức: space_id do scoped() gắn)
 export const libraryQuality = () => call<LibraryQuality>(`/studio/library-quality${personalWs ? `?workspace_id=${encodeURIComponent(personalWs)}` : ''}`);
 export interface AdminFeedbackItem { run_id: string; rating: 1 | -1; note: string; created_at: string; user: string; query: string; answer: string; status: string; condition: string }

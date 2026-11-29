@@ -16,7 +16,7 @@ import {
   Send,
   ShieldCheck,
 } from 'lucide-react';
-import { getNotifications, libraryQuality, listRequests, OrgNotification, OrgRequest } from '../services/api';
+import { getNotifications, libraryQuality, realIssues, listRequests, OrgNotification, OrgRequest } from '../services/api';
 import type { NavigationTab } from '../types';
 import '../styles/results-hub.css';
 
@@ -101,8 +101,7 @@ export const ResultsHub: React.FC<{
               }),
             );
           (q?.docs ?? []).forEach((d) =>
-            d.issues
-              .filter((i) => i.level !== 'low')
+            realIssues(q!, d)
               .forEach((i, k) =>
                 out.push({
                   id: `${d.source_id}-${k}`,
@@ -114,7 +113,7 @@ export const ResultsHub: React.FC<{
                 }),
               ),
           );
-          (q?.duplicates ?? []).forEach((dup) =>
+          (q?.duplicates ?? []).filter((dup) => !dup.numbers_differ).forEach((dup) =>
             out.push({
               id: `dup-${dup.a_id}-${dup.b_id}`,
               kind: 'quality',

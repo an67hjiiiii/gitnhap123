@@ -2,7 +2,7 @@
 // Mỗi thẻ dẫn tới đúng chỗ xử lý; số lấy từ máy chủ; không có gì thì thẻ nói rõ "không có", không bịa.
 import React, { useEffect, useState } from 'react';
 import { ArrowRight, ClipboardList, FileWarning, GitCompareArrows, MessageSquareText } from 'lucide-react';
-import { getNotifications, libraryQuality, listRequests } from '../services/api';
+import { getNotifications, libraryQuality, listRequests, realIssues } from '../services/api';
 import type { NavigationTab } from '../types';
 import { serverDate } from '../utils/time';
 
@@ -18,7 +18,7 @@ export const OverviewActions: React.FC<{ recent: Conv[]; spaceId?: string; works
   const [watch, setWatch] = useState<number | null>(null);
   useEffect(() => {
     let alive = true;
-    libraryQuality().then(q => alive && setIssues(new Set([...q.docs.filter(d => d.issues.some(i => i.level !== 'low')).map(d => d.source_id), ...q.duplicates.flatMap(p => [p.a_id, p.b_id])]).size)).catch(() => alive && setIssues(null));
+    libraryQuality().then(q => alive && setIssues(new Set([...q.docs.filter(d => realIssues(q, d).length > 0).map(d => d.source_id), ...q.duplicates.filter(p => !p.numbers_differ).flatMap(p => [p.a_id, p.b_id])]).size)).catch(() => alive && setIssues(null));
     getNotifications().then(r => alive && setWatch(r.items.filter(n => n.kind === 'doc_watch' && !n.read).length)).catch(() => alive && setWatch(null));
     if (spaceId) listRequests(spaceId).then(r => alive && setPending(r.to_me.filter(x => x.status === 'PENDING' && x.can_decide).length)).catch(() => alive && setPending(null));
     else setPending(null);

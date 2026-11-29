@@ -386,7 +386,7 @@ function LibraryPanel({ onClose, onOpen }: { onClose: () => void; onOpen: (id: s
         <div className={data.duplicates.length ? 'is-no' : 'is-ok'}><b>{data.duplicates.length}</b><span>cặp trùng nhau</span></div>
         <div className={data.docs.some(d => d.chunks === 0) ? 'is-no' : 'is-ok'}><b>{data.docs.filter(d => d.chunks === 0).length}</b><span>không đọc được chữ</span></div>
       </div>
-      {data.duplicates.length > 0 && <p className="note is-warn"><AlertTriangle size={15} />{data.duplicates.map(p => `${p.a} ≈ ${p.b} (${Math.round(p.score * 100)}%)`).join('; ')}. Nên giữ một bản để câu trả lời không bị lặp nguồn.</p>}
+      {data.duplicates.length > 0 && <p className="note is-warn"><AlertTriangle size={15} />{data.duplicates.map(p => `${p.a} ≈ ${p.b} (${Math.round(p.score * 100)}%${p.numbers_differ ? ', khác số liệu, không phải bản trùng' : ''})`).join('; ')}. Nên giữ một bản để câu trả lời không bị lặp nguồn.</p>}
       <div className="tbl tv-table"><table><thead><tr><th>Tài liệu</th><th>Điểm</th><th>Vấn đề</th></tr></thead><tbody>
         {data.docs.map(d => <tr key={d.source_id}>
           <td><button type="button" className="dp-link" onClick={() => onOpen(d.source_id, d.source_name)} disabled={!d.chunks}>{d.source_name}</button><small className="dp-ctx">{d.words.toLocaleString('vi-VN')} từ · {d.chunks} đoạn</small></td>

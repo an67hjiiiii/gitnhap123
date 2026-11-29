@@ -36,3 +36,14 @@ def test_giao_dien_va_may_chu_cung_danh_sach_loai():
     ts = (Path(__file__).parents[2] / "frontend/src/studio/services/api.ts").read_text(encoding="utf-8")
     block = ts.split("export const DOC_TYPES", 1)[1].split("};", 1)[0]
     assert dict(re.findall(r"(\w+): '([^']+)'", block)) == DOC_TYPES
+
+
+def test_cung_mau_khac_gia_khong_bi_coi_la_ban_trung():
+    from app.analysis.reading import library_quality
+    base = "BÁO GIÁ máy in văn phòng gồm vận chuyển lắp đặt bảo hành tận nơi cho khách hàng đơn giá {} đồng thanh toán chuyển khoản"
+    gia = {"a": "5.000.000", "b": "6.500.000", "c": "5.000.000"}
+    out = library_quality([{"source_id": x, "source_name": f"{x}.pdf"} for x in gia],
+                          {x: [SourceChunk(f"{x}_c0", x, f"{x}.pdf", base.format(g), 0)] for x, g in gia.items()})
+    flags = {frozenset((p["a_id"], p["b_id"])): p["numbers_differ"] for p in out["duplicates"]}
+    assert flags == {frozenset("ab"): True, frozenset("ac"): False, frozenset("bc"): True}
+    assert {d["source_id"] for d in out["docs"] for i in d["issues"] if i["code"] == "duplicate_doc"} == {"a", "c"}
