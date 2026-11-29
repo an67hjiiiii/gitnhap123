@@ -21,7 +21,7 @@ MAX_STEPS = 15
 
 
 # Số thứ tự cấu trúc ("Điều 10", "Mục 8", dòng "2." / "a)") không phải con số của quy định.
-_STRUCTURE = re.compile(r"\b(?:điều|mục|khoản|chương|phần)\s+\d+[a-zđ]?\b|^\s*#*\s*(?:\d{1,2}|[a-zđ])[.)](?=\s)",
+_STRUCTURE = re.compile(r"\b(?:điều|mục|khoản|chương|phần)\s+\d+[a-zđ]?(?:\.\d+[a-zđ]?)*\b|^\s*#*\s*(?:\d{1,2}|[a-zđ])[.)](?=\s)",
                         re.IGNORECASE | re.MULTILINE)
 
 
@@ -114,11 +114,40 @@ def _num(v: str) -> float:
     return float(v.replace(",", "."))
 
 
+def _exclusion_verdict(head: str, folded_case: str) -> str | None:
+    """Loại trừ: MỘT số rơi vào ngưỡng là không đạt; chỉ đạt khi tình huống nói về mọi mục ("mọi học phần từ 6,0")."""
+    from app.retrieval.hybrid import fold
+    m = _THRESH.search(head)
+    if not m or len(_THRESH.findall(head)) > 1:
+        return None
+    words = [w for w in re.findall(r"[a-z]+", fold(m.group("label"))) if len(w) > 1]
+    if not words:
+        return None
+    key = r"\s+".join(words[-2:])
+    hits = list(re.finditer(key + r"[^\d;]{0,25}?(\d+(?:[.,]\d+)?)", folded_case))
+    if not hits or any(re.search(r"\b(khong|chua)\b", folded_case[max(0, h.start() - 20):h.end()]) for h in hits):
+        return None
+    target, op = _num(m.group("num")), _OPS[m.group("op").lower()]
+    bad = {">=": lambda v: v >= target, ">": lambda v: v > target, "<": lambda v: v < target, "<=": lambda v: v <= target}[op]
+    if any(bad(_num(h.group(1))) for h in hits):
+        return "NOT_MET"
+    return "MET" if re.search(r"\b(moi|tat ca|cac|thap nhat)\s+(?:diem\s+)?" + key, folded_case) else "UNKNOWN"
+
+
 def numeric_verdict(condition: str, case: str) -> str | None:
     from app.retrieval.hybrid import fold
     folded_case = fold(case)
-    if re.search(r"\bkhong\b|\bchua\b|\bcam\b", fold(condition)):
-        return None  # điều kiện phủ định hoặc loại trừ ("không được xét nếu…"): không so số, giữ nhận định ban đầu
+    folded_cond = fold(condition)
+    # điều kiện loại trừ "có học phần dưới 5,0 ... không được xét": so vế ngưỡng đứng trước chữ "không" rồi đảo kết quả
+    # (28/11: trước đây bỏ qua nên ca 4,8 < 5,0 ra "chưa rõ" thay vì "không đạt")
+    excl = re.search(r"\b(khong duoc|khong du|bi loai|khong xet)\b", folded_cond)
+    if excl:
+        head = condition[:excl.start()]  # fold giữ nguyên độ dài chuỗi (chỉ bỏ dấu) nên vị trí khớp với bản gốc
+        if not head.strip() or re.search(r"\bkhong\b|\bchua\b|\bcam\b", fold(head)):
+            return None
+        return _exclusion_verdict(head, folded_case)
+    if re.search(r"\bkhong\b|\bchua\b|\bcam\b", folded_cond):
+        return None  # phủ định khác: không so số, giữ nhận định ban đầu
     results = []
     for clause in _CLAUSE_SPLIT.split(condition):
         m = _THRESH.search(clause)
@@ -187,7 +216,9 @@ async def check_conditions(provider, question: str, case: str, evidence: list[So
         "MET if the case clearly satisfies it, NOT_MET if the case clearly violates it, UNKNOWN if the case does not say. "
         "case_fact must quote what the CASE says about that condition, or be empty. Conditions are rules written in the "
         "RULE EVIDENCE; never turn facts from the CASE into conditions. Do not invent facts or conditions. "
-        "List at most 6 conditions, only rules that directly decide the QUESTION (skip unrelated rules such as discipline or sales targets). "
+        "List at most 6 conditions, only rules that directly decide the QUESTION (skip unrelated rules such as discipline or sales targets, "
+        "and skip procedural rules such as who approves or how many days in advance to file, unless the QUESTION asks about them). "
+        "An exclusion rule ('X below N is not allowed') is NOT_MET when the CASE shows X below N. "
         + _lang(question) + " Return JSON only."
     )
     # quy định đứng trước tình huống: mô hình nhỏ ít chép dữ kiện thành điều kiện hơn
@@ -218,13 +249,37 @@ async def check_conditions(provider, question: str, case: str, evidence: list[So
         obj = _decode(response.text)
         conditions, more, _ = _grounded_conditions(obj, case, evidence)
         removed += more
+    skipped = [c["condition"] for c in conditions if not_applicable(c["condition"], case)]
+    conditions = [c for c in conditions if c["condition"] not in skipped]
     for c in conditions:
         ruled = numeric_verdict(c["condition"], case)
         if ruled and ruled != c["verdict"]:  # phép so con số do luật cố định làm, thay nhận định của mô hình
             c["verdict"], c["flags"] = ruled, [*c["flags"], "numeric_rule"]
             c["reason"] = (c["reason"] + " " if c["reason"] else "") + "(So con số theo luật cố định.)"
+    note = _text(obj.get("note"), 500)
+    if skipped:
+        note = (note + " " if note else "") + "Không áp dụng cho trường hợp này: " + "; ".join(skipped)
     return {**base, **usage, "conditions": conditions, "removed": removed, "overall": overall_verdict(conditions, removed) if conditions else "UNRESOLVED",  # có đoạn quy định mà không trích được điều kiện
-            "note": _text(obj.get("note"), 500), "latency_ms": int((time.perf_counter() - started) * 1000)}
+            "note": note, "latency_ms": int((time.perf_counter() - started) * 1000)}
+
+
+_OUTSIDE = re.compile(r"\b(?:ngoai|khong thuoc)\s+([a-z]+(?: [a-z]+)?)")
+_DUTY = re.compile(r"\b(phai|bat buoc|can|duoc|khong)\b")
+
+
+def not_applicable(condition: str, case: str) -> bool:
+    """"Giáo viên trường công lập phải có chứng chỉ" không áp cho người ở trường NGOÀI công lập, và ngược lại.
+    Chỉ xét khi tên nhóm đứng trong chủ ngữ (trước "phải/bắt buộc/không…"); "phải thuộc nhóm X" vẫn là điều kiện."""
+    from app.retrieval.hybrid import fold
+    cond, facts = fold(condition), fold(case)
+    duty = _DUTY.search(cond)
+    subject = cond[:duty.start()] if duty else ""
+    out = _OUTSIDE.search(facts)
+    if out and (g := out.group(1)) in subject:
+        bare = re.search(rf"(?<!ngoai )(?<!khong thuoc ){re.escape(g)}", subject)
+        return bool(bare) and not re.search(rf"(?<!ngoai )(?<!khong thuoc ){re.escape(g)}", facts)
+    sub_out = _OUTSIDE.search(subject)
+    return bool(sub_out) and not _OUTSIDE.search(facts) and sub_out.group(1) in facts
 
 
 def _grounded_conditions(obj: dict, case: str, evidence: list[SourceChunk]) -> tuple[list[dict], int, list[str]]:
@@ -271,7 +326,13 @@ def _grounded_conditions(obj: dict, case: str, evidence: list[SourceChunk]) -> t
     return conditions, removed, copied
 
 
+_CONDITION_STEP = re.compile(r"\b(duoc xet|khong duoc|du dieu kien|tro len|thap hon|duoi \d)")
+_ACTION_VERB = re.compile(r"\b(lap|nop|gui|tham dinh|phe duyet|duyet|ky ten|ky duyet|thong bao|kiem tra|tiep nhan|xet duyet|cong bo|ban hanh|chuyen)\b")
+_TIME_CUE = re.compile(r"\d|\b(ngay|gio|tuan|thang|nam|truoc|sau|trong|cham nhat|han|ky)\b")
+
+
 async def extract_procedure(provider, topic: str, evidence: list[SourceChunk]) -> dict:
+    from app.retrieval.hybrid import fold
     started = time.perf_counter()
     _, agent_id = assign_agent(topic)
     agent = profile(agent_id)
@@ -287,7 +348,8 @@ async def extract_procedure(provider, topic: str, evidence: list[SourceChunk]) -
         "who performs or approves it, the time limit and the papers or outputs, exactly as the evidence states; leave a "
         "field empty when the evidence does not say. Cite the chunk for every step. Also list only the papers the "
         "evidence says must be submitted for THIS procedure, each with a citation (empty if none), and any fees or charges "
-        "exactly as stated, each with a citation (empty if none). Do not invent steps. Keep every field short (under 25 words, a paper is its name only); at most 8 steps and 10 papers. "
+        "exactly as stated, each with a citation (empty if none). Do not invent steps. Eligibility rules (who qualifies, "
+        "score thresholds, 'X is not allowed') are NOT steps: do not list them as steps. Keep every field short (under 25 words, a paper is its name only); at most 8 steps and 10 papers. "
         + _lang(topic) + " Return JSON only."
     )
     user = f"PROCEDURE: {topic}\n\nEVIDENCE:\n{_evidence_block(evidence)}"
@@ -311,7 +373,7 @@ async def extract_procedure(provider, topic: str, evidence: list[SourceChunk]) -
     response = await _ask(provider, system, user, schema, max_tokens=2400 if getattr(provider, "supports_per_call_output_tokens", False) else None)
     obj = _decode(response.text)
     by_id = {c.chunk_id: c for c in evidence}
-    steps, removed = [], 0
+    steps, removed, conditions_seen = [], 0, []
     for raw in obj.get("steps") or []:
         if not isinstance(raw, dict) or not _text(raw.get("action")):
             continue
@@ -323,6 +385,12 @@ async def extract_procedure(provider, topic: str, evidence: list[SourceChunk]) -
                 "deadline": _present(_text(raw.get("deadline"), 160)), "outputs": _present(_text(raw.get("outputs"), 240)),
                 "citation": valid[0], "flags": []}
         source = _rule_text(by_id[valid[0]].text)
+        if _CONDITION_STEP.search(fold(step["action"])) and not _ACTION_VERB.search(fold(step["action"])):
+            conditions_seen.append(step["action"])  # 28/11: điều kiện xét ("được xét khi điểm từ 3,2") bị mô hình đưa thành bước
+            continue
+        if step["deadline"] and not _TIME_CUE.search(fold(step["deadline"])):
+            step["deadline"] = ""  # "Thẩm định", "Phê duyệt" không phải thời hạn
+            step["flags"].append("deadline_not_time")
         if step["deadline"] and re.fullmatch(r"\s*(?:bước|step)\s+\d+\s*[.:)]?\s*", step["deadline"], re.IGNORECASE):
             step["deadline"] = ""  # mô hình nhầm số thứ tự bước làm thời hạn
             step["flags"].append("deadline_is_step_label")
@@ -350,5 +418,10 @@ async def extract_procedure(provider, topic: str, evidence: list[SourceChunk]) -
             fees.append({"text": text, "citation": valid[0]})
         elif text:
             removed += 1
+    for i, s in enumerate(steps, start=1):
+        s["order"] = i
+    note = _text(obj.get("note"), 500)
+    if conditions_seen:
+        note = (note + " " if note else "") + "Điều kiện (không phải bước): " + "; ".join(conditions_seen[:4])
     return {**base, **_usage(response), "steps": steps, "documents": documents, "fees": fees, "removed": removed,
-            "note": _text(obj.get("note"), 500), "latency_ms": int((time.perf_counter() - started) * 1000)}
+            "note": note, "latency_ms": int((time.perf_counter() - started) * 1000)}

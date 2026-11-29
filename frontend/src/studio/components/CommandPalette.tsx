@@ -12,7 +12,12 @@ export function CommandPalette({ open, onClose, commands }: { open: boolean; onC
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLUListElement>(null);
   // đặt tiêu điểm ngay khi mở (không chờ hẹn giờ) để gõ liền sau Ctrl K không mất chữ
-  useLayoutEffect(() => { if (open) { setQ(''); setIdx(0); inputRef.current?.focus(); } }, [open]);
+  useLayoutEffect(() => {
+    if (!open) return;
+    const opener = document.activeElement as HTMLElement | null;
+    setQ(''); setIdx(0); inputRef.current?.focus();
+    return () => opener?.focus();
+  }, [open]);
   const shown = useMemo(() => {
     const words = fold(q).split(/\s+/).filter(Boolean);
     return commands.filter(c => { const t = fold(`${c.label} ${c.group} ${c.hint ?? ''}`); return words.every(w => t.includes(w)); }).slice(0, 40);
@@ -26,6 +31,7 @@ export function CommandPalette({ open, onClose, commands }: { open: boolean; onC
     else if (e.key === 'ArrowUp') { e.preventDefault(); setIdx(i => Math.max(0, i - 1)); }
     else if (e.key === 'Enter') { e.preventDefault(); pick(shown[idx]); }
     else if (e.key === 'Escape') { e.preventDefault(); onClose(); }
+    else if (e.key === 'Tab') e.preventDefault();  // chỉ có ô tìm nhận focus, chọn lệnh bằng mũi tên
   };
   let lastGroup = '';
   return (

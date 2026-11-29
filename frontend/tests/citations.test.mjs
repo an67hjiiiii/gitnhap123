@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { inlineCites, citeLabel } from '../src/studio/utils/citations.ts';
+import { inlineCites, inlineCiteTokens, citeLabel } from '../src/studio/utils/citations.ts';
 
 const docs = [{ id: 'src_ab12', source_file: 'noi-quy-mau.txt' }, { id: 'src_cd34', source_file: 'Bo_luat_Lao_dong.pdf' }];
 
@@ -29,4 +29,15 @@ test('hai tài liệu khác nhau vẫn ghi tên để phân biệt', () => {
 
 test('mã đoạn chép sai bị bỏ, không lộ chuỗi mã', () => {
   assert.equal(inlineCites('Tối đa 40 giờ (chunk_id: src_ab12: c0000).', docs), 'Tối đa 40 giờ.');
+});
+
+test('inlineCiteTokens dựng token bấm được cho đúng mã đoạn và khử trùng lặp liền kề', () => {
+  assert.equal(
+    inlineCiteTokens('Tối đa 400 dòng [src_ab12_c0002][src_ab12_c0002].', docs),
+    'Tối đa 400 dòng [[cite:src_ab12_c0002|đoạn 3]].',
+  );
+  assert.equal(
+    inlineCiteTokens('A [src_ab12_c0000] và B [src_cd34_c0001]', docs),
+    'A [[cite:src_ab12_c0000|noi-quy-mau · đoạn 1]] và B [[cite:src_cd34_c0001|Bo luat Lao dong · đoạn 2]]',
+  );
 });

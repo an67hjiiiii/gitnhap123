@@ -275,6 +275,7 @@ class AuthStore:
         username: str | None = None,
         display_name: str | None = None,
         role: str | None = None,
+        trusted_role: bool = False,
     ) -> dict[str, Any]:
         email_value = _normalized_email(email)
         username_value = _normalized_username(username)
@@ -304,7 +305,8 @@ class AuthStore:
             # ADMIN is a bootstrap role only: it can be requested for the
             # first local account (or supplied by the opt-in env bootstrap),
             # but later self-registration is always USER.
-            assigned_role = requested_role if not users else "USER"
+            # trusted_role: quản trị tạo tài khoản (29/11, WEB-ADM-03); đăng ký công khai vẫn chỉ USER sau người đầu tiên
+            assigned_role = requested_role if (trusted_role or not users) else "USER"
             name = (display_name or username_value or email_value.split("@", 1)[0]).strip()
             user = {
                 "user_id": f"usr_{secrets.token_urlsafe(12)}",

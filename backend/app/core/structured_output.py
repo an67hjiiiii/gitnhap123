@@ -38,6 +38,13 @@ def parse_answer_json(text: str) -> dict:
             return obj
     match = _ANSWER_FIELD.search(text)
     if not match:
+        if text.lstrip().startswith("{") and re.search(r'"reasoning"\s*:', text):
+            return {
+                "status": "PARTIAL",
+                "answer": "",
+                "citations": [],
+                "missing_information": ["model output truncated in reasoning"],
+            }
         return {"status": "PARTIAL", "answer": text, "citations": [], "missing_information": []}
     body = re.sub(r"\\(?:u[0-9a-fA-F]{0,3})?$", "", match.group(1))  # bỏ ký tự thoát bị cắt dở
     try:

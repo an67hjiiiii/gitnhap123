@@ -11,8 +11,8 @@ import { fmtSeconds } from './analysis/shared';
 interface Explained { quote: string; text?: string; example?: string; error?: string; tokens?: number; ms?: number }
 const CONTEXT_CHARS = 3800;
 
-export function DocumentReader({ sourceId, sourceName, onClose }: { sourceId: string; sourceName?: string; onClose: () => void }) {
-  const [trail, setTrail] = useState<{ id: string; name?: string }[]>([{ id: sourceId, name: sourceName }]);
+export function DocumentReader({ sourceId, sourceName, targetChunkId, onClose }: { sourceId: string; sourceName?: string; targetChunkId?: string; onClose: () => void }) {
+  const [trail, setTrail] = useState<{ id: string; name?: string; chunkId?: string }[]>([{ id: sourceId, name: sourceName, chunkId: targetChunkId }]);
   const cur = trail[trail.length - 1];
   const [chunks, setChunks] = useState<ChunkInfo[] | null>(null);
   const [name, setName] = useState(sourceName || '');
@@ -23,13 +23,33 @@ export function DocumentReader({ sourceId, sourceName, onClose }: { sourceId: st
   const [copied, setCopied] = useState(false);
   const artRef = useRef<HTMLDivElement>(null);
 
+  const targetIdx = (() => {
+    if (!chunks || !cur.chunkId) return -1;
+    const byId = chunks.findIndex(c => String(c.id) === cur.chunkId);
+    if (byId >= 0) return byId;
+    const m = cur.chunkId.match(/_c(\d+)$/i);
+    if (m) {
+      const idx = Number(m[1]);
+      if (idx >= 0 && idx < chunks.length) return idx;
+    }
+    return -1;
+  })();
+
   useEffect(() => {
     let alive = true;
     setChunks(null); setRelated(null); setError(null); setSel(null);
-    getDocumentChunks(cur.id).then(c => { if (alive) { setChunks(c); artRef.current?.scrollTo({ top: 0 }); } }).catch(e => alive && setError(e.message));
+    getDocumentChunks(cur.id).then(c => { if (alive) { setChunks(c); if (!cur.chunkId) artRef.current?.scrollTo({ top: 0 }); } }).catch(e => alive && setError(e.message));
     relatedDocs(cur.id).then(r => alive && setRelated(r.related)).catch(() => alive && setRelated([]));
     return () => { alive = false; };
-  }, [cur.id]);
+  }, [cur.id, cur.chunkId]);
+  useEffect(() => {
+    if (!chunks || targetIdx < 0) return;
+    const t = window.setTimeout(() => {
+      const el = artRef.current?.querySelector(`[data-chunk="${targetIdx}"]`) as HTMLElement | null;
+      el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }, 60);
+    return () => window.clearTimeout(t);
+  }, [chunks, targetIdx]);
   useEffect(() => { if (cur.name) setName(cur.name); }, [cur.name]);
 
   // Theo dõi vùng bôi đen trong bài (chuột hoặc nhấn giữ trên điện thoại).
@@ -79,7 +99,7 @@ export function DocumentReader({ sourceId, sourceName, onClose }: { sourceId: st
         <div className="rd-art" ref={artRef}>
           {error ? <p className="note is-error">{error}</p> : !chunks ? <p className="muted-line"><span className="spin is-dark" />Đang tải tài liệu…</p>
             : chunks.length === 0 ? <p className="is-muted">Tài liệu không có nội dung chữ.</p>
-            : chunks.map((c, i) => <section key={c.id} data-chunk={i} className="md"><Markdown text={c.content} /></section>)}
+            : chunks.map((c, i) => <section key={c.id} data-chunk={i} data-chunk-id={String(c.id)} className={`md${i === targetIdx ? ' is-target' : ''}`}><Markdown text={c.content} /></section>)}
           {sel && <div className="rd-pop" style={{ left: sel.x, top: Math.max(sel.y - 46, 4) }} onMouseDown={e => e.preventDefault()}>
             <button type="button" onClick={explain}><Lightbulb size={14} />Giải thích</button>
             <button type="button" onClick={copy} aria-label="Sao chép đoạn đã chọn">{copied ? <Check size={14} /> : <Copy size={14} />}</button>

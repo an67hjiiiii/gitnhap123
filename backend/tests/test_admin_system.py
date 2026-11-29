@@ -18,6 +18,7 @@ def factory():
     event.listen(engine, "connect", lambda conn, _: conn.create_function("btrim", 1, lambda v: None if v is None else v.strip()))
     Base.metadata.create_all(engine)
     with engine.begin() as c:
+        c.execute(text("DROP TABLE studio_activity"))
         c.execute(text("CREATE TABLE studio_activity (activity_id INTEGER PRIMARY KEY AUTOINCREMENT, owner_user_id TEXT, action TEXT, target TEXT, status INTEGER, created_at TEXT)"))
         c.execute(text("INSERT INTO users (user_id, email, display_name, role, status, password_hash, created_at, updated_at) VALUES ('u1','a@x.vn','An','ADMIN','ACTIVE','x','2026-11-15','2026-11-15'), ('u2','b@x.vn','Bình','USER','ACTIVE','x','2026-11-15','2026-11-15')"))
         c.execute(text("INSERT INTO studio_activity (owner_user_id, action, target, status, created_at) VALUES ('u1','Nạp tài liệu','a.md',200,'2026-11-15T01:00:00'), ('u2','Đặt câu hỏi','',500,'2026-11-15T02:00:00'), ('u2','Xóa tài liệu','b.md',200,'2026-11-15T03:00:00')"))

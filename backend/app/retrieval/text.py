@@ -44,6 +44,7 @@ def terms(text: str) -> set[str]:
 
 
 _HEADING_MD_RE = re.compile(r"^#{1,6}\s+\S")
+_PAGE_MARKER_RE = re.compile(r"^(?:\[(?:Slide|Page|Trang)\s+(\d+)\]|##\s*Trang\s+(\d+))$", re.I)
 _HEADING_NUM_RE = re.compile(
     r"^(?:(?:chương|phần|mục|điều|phụ\s*lục|section|article|chapter)\s+[IVXLC\d]+|\d+(?:\.\d+)*[.)]\s+\S)",
     re.IGNORECASE,
@@ -55,7 +56,7 @@ def _is_heading_line(line: str) -> bool:
     s = line.strip()
     if not s or "|" in s:
         return False
-    if _HEADING_MD_RE.match(s):
+    if _PAGE_MARKER_RE.match(s) or _HEADING_MD_RE.match(s):
         return True
     if len(s) <= 105 and not s.endswith((".", ";", ",")) and _HEADING_NUM_RE.match(s):
         # Tránh nhầm danh sách bước dài "1. Nhân viên gửi đơn..." thành tiêu đề khi không phải mục lớn
@@ -74,15 +75,55 @@ def _is_table_block(block: str) -> bool:
 
 
 def _extract_heading_label(chunk: str) -> str:
-    for ln in chunk.splitlines():
-        s = ln.strip()
-        if not s:
-            continue
+    lines = [ln.strip() for ln in chunk.splitlines() if ln.strip()]
+    for idx, s in enumerate(lines):
+        if _PAGE_MARKER_RE.match(s):
+            nxt = lines[idx + 1] if idx + 1 < len(lines) else ""
+            if nxt and len(nxt) <= 80 and "|" not in nxt and not _PAGE_MARKER_RE.match(nxt):
+                clean_nxt = re.sub(r"^#{1,6}\s+", "", nxt).strip()
+                if re.fullmatch(r"\d{1,3}", clean_nxt) and idx + 2 < len(lines):
+                    nxt2 = lines[idx + 2]
+                    if len(nxt2) <= 75 and "|" not in nxt2:
+                        return f"{s} {nxt2}"[:96]
+                return f"{s} {clean_nxt}"[:96]
+            return s[:96]
         if _HEADING_MD_RE.match(s):
             return re.sub(r"^#{1,6}\s+", "", s).strip()[:96]
         if _is_heading_line(s):
             return s[:96]
     return ""
+
+
+def _extract_chunk_locators(chunk: str) -> dict[str, Any]:
+    """Trích số trang/slide và locator chuẩn hóa (page:N, article:N, section:X, chapter:X, appendix:X, table:N)."""
+    pages: list[int] = []
+    seen_p: set[int] = set()
+    for m in re.finditer(r"(?im)^(?:\[(?:Slide|Page|Trang)\s+(\d+)\]|##\s*Trang\s+(\d+))", chunk or ""):
+        num = int(m.group(1) or m.group(2))
+        if num not in seen_p:
+            seen_p.add(num)
+            pages.append(num)
+    tags: list[str] = [f"page:{n}" for n in pages]
+    loc_patterns = (
+        ("article", r"(?im)(?:^|\b)(?:điều|article)\s+(\d+)"),
+        ("section", r"(?im)^\s*(?:#{1,6}\s+)?(?:mục|section)\s+(\d+(?:\.\d+)*)"),
+        ("chapter", r"(?im)^\s*(?:#{1,6}\s+)?(?:chương|chapter)\s+([IVXLCDM]+|\d+)"),
+        ("appendix", r"(?im)^\s*(?:#{1,6}\s+)?(?:phụ\s*lục|appendix)\s+([IVXLCDM]+|\d+)"),
+        ("table", r"(?im)(?:^|\b)(?:bảng|table)\s+(\d+(?:\.\d+)*)"),
+    )
+    for kind, pat in loc_patterns:
+        for m in re.finditer(pat, chunk or ""):
+            tag = f"{kind}:{m.group(1).lower()}"
+            if tag not in tags:
+                tags.append(tag)
+    out: dict[str, Any] = {}
+    if pages:
+        out["page_numbers"] = pages
+        out["page_start"] = pages[0]
+        out["page_end"] = pages[-1]
+    if tags:
+        out["locator_tags"] = tags
+    return out
 
 
 def _split_into_atomic_blocks(text: str) -> list[str]:
@@ -190,14 +231,25 @@ def _split_long_text(block: str, max_chars: int, context_heading: str) -> list[s
 
     chunks: list[str] = []
     buf = ""
+    tail_overlap = ""
+    overlap_cap = min(130, max(40, usable // 6))
     for u in units:
         if not buf:
-            buf = u
+            if chunks and tail_overlap and len(tail_overlap) + 1 + len(u) <= usable:
+                buf = f"{tail_overlap}\n{u}"
+            else:
+                buf = u
         elif len(buf) + 1 + len(u) <= usable:
             buf += "\n" + u
         else:
             chunks.append((prefix + buf).strip() if chunks or not block.lstrip().startswith(context_heading) else buf.strip())
-            buf = u
+            sents = [p.strip() for p in re.split(r"(?<=[.!?;])\s+|\n+", buf) if p.strip()]
+            cand_tail = sents[-1] if sents else ""
+            tail_overlap = cand_tail[-overlap_cap:].lstrip() if cand_tail and len(cand_tail) <= overlap_cap + 40 else ""
+            if tail_overlap and len(tail_overlap) + 1 + len(u) <= usable:
+                buf = f"{tail_overlap}\n{u}"
+            else:
+                buf = u
     if buf:
         chunks.append((prefix + buf).strip() if chunks else buf.strip())
     return chunks
@@ -205,14 +257,15 @@ def _split_long_text(block: str, max_chars: int, context_heading: str) -> list[s
 
 def chunk_text(text: str, max_chars: int = 1200) -> list[str]:
     """Chia đoạn có nhận thức cấu trúc (Structure-Aware Chunking):
-    - Ưu tiên tách tại ranh giới tiêu đề mục để mỗi đoạn gắn đúng chủ đề.
+    - Ưu tiên tách tại ranh giới tiêu đề mục và marker [Slide N] để mỗi slide/mục là 1 chunk gọn, không trộn lẫn.
     - Không bao giờ để tiêu đề mồ côi ở cuối đoạn trước.
     - Bảng dài được tách theo hàng và tự động lặp lại dòng tiêu đề cột.
-    - Đoạn dài chỉ cắt theo ranh giới dòng/câu/từ và kế thừa tiêu đề mục cha.
+    - Đoạn dài chỉ cắt theo ranh giới dòng/câu/từ, kế thừa tiêu đề mục cha và overlap nhẹ trong cùng mục.
     """
     text = normalize_text(text)
     if not text:
         return []
+    is_slide_doc = bool(re.search(r"(?m)^\[Slide\s+\d+\]$", text, re.I))
     blocks = _split_into_atomic_blocks(text)
     chunks: list[str] = []
     buf_blocks: list[str] = []
@@ -232,14 +285,23 @@ def chunk_text(text: str, max_chars: int = 1200) -> list[str]:
         lines = [ln.strip() for ln in block.splitlines() if ln.strip()]
         is_pure_heading = len(lines) == 1 and _is_heading_line(lines[0])
         starts_with_heading = bool(lines) and _is_heading_line(lines[0])
+        starts_with_slide = bool(lines) and bool(_PAGE_MARKER_RE.match(lines[0]))
         is_table = _is_table_block(block)
 
+        # PDF slide: mỗi [Slide N] mới luôn bắt đầu 1 chunk riêng để tránh gộp 3-5 slide vào 1 chunk lớn
+        if is_slide_doc and starts_with_slide and buf_blocks:
+            flush_buf()
         # Khi gặp tiêu đề mục mới mà buffer hiện tại đã chứa nội dung thực sự (mục trước),
         # chủ động ngắt đoạn để mục mới bắt đầu sạch sẽ với đúng tiêu đề của nó!
-        if starts_with_heading and buf_has_body and (buf_len >= 220 or any(_is_table_block(b) for b in buf_blocks) or is_table):
+        elif starts_with_heading and buf_has_body and (buf_len >= 220 or any(_is_table_block(b) for b in buf_blocks) or is_table):
             flush_buf()
 
-        if starts_with_heading:
+        if starts_with_slide:
+            slide_title = lines[1] if len(lines) > 1 and len(lines[1]) <= 90 else ""
+            if slide_title and re.fullmatch(r"\d{1,3}", slide_title) and len(lines) > 2:
+                slide_title = lines[2] if len(lines[2]) <= 90 else ""
+            current_heading = f"{lines[0]}\n{slide_title}".strip() if slide_title else lines[0]
+        elif starts_with_heading:
             current_heading = lines[0]
 
         # Xử lý block lớn hơn max_chars
@@ -299,6 +361,7 @@ def make_chunks(
     for i, chunk in enumerate(chunk_text(clean, max_chars=max_chars)):
         sec_heading = _extract_heading_label(chunk)
         est_tokens = estimate_tokens(chunk)
+        loc_meta = _extract_chunk_locators(chunk)
         result.append(SourceChunk(
             chunk_id=f"{source_id}_c{i:04d}",
             source_id=source_id,
@@ -309,6 +372,7 @@ def make_chunks(
                 **base_provenance,
                 "chunk_index": i,
                 "estimated_tokens": est_tokens,
+                **loc_meta,
                 **({"section_heading": sec_heading} if sec_heading else {}),
             },
         ))

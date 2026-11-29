@@ -2,11 +2,14 @@
 // lối vào Hồ sơ tài liệu, Kiểm tra cả kho và Kiểm tra mâu thuẫn (trước là trang riêng trên thanh bên).
 import { FileIcon } from './FileIcon';
 import React, { useMemo, useRef, useState } from 'react';
-import { Activity, AlertTriangle, ArrowUpRight, CheckCircle2, Copy, FileDiff, FileSearch, HelpCircle, History, XCircle, FileText, Filter, GitCompareArrows, Library, Search, Upload } from 'lucide-react';
-import { DOC_TYPES, setDocType , libraryQuality, LibraryQuality, documentValidity, DocValidity } from '../services/api';
+import { Activity, AlertTriangle, ArrowUpRight, CheckCircle2, Copy, FileDiff, FileSearch, Globe, HardDrive, HelpCircle, History, XCircle, FileText, Filter, GitCompareArrows, Library, Search, Upload } from 'lucide-react';
+import { Classification, DOC_TYPES, OrgTerms, setDocType, libraryQuality, LibraryQuality, documentValidity, DocValidity, WorkspaceId } from '../services/api';
 import type { DocumentInfo } from '../types';
 import { ToolHeader } from './analysis/shared';
+import { GoogleDriveModal } from './GoogleDriveModal';
+import { RemoteImportModal } from './RemoteImportModal';
 import '../styles/pages-2b.css';
+import '../styles/composer.css';
 
 const CLS: Record<string, string> = { PRIVATE: 'Riêng tư', COMPANY: 'Toàn tổ chức', DEPARTMENT: 'Nội bộ phòng', RESTRICTED: 'Hạn chế', SECRET: 'Mật' };
 const extOf = (name: string) => (name.split('.').pop() || '').toLowerCase().slice(0, 4);
@@ -14,16 +17,26 @@ type Sort = 'name' | 'type' | 'chunks' | 'new';
 
 type Props = {
   docs: DocumentInfo[];
+  loading?: boolean;
+  workspaceId?: WorkspaceId;
   onOpenProfile: (sourceId: string) => void;
   onOpenConsistency: () => void;
   onOpenCompare: () => void;
   onAsk: (sourceId: string, name: string) => void;
   onUploadFile: (file: File) => Promise<void>;
+  onImportRemote?: (payload: { url: string; title?: string; classification?: Classification; department_id?: string | null }) => Promise<void>;
+  onRefreshDocs?: () => Promise<void> | void;
+  remoteImportEnabled?: boolean;
+  inOrg?: boolean;
+  orgLevel?: 'STAFF' | 'MANAGER' | 'EXECUTIVE';
+  terms?: OrgTerms;
 };
 
-export const LibraryView: React.FC<Props> = ({ docs, onOpenProfile, onOpenConsistency, onOpenCompare, onAsk, onUploadFile }) => {
+export const LibraryView: React.FC<Props> = ({ docs, loading = false, workspaceId, onOpenProfile, onOpenConsistency, onOpenCompare, onAsk, onUploadFile, onImportRemote, onRefreshDocs, remoteImportEnabled = true, inOrg = false, orgLevel, terms }) => {
   const fileRef = useRef<HTMLInputElement>(null);
   const [uploading, setUploading] = useState(false);
+  const [driveOpen, setDriveOpen] = useState(false);
+  const [remoteOpen, setRemoteOpen] = useState(false);
   const [q, setQ] = useState('');
   const [type, setType] = useState('');
   const [sort, setSort] = useState<Sort>('name');
@@ -87,10 +100,20 @@ export const LibraryView: React.FC<Props> = ({ docs, onOpenProfile, onOpenConsis
       <div className="pg-col">
         <ToolHeader Icon={Library} title="Thư viện tài liệu"
           desc="Mọi tài liệu của không gian đang mở: loại tài liệu hệ thống tự nhận (bấm để sửa nếu sai), mức mật, số đoạn. Mở hồ sơ, kiểm tra cả kho hoặc tìm mâu thuẫn từ đây."
-          right={<>
+          right={<div className="lib-head-acts">
             <input ref={fileRef} type="file" hidden multiple accept=".pdf,.docx,.xlsx,.csv,.md,.txt,.sql,.png,.jpg,.jpeg,.tif,.tiff"
               onChange={e => { const fs = Array.from(e.target.files ?? []); e.target.value = ''; void upload(fs); }} />
-            <button className="btn btn-dark" onClick={() => fileRef.current?.click()} disabled={uploading}>{uploading ? <span className="spin" /> : <Upload size={15} />}Thêm tài liệu</button></>} />
+            {remoteImportEnabled && (
+              <button type="button" className="btn btn-ghost" onClick={() => setDriveOpen(true)} disabled={uploading}>
+                <HardDrive size={15} />Google Drive
+              </button>
+            )}
+            {remoteImportEnabled && onImportRemote && (
+              <button type="button" className="btn btn-ghost" onClick={() => setRemoteOpen(true)} disabled={uploading}>
+                <Globe size={15} />Từ URL
+              </button>
+            )}
+            <button className="btn btn-dark" onClick={() => fileRef.current?.click()} disabled={uploading}>{uploading ? <span className="spin" /> : <Upload size={15} />}Thêm tài liệu</button></div>} />
 
         <section className="lib-tools">
           <button type="button" className="lib-tool" onClick={() => onOpenProfile(shown[0] ? String(shown[0].id) : '')}>
@@ -163,7 +186,7 @@ export const LibraryView: React.FC<Props> = ({ docs, onOpenProfile, onOpenConsis
               </select></label>
           </div>
           {error && <p className="note is-error" role="alert">{error}</p>}
-          {docs.length === 0 ? <button type="button" className="lib-drop" onClick={() => fileRef.current?.click()} disabled={uploading}>
+          {loading && docs.length === 0 ? <p className="tk-note" role="status"><span className="spin is-dark" /> Đang tải danh sách tài liệu…</p> : docs.length === 0 ? <button type="button" className="lib-drop" onClick={() => fileRef.current?.click()} disabled={uploading}>
               <span className="lib-drop-files" aria-hidden="true"><i>PDF</i><i>DOCX</i><i>XLSX</i></span>
               <b>{uploading ? 'Đang nạp tài liệu…' : 'Kéo thả tài liệu vào đây hoặc bấm để chọn tệp'}</b>
               <small>PDF, Word, Excel, Markdown, TXT, ảnh chụp văn bản. Hệ thống tự nhận loại tài liệu, chia đoạn và lập chỉ mục trên máy chủ của bạn.</small>
@@ -193,6 +216,29 @@ export const LibraryView: React.FC<Props> = ({ docs, onOpenProfile, onOpenConsis
             })}</ul>}
         </section>
       </div>
+      <GoogleDriveModal
+        open={driveOpen}
+        onClose={() => setDriveOpen(false)}
+        workspaceId={workspaceId}
+        onImported={async () => { await onRefreshDocs?.(); }}
+        onUploadFile={onUploadFile}
+        onImportUrl={onImportRemote}
+        onOpenUrlImport={onImportRemote ? () => setRemoteOpen(true) : undefined}
+        inOrg={inOrg}
+        orgLevel={orgLevel}
+        terms={terms}
+      />
+      {onImportRemote && (
+        <RemoteImportModal
+          open={remoteOpen}
+          onClose={() => setRemoteOpen(false)}
+          onImport={onImportRemote}
+          onOpenGoogleDrive={() => setDriveOpen(true)}
+          inOrg={inOrg}
+          orgLevel={orgLevel}
+          terms={terms}
+        />
+      )}
     </main>
   );
 };

@@ -22,7 +22,10 @@ services:
       retries: 20
 
   backend:
-    build: ../backend
+    build:
+      context: ../backend
+      args:
+        GIT_SHA: ${GIT_SHA:-}  # mã commit, hiện ở Cài đặt và /api/health
     restart: unless-stopped
     env_file: .env  # tùy chọn của tổ chức (OIDC_*, ...) đặt trong docker/.env; bộ cài tạo tệp này
     depends_on:
@@ -32,14 +35,19 @@ services:
       DATABASE_URL: postgresql+psycopg://orchestriq:${POSTGRES_PASSWORD}@postgres:5432/orchestriq
       OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://host.docker.internal:11434}
       LOCAL_LLM_MODEL: ${LOCAL_LLM_MODEL:-qwen3:4b}  # bộ cài gợi ý theo phần cứng; mặc định giữ qwen3:4b
-      COOKIE_SECURE: ${COOKIE_SECURE:-false}
+      COOKIE_SECURE: ${COOKIE_SECURE:-false}  # đặt true khi truy cập qua HTTPS (reverse proxy có chứng chỉ)
+      # 29/11 (WEB-AUTH-14): máy chủ chỉ phát phiên qua cookie HttpOnly, không trả access_token trong JSON
+      APP_ENV: ${APP_ENV:-production}
     extra_hosts:
       - "host.docker.internal:host-gateway"
     volumes:
       - vectors:/data
 
   web:
-    build: ../frontend
+    build:
+      context: ../frontend
+      args:
+        GIT_SHA: ${GIT_SHA:-}  # mã commit, hiện ở Cài đặt và /api/health
     restart: unless-stopped
     depends_on:
       - backend

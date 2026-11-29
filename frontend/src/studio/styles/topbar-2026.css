@@ -4,6 +4,9 @@
 .st-app div.st-cluster{gap:2px;padding:5px;border-radius:20px;background:var(--glass-strong)!important;border:1px solid var(--glass-edge)!important;
   -webkit-backdrop-filter:var(--blur)!important;backdrop-filter:var(--blur)!important;
   box-shadow:0 0 0 1px rgba(15,27,43,.06),0 2px 4px rgba(15,27,43,.04),0 18px 40px -22px rgba(15,40,80,.45),inset 0 1px 0 rgba(255,255,255,.9)!important}
+/* Khi đang ở tab Văn phòng Agent (WebGL toàn màn hình): tắt backdrop-filter trên cụm góc phải để tránh GPU readback mỗi khung hình */
+.st-app[data-tab="office"] div.st-cluster{-webkit-backdrop-filter:none!important;backdrop-filter:none!important;background:rgba(255,255,255,.96)!important}
+.st-app[data-theme="dark"][data-tab="office"] div.st-cluster{background:rgba(14,23,39,.95)!important}
 .st-app div.st-cluster .tb-ws{height:42px;padding:4px 10px 4px 4px;border:0!important;border-radius:15px;background:transparent!important}
 .st-app div.st-cluster .tb-ws:hover,.st-app div.st-cluster .tb-ws[aria-expanded="true"]{background:var(--accent-soft)!important}
 .st-app div.st-cluster .tb-ws-mark{width:34px;height:34px;border-radius:11px;box-shadow:0 4px 10px -4px rgba(29,102,201,.6),inset 0 1px 0 rgba(255,255,255,.25)}
@@ -27,7 +30,7 @@
   .st-app div.st-cluster .tb-btn{height:34px;min-width:34px;padding:0 5px;border-radius:10px}
   .st-app div.st-cluster .tb-user{width:34px;height:34px;margin-left:1px}
   .st-app div.st-cluster .tb-user .sb-avatar{width:28px;height:28px;font-size:11px}
-  .st-app .st-mobilehead .mh-title{margin-right:192px!important;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:14.5px}
+  .st-app .st-mobilehead .mh-title{margin-right:192px!important;overflow:hidden;white-space:normal;line-height:1.2;font-size:13.5px}
 }
 
 /* ---- nút ngày/đêm: mặt trời có tia; bấm thì tia thu lại, mặt trời bị "cắn" thành trăng lưỡi liềm, sao hiện ra ---- */

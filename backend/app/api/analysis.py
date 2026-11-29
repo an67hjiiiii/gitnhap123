@@ -5,6 +5,9 @@ Tách khỏi /api/chat và các điều kiện nghiên cứu A/B/C; chỉ dùng 
 
 from __future__ import annotations
 
+import asyncio
+import contextvars
+import logging
 import re
 
 import json
@@ -14,6 +17,7 @@ from typing import Any, Callable, Literal
 
 import httpx
 from fastapi import APIRouter, File, HTTPException, Request, Response, UploadFile
+from app.core.rate_limit import SlidingLimiter
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import text
 
@@ -36,7 +40,7 @@ from app.core.types import SourceChunk
 from app.providers.factory import get_provider
 
 ReportKind = Literal["traceability", "design", "security_review", "evaluation", "eval_set", "consistency", "doc_profile", "doc_compare", "mindmap", "req_quality",
-                     "criteria", "condition_check", "procedure"]
+                     "criteria", "condition_check", "procedure", "composer"]
 Domain = Literal["database", "api_architecture", "security"]
 PackName = Literal[tuple(PACKS)]  # type: ignore[valid-type]  # lĩnh vực của không gian; bỏ trống = Phần mềm
 MAX_PAYLOAD_BYTES = 2_000_000
@@ -262,17 +266,22 @@ class ExplainBody(BaseModel):
 
 
 class DocxTemplate(BaseModel):
-    """Văn bản hành chính theo mẫu (đợt 10): phần đầu cơ quan, quốc hiệu; tên loại; khối chữ ký."""
+    """Thể thức xuất Word: hành chính (Nghị định 30/2020) hoặc tiểu luận / báo cáo học thuật + biểu đồ OOXML."""
+    mode: Literal["admin", "academic"] = "admin"
     org: str = Field(default="", max_length=160)
+    unit: str = Field(default="", max_length=160)
     place: str = Field(default="", max_length=80)
-    kind: Literal["to_trinh", "bien_ban", "thong_bao", "bao_cao"] = "bao_cao"
-    title: str = Field(default="", max_length=200)
+    kind: Literal["to_trinh", "bien_ban", "thong_bao", "bao_cao", "tieu_luan", "de_cuong"] = "bao_cao"
+    title: str = Field(default="", max_length=240)
     signer: str = Field(default="", max_length=120)
+    advisor: str = Field(default="", max_length=120)
+    include_charts: bool = True
 
 
 class DocxBody(BaseModel):
     markdown: str = Field(min_length=1, max_length=400_000)
     template: DocxTemplate | None = None
+    include_charts: bool = True
 
 
 class RatingItemRef(BaseModel):
@@ -321,6 +330,21 @@ class ReportBody(BaseModel):
         return v
 
 
+_REQUEST: contextvars.ContextVar[Request | None] = contextvars.ContextVar("analysis_request", default=None)
+
+
+async def _until_disconnect(call, request: Request | None):
+    """Chờ mô hình; người dùng bấm dừng/đóng trang thì hủy để không chiếm hàng đợi."""
+    task = asyncio.ensure_future(call)
+    while not (await asyncio.wait({task}, timeout=0.5))[0]:
+        gone = request.scope.get("client_gone") if request is not None else None
+        if gone is not None and gone.is_set():
+            task.cancel()
+            logging.getLogger(__name__).warning("Người dùng ngắt kết nối: hủy lời gọi mô hình của kỹ năng")
+            raise HTTPException(499, "Người dùng đã dừng.")
+    return task.result()
+
+
 def build_router(
     *,
     current_user: Callable[[Request], dict],
@@ -329,6 +353,11 @@ def build_router(
     provider_factory: Callable[[], Any] = get_provider,
 ) -> APIRouter:
     router = APIRouter(prefix="/api/studio", tags=["studio-analysis"])
+    find_user = current_user
+
+    def current_user(request: Request) -> dict:
+        _REQUEST.set(request)  # để _llm biết người dùng đã ngắt kết nối
+        return find_user(request)
 
     def _db():
         factory = session_factory()
@@ -391,9 +420,16 @@ def build_router(
             terms = security_review.EVIDENCE_TERMS.get(requirement.req_id) if requirement.agent == "security" and body.agent else None
             result = await _llm(check_requirement(provider_factory(), requirement, evidence, required_terms=terms))
         contract_terms = domain_tools.CONTRACT_TERMS.get(requirement.req_id)
-        if contract_terms and missing_term_groups(" ".join(c.text for c in chunks), [contract_terms]):
-            # hợp đồng không có chữ nào của nội dung này: "chưa thấy", bất kể mô hình tự đánh giá thế nào
-            result = {**result, "status": "MISSING", "citations": [], "flags": [*result["flags"], "terms_absent"]}
+        if contract_terms:
+            full = " ".join(c.text for c in chunks)
+            if missing_term_groups(full, [contract_terms]):
+                # hợp đồng không có chữ nào của nội dung này: "chưa thấy", bất kể mô hình tự đánh giá thế nào;
+                # lời giải thích cũng do mã viết để không trái với nhãn (28/11: nhãn "Chưa thấy" mà chữ ghi "đã quy định rõ")
+                result = {**result, "status": "MISSING", "citations": [], "flags": [*result["flags"], "terms_absent"],
+                          "note": f"Hợp đồng không có từ nào về nội dung này (ví dụ: {', '.join(contract_terms[:4])})."}
+            elif result.get("status") == "COVERED" and (gap := domain_tools.contract_detail_gap(requirement.req_id, full)):
+                result = {**result, "status": "PARTIAL", "note": gap, "flags": [*result["flags"], "detail_absent"]}
+            result = {**result, "note": domain_tools.clean_note(result.get("note"))}
         return result
 
     # ---------------- Công cụ nghiệp vụ theo ngành: kiểm tra điều kiện, quy trình từng bước (analysis/casework.py)
@@ -615,7 +651,7 @@ def build_router(
 
     async def _llm(call):
         try:
-            return await call
+            return await _until_disconnect(call, _REQUEST.get())
         except (httpx.HTTPError, OSError, TimeoutError, RuntimeError) as exc:
             raise HTTPException(503, "Không gọi được mô hình ngôn ngữ cục bộ (Ollama).") from exc
 
@@ -853,9 +889,13 @@ def build_router(
     @router.post("/export/docx")
     def export_docx(body: DocxBody, request: Request) -> Response:
         current_user(request)
-        return Response(reading.markdown_to_docx(body.markdown, body.template.model_dump() if body.template else None),
-                        media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-                        headers={"Content-Disposition": 'attachment; filename="bao-cao.docx"'})
+        tpl = body.template.model_dump() if body.template else None
+        include_charts = tpl.get("include_charts", body.include_charts) if tpl else body.include_charts
+        return Response(
+            reading.markdown_to_docx(body.markdown, tpl, include_charts=bool(include_charts)),
+            media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            headers={"Content-Disposition": 'attachment; filename="bao-cao.docx"'},
+        )
 
     @router.get("/library-quality")
     def library_quality(request: Request) -> dict:
@@ -966,12 +1006,21 @@ def build_router(
             raise HTTPException(404, "Không tìm thấy đợt chấm.")
         return {"deleted": study_id}
 
+    # 29/11 (WEB-AUTH-15): đoán mã đợt chấm bị giới hạn theo tài khoản
+    rating_join_failures = SlidingLimiter(20, 15 * 60, message="Nhập sai mã quá nhiều lần. Thử lại sau 15 phút.")
+
     @router.get("/rating/join/{code}")
     def join_study(code: str, request: Request) -> dict:
         user = current_user(request)
         rater = str(user["user_id"])
+        rating_join_failures.check(rater)
         with _db() as db:
-            st = _study(db, code=code)
+            try:
+                st = _study(db, code=code)
+            except HTTPException as exc:
+                if exc.status_code == 404:
+                    rating_join_failures.hit(rater)
+                raise
             if st["owner_user_id"] == rater:
                 raise HTTPException(403, "Người tạo đợt chấm không tự chấm để giữ tính mù. Hãy đăng nhập bằng tài khoản của người chấm.")
             mine = db.execute(text("SELECT item_id, scores, note FROM studio_ratings WHERE study_id = :s AND rater_user_id = :r"),
@@ -983,8 +1032,14 @@ def build_router(
     def save_score(code: str, item_id: str, body: ScoreBody, request: Request) -> dict:
         user = current_user(request)
         rater = str(user["user_id"])
+        rating_join_failures.check(rater)
         with _db() as db:
-            st = _study(db, code=code)
+            try:
+                st = _study(db, code=code)
+            except HTTPException as exc:
+                if exc.status_code == 404:
+                    rating_join_failures.hit(rater)
+                raise
             if st["owner_user_id"] == rater:
                 raise HTTPException(403, "Người tạo đợt chấm không tự chấm để giữ tính mù.")
             item = next((it for it in st["items"] if it["item_id"] == item_id), None)

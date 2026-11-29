@@ -3,7 +3,7 @@
 Một lần gọi mô hình sau bước tổng hợp, chỉ ở ô chat sản phẩm khi câu hỏi đi đường lập kế hoạch (nhiều ý).
 Không tự sửa câu trả lời: ý không thấy trong tài liệu được liệt kê ở cuối để người đọc kiểm tra.
 Mô hình trả sai khuôn thì ghi lỗi và để nguyên câu trả lời, không coi là "đã duyệt".
-Bật bằng PRODUCT_REVIEWER=on (mặc định tắt cho tới khi đo thời gian và chất lượng ở Đợt 8).
+Mặc định (28/11) soát câu nhiều tác tử và Soạn thảo; PRODUCT_REVIEWER=on soát mọi câu, =off tắt.
 """
 from __future__ import annotations
 
@@ -47,8 +47,13 @@ NOTE = {
 }
 
 
-def reviewer_enabled() -> bool:
-    return os.getenv("PRODUCT_REVIEWER", "off").strip().lower() in {"1", "on", "true", "yes"}
+def reviewer_enabled(complex_request: bool = False) -> bool:
+    """PRODUCT_REVIEWER: on = soát mọi câu, off = tắt, bỏ trống/complex = chỉ câu nhiều tác tử và Soạn thảo.
+    Mặc định đổi 28/11: câu nhiều tác tử bịa quy định của tài liệu khác khi không có ai soát."""
+    v = os.getenv("PRODUCT_REVIEWER", "complex").strip().lower()
+    if v in {"1", "on", "true", "yes", "all"}:
+        return True
+    return complex_request and v not in {"0", "off", "false", "no"}
 
 
 async def review_answer(provider, answer: str, evidence_text: str, metrics: RunMetrics) -> dict:

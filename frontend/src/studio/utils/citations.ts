@@ -35,3 +35,20 @@ export const inlineCites = (text: string, docs: CiteDoc[]) => {
   }
   return out;
 };
+
+/** Giống inlineCites nhưng giữ mã đoạn dưới dạng token [[cite:chunk_id|nhãn]] để Markdown dựng nút bấm nhảy đúng nguồn. */
+export const inlineCiteTokens = (text: string, docs: CiteDoc[]) => {
+  const ID = /src_[0-9a-f]+_c\d+/gi;
+  const known = [...new Set((text.match(ID) ?? []).map(id => id.replace(/_c\d+$/i, '')))].filter(k => docs.some(d => String(d.id) === k));
+  const label = (id: string) => known.length === 1 && citeLabel(id, docs).includes(' · ') ? citeLabel(id, docs).split(' · ').pop()! : citeLabel(id, docs);
+  let out = text
+    .replace(/\(\s*(?:trích\s+(?:từ|dẫn)|nguồn|xem|theo)\s*:?\s*(\[?src_[0-9a-f]+_c\d+\]?)\s*\)/gi, '$1')
+    .replace(/(?:chunk(?:_id)?:?\s*)?\[?(src_[0-9a-f]+_c\d+)\]?/gi, (_, id: string) => `[[cite:${id}|${label(id)}]]`);
+  // mã đoạn mô hình chép sai (không khớp src_..._c\d+) thì bỏ
+  out = out.replace(/\s*\((?:chunk(?:_id)?:?\s*)?src_[^()]*\)/gi, '');
+  // cùng một token đứng liền nhau → giữ một
+  out = out.replace(/(\[\[cite:[^|\]]+\|[^\]]+\]\])(?:[\s,;]*\1)+/g, '$1');
+  // bỏ ngoặc tròn thừa bao quanh token: ([[cite:...]]) → [[cite:...]]
+  out = out.replace(/\(\s*(\[\[cite:[^|\]]+\|[^\]]+\]\])\s*\)/g, '$1');
+  return out;
+};

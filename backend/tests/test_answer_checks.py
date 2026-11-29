@@ -58,3 +58,19 @@ def test_fold_fast_path_matches_per_character_filter():
     for t in ["Điều 11. Cảnh báo HỌC TẬP – ĐTB tích lũy dưới 1,2", "Ångström naïve ß ẞ İ", "", "Mỗi người có thể được nghỉ"]:
         assert _fold(t) == ref(t)
     assert _content_tokens("Nhân viên phải gửi đơn trước 03 ngày") == ["nhan", "vien", "gui", "don", "truoc", "03", "ngay"]
+
+
+def test_calc_supports_pow_english_thousands_and_high_precision_ratios():
+    # Q1: lũy thừa và độ chính xác tới 6 chữ số thập phân (không làm tròn 0.9979002 thành 1)
+    assert apply_calc("[[= 1 - (1 - 0.99)**2 ]]") == "**0,9999**"
+    assert apply_calc("[[= 1 - (1 - 0.99)**3 ]]") == "**0,999999**"
+    assert apply_calc("[[= 0.9999 * 0.999999 * 0.998001 ]]") == "**0,9979**"
+    assert apply_calc("[[= (1 - 0.9979002) * 365 * 24 ]]") == "**18,3942**"
+    # Q2: số nghìn kiểu Anh có đúng 1 dấu phẩy ("250,000") không bị nhầm thành "250.0"
+    assert apply_calc("[[= 250,000 / 1,000,000 ]]") == "**0,25**"
+    # Giữ nguyên số thập phân kiểu Việt ("0,001" và "1,5") và giới hạn chống DoS với số mũ lớn
+    assert apply_calc("[[= 1,000,000 * 0,001 ]]") == "**1.000**"
+    assert apply_calc("[[= 2**999999 ]]") == "2**999999"
+    # Bug #4: BARE không được xé đôi số thập phân kiểu Anh ở vế sau dấu "=" thứ hai
+    assert apply_calc("Tầng 3: Availability = 0.999 * 0.999 = 0.998001") == "Tầng 3: Availability = 0.999 * 0.999 = 0.998001"
+    assert apply_calc("Tầng 3 = 0.999 * 0.999") == "Tầng 3 = 0.999 * 0.999 = **0,998001**"

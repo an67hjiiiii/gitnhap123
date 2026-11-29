@@ -2,7 +2,7 @@
 // menu ảnh đại diện (Cài đặt, giao diện sáng/tối, đăng xuất). Thanh bên giờ chỉ để điều hướng.
 import React, { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { AlertCircle, Bell, BookOpen, Building2, Check, ChevronsUpDown, CircleHelp, FileText, History, ImageUp, LogOut, Menu, MessagesSquare, Palette, Pencil, Plus, Search, Settings2, Sun, Moon, Trash2, UserCheck, X } from 'lucide-react';
+import { AlertCircle, Bell, BookOpen, Brain, Building2, Check, ChevronsUpDown, CircleHelp, FileText, History, ImageUp, LogOut, Menu, MessagesSquare, Palette, Pencil, Plus, Search, Settings2, Sun, Moon, Trash2, UserCheck, X } from 'lucide-react';
 import { NavigationTab, User, Workspace } from '../types';
 import { ActivityRow, answerInvite, DomainPack, getActivity, getNotifications, markNotificationsRead, myInvites, OrgNotification, orgTerms } from '../services/api';
 import { noteIcon, orgNoteText, useDismiss } from './Header';
@@ -321,6 +321,7 @@ export const Topbar: React.FC<TopbarProps> = ({
                   <button type="button" aria-pressed={theme === 'dark'} onClick={e => onThemeChange('dark', { x: e.clientX, y: e.clientY })}><Moon size={13} />Tối</button>
                 </span></div>}
               <button role="menuitem" className="pop-item" onClick={() => go('settings')}><Settings2 size={15} />Cài đặt</button>
+              <button role="menuitem" className="pop-item" onClick={() => { setMenu(null); window.dispatchEvent(new Event('oq-open-memory')); }}><Brain size={15} />Bộ nhớ dài hạn</button>
               {onUserChange && <button role="menuitem" className="pop-item" onClick={() => { setMenu(null); setAvatarOpen(true); }}><ImageUp size={15} />Đổi ảnh đại diện</button>}
               <div className="pop-sep" />
               <Link to="/login" role="menuitem" className="pop-item" onClick={() => setMenu(null)}><UserCheck size={15} />Đổi tài khoản</Link>
@@ -342,6 +343,7 @@ export const Topbar: React.FC<TopbarProps> = ({
                   <button type="button" aria-pressed={theme === 'dark'} onClick={e => onThemeChange('dark', { x: e.clientX, y: e.clientY })}><Moon size={13} />Tối</button>
                 </span></div>}
               <button role="menuitem" className="pop-item" onClick={() => go('settings')}><Settings2 size={15} />Cài đặt</button>
+              <button role="menuitem" className="pop-item" onClick={() => { setMenu(null); window.dispatchEvent(new Event('oq-open-memory')); }}><Brain size={15} />Bộ nhớ dài hạn</button>
               {onUserChange && <button role="menuitem" className="pop-item" onClick={() => { setMenu(null); setAvatarOpen(true); }}><ImageUp size={15} />Đổi ảnh đại diện</button>}
               <div className="pop-sep" />
               <Link to="/login" role="menuitem" className="pop-item" onClick={() => setMenu(null)}><UserCheck size={15} />Đổi tài khoản</Link>

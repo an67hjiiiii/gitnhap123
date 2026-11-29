@@ -1,12 +1,13 @@
 // Thẻ kết quả kỹ năng trong ô chat (đợt 4, bản làm thử): kỹ năng do bộ định tuyến chọn hoặc người dùng gọi bằng "/".
 // Kết luận tổng do luật cố định ở backend suy ra; thẻ chỉ hiển thị, mọi căn cứ bấm được vào đoạn gốc.
 import React from 'react';
-import { AlertTriangle, ArrowUpRight, CheckCircle2, CircleHelp, ClipboardCheck, FileClock, Gavel, GitCompareArrows, GraduationCap, ListOrdered, UserCheck, XCircle } from 'lucide-react';
+import { AlertTriangle, ArrowUpRight, BookOpenText, CheckCircle2, CircleHelp, ClipboardCheck, FileClock, Gavel, GitCompareArrows, GraduationCap, ListOrdered, MessageCircleQuestion, UserCheck, XCircle } from 'lucide-react';
 import { CHANGE_LABEL, changeTone } from '../utils/compareText';
 import type { SkillKey, SkillOutput } from '../services/api';
 
 const ICON: Record<SkillKey, React.ElementType> = {
   conditions: ClipboardCheck, procedure: ListOrdered, approver: UserCheck, contract_review: Gavel, validity: FileClock, compare: GitCompareArrows, quiz: GraduationCap,
+  lookup: BookOpenText, faq: MessageCircleQuestion,
 };
 const OVERALL: Record<string, { text: string; tone: string }> = {
   ELIGIBLE: { text: 'Đủ điều kiện', tone: 'ok' },
@@ -21,6 +22,19 @@ const VERDICT: Record<string, { text: string; tone: string; I: React.ElementType
 const RISK: Record<string, { text: string; tone: string }> = { HIGH: { text: 'Cao', tone: 'bad' }, MEDIUM: { text: 'Trung bình', tone: 'warn' }, LOW: { text: 'Thấp', tone: 'ok' } };
 const VALIDITY: Record<string, { text: string; tone: string }> = {
   IN_FORCE: { text: 'Còn hiệu lực', tone: 'ok' }, REPLACED: { text: 'Đã bị thay thế', tone: 'bad' }, NOT_YET: { text: 'Chưa có hiệu lực', tone: 'warn' }, UNKNOWN: { text: 'Chưa xác định', tone: 'warn' },
+};
+
+// ghi đúng phần nào do mã, phần nào do mô hình (29/11: trước đây mọi kỹ năng đều ghi "kết luận do luật cố định")
+const FOOTER: Record<SkillKey, string> = {
+  conditions: 'Mô hình trích điều kiện; phép so con số và kết luận tổng do luật cố định. Người có thẩm quyền quyết định cuối cùng.',
+  procedure: 'Các bước do mô hình trích từ đoạn tài liệu; bước không có căn cứ đã bị loại. Đối chiếu văn bản gốc trước khi làm.',
+  approver: 'Mô hình đọc quy định; cấp duyệt theo ngưỡng số do luật cố định chọn. Người có thẩm quyền xác nhận.',
+  contract_review: 'Rủi ro do luật cố định và mô hình nhận định, có trích nguyên văn; người có chuyên môn pháp lý xác minh trước khi dùng.',
+  validity: 'Kết quả do mã đối chiếu, không gọi mô hình; người có thẩm quyền xác nhận trước khi dùng.',
+  compare: 'Kết quả do mã đối chiếu, không gọi mô hình; người có thẩm quyền xác nhận trước khi dùng.',
+  quiz: 'Câu hỏi do mô hình soạn từ đoạn tài liệu; câu không có trích dẫn hợp lệ đã bị loại. Người dạy duyệt trước khi dùng.',
+  lookup: 'Điều do mã tìm theo số và nội dung; câu trả lời ngắn do mô hình tóm từ đúng các Điều đó.',
+  faq: 'Câu hỏi và trả lời do mô hình soạn; số liệu không có trong tài liệu đã bị chặn. Duyệt trước khi gửi nhân viên.',
 };
 
 type Props = { label: string; reason?: string; out: SkillOutput; citeLabel: (id: string) => string; onCite: (id: string) => void };
@@ -73,6 +87,15 @@ export const SkillCard: React.FC<Props> = ({ label, reason, out, citeLabel, onCi
       : <ol className="skc-quiz">{out.data.items.map((q, i) => <li key={i}><b>{q.question}</b>
         <ul>{q.options.map((o, j) => <li key={j} className={j === q.answer ? 'is-answer' : ''}><span>{String.fromCharCode(65 + j)}</span>{o}{j === q.answer && <em>Đáp án</em>}</li>)}</ul>
         {q.explanation && <small>{q.explanation}</small>} {cite(q.citation)}</li>)}</ol>;
+  } else if (out.skill === 'lookup') {
+    body = <>
+      {out.data.answer ? <p className="skc-verdict is-ok">{out.data.answer}</p> : <p className="skc-verdict is-warn">Không thấy Điều nào trả lời câu hỏi trong tài liệu đã chọn.</p>}
+      <ul className="skc-rows">{out.data.articles.slice(0, 3).map(a => <li key={`${a.source_name}-${a.number}`}><span className="skc-badge is-ok">Điều {a.number}</span>
+        <div><b>{a.title}</b><small>{a.source_name}{a.chapter ? ` · ${a.chapter}` : ''}</small></div></li>)}</ul>
+    </>;
+  } else if (out.skill === 'faq') {
+    body = out.data.items.length === 0 ? <p className="skc-verdict is-warn">Chưa tạo được câu hỏi có căn cứ trong tài liệu đã chọn.</p>
+      : <ol className="skc-quiz">{out.data.items.map((q, i) => <li key={i}><b>{q.question}</b><small>{q.answer}</small> {cite(q.citation)}</li>)}</ol>;
   } else if (out.skill === 'compare') {
     // tóm tắt chỉ từ các mục đã đối chiếu bằng mã; bảng đầy đủ ở trang So sánh phiên bản
     const changed = out.data.items.filter(it => it.change !== 'UNCHANGED');
@@ -96,7 +119,7 @@ export const SkillCard: React.FC<Props> = ({ label, reason, out, citeLabel, onCi
       <header><span className="skc-ico"><I size={16} /></span><div><b>{label}</b>{reason && <small>{reason}</small>}</div></header>
       {d.note && /[àáảãạăâđèéẻẽẹêìíỉĩịòóỏõọôơùúủũụưỳýỷỹỵ]/i.test(d.note) && <p className="skc-note">{d.note}</p>}  {/* ghi chú mô hình viết tiếng Anh thì ẩn */}
       {body}
-      <footer>{out.skill === 'quiz' ? 'Câu hỏi do mô hình soạn từ đoạn tài liệu; câu không có trích dẫn hợp lệ đã bị loại. Người dạy duyệt trước khi dùng.' : out.skill === 'compare' || out.skill === 'validity' ? 'Kết quả do mã đối chiếu, không gọi mô hình; người có thẩm quyền xác nhận trước khi dùng.' : 'Kết luận tổng do luật cố định suy ra, mô hình chỉ đọc và trích; người có thẩm quyền quyết định cuối cùng.'}{measured && <span>{measured}</span>}</footer>
+      <footer>{FOOTER[out.skill]}{measured && <span>{measured}</span>}</footer>
     </article>
   );
 };

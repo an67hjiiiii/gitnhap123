@@ -15,7 +15,51 @@ from app.ingestion.doc_type import _fold
 _DROP = {"tai", "lieu", "mau", "cong", "ty", "co", "phan", "cua", "va", "md", "docx", "pdf", "txt", "xlsx", "csv", "xls"}
 # cụm thường gặp trong câu hỏi, không đủ để biết người hỏi nói tới tài liệu nào
 _COMMON = {"thanh toan", "bao cao", "ke hoach", "du toan", "chi phi", "doanh thu", "hop dong", "co so", "quy dinh"}
+_COMMON_UNI = frozenset({
+    "context", "introduction", "drivers", "structures", "architecture", "architectures",
+    "organizational", "modifiability", "availability", "performance", "fundamentals",
+    "scalability", "security", "database", "databases", "software", "systems",
+    "management", "document", "documents", "overview", "analysis", "planning",
+    "process", "service", "services", "general", "summary", "project",
+    "chapter", "section", "lecture", "lectures",
+})
 _YEAR = re.compile(r"\b(19|20)\d{2}\b")
+_LECTURE_NAME_NUM_RE = re.compile(r"\b(?:lecture|bai(?:\s+giang)?)\s*(\d{1,2})\b")
+_LECTURE_QUERY_NUM_RE = re.compile(r"\b(?:lecture|bai(?:\s+giang)?|l)\s*(\d{1,2})\b")
+_WHOLE_CORPUS_SLIDE_RE = re.compile(
+    r"\b(?:toan bo|tat ca)\s+(?:\d+\s+)?(?:slide|bai giang)|9\s+slide\s+bai\s+giang|"
+    r"lecture\s*1\s*(?:den|toi|-|to)\s*lecture\s*9"
+)
+
+
+def _lecture_focus(query: str, chunks, source_ids: list[str] | None) -> list[str] | None:
+    """Khi kho có nhiều tệp 'Lecture N' và câu hỏi nêu tên cụ thể một hoặc nhiều Lecture (kể cả L3, L9),
+    giữ đủ tất cả các Lecture được nêu tên thay vì bỏ sót do ngưỡng 0.6 * top."""
+    folded_q = _fold(query or "")
+    if _WHOLE_CORPUS_SLIDE_RE.search(folded_q):
+        return None
+    mentioned = {int(m.group(1)) for m in _LECTURE_QUERY_NUM_RE.finditer(folded_q)}
+    if not mentioned:
+        return None
+    lec_map: dict[int, list[str]] = defaultdict(list)
+    seen_sids: set[str] = set()
+    for c in chunks:
+        if source_ids is not None and c.source_id not in source_ids:
+            continue
+        if c.source_id in seen_sids:
+            continue
+        seen_sids.add(c.source_id)
+        m = _LECTURE_NAME_NUM_RE.search(_fold(c.source_name or ""))
+        if m:
+            lec_map[int(m.group(1))].append(c.source_id)
+    if len(lec_map) < 2:
+        return None
+    picked: list[str] = []
+    for num in sorted(mentioned):
+        picked.extend(lec_map.get(num, ()))
+    if picked and len(picked) < len(seen_sids):
+        return picked
+    return None
 
 
 def _tokens(text: str) -> list[str]:
@@ -50,7 +94,25 @@ def has_same_family_for_years(target_title: str, all_titles: dict[str, str], q_y
     return False
 
 
+_DOC_KIND = re.compile(r"\b(hop dong|phu luc|chinh sach|noi quy|quy che|quy dinh|quy trinh|thong tu|nghi dinh|bao cao|ke hoach|bien ban|dac ta|huong dan)\b")
+
+
+def asks_other_kind(query: str, chunks, focused: list[str]) -> bool:
+    """Câu hỏi còn nêu loại văn bản khác nằm ở nguồn ngoài nhóm được ưu tiên (hợp đồng + "theo chính sách"):
+    không được khóa vào một nguồn."""
+    kinds: dict[str, set[str]] = {}
+    for c in sorted(chunks, key=lambda c: c.index):
+        if c.source_id not in kinds:
+            first = next((ln for ln in c.text.splitlines() if ln.strip()), "")
+            kinds[c.source_id] = set(_DOC_KIND.findall(_fold(first + " " + re.sub(r"[_\-.]", " ", c.source_name))))
+    inside = set().union(*(kinds.get(s, set()) for s in focused)) if focused else set()
+    wanted = set(_DOC_KIND.findall(_fold(query or ""))) - inside
+    return any(wanted & k for s, k in kinds.items() if s not in focused)
+
+
 def focus_sources(query: str, chunks, source_ids: list[str] | None, *, allow_multi_part: bool = False) -> list[str] | None:
+    if (lec_hits := _lecture_focus(query, chunks, source_ids)) is not None:
+        return lec_hits
     titles: dict[str, str] = {}
     for c in sorted(chunks, key=lambda c: c.index):
         if c.source_id not in titles and (source_ids is None or c.source_id in source_ids):
@@ -59,7 +121,10 @@ def focus_sources(query: str, chunks, source_ids: list[str] | None, *, allow_mul
     if len(titles) < 2:
         return None
     grams = {sid: _bigrams(_tokens(t)) for sid, t in titles.items()}
-    uni = {sid: {w for w in _tokens(t) if len(w) >= 7} for sid, t in titles.items()}
+    uni = {
+        sid: {w for w in _tokens(t) if len(w) >= 7 and w not in _COMMON_UNI}
+        for sid, t in titles.items()
+    }
     df: dict[str, int] = defaultdict(int)
     for g in list(grams.values()) + list(uni.values()):
         for x in g:

@@ -30,7 +30,7 @@ const WEEKDAY = ['T2', 'T3', 'T4', 'T5', 'T6', 'T7', 'CN'];
 const REPORT: Record<string, string> = {
   traceability: 'Truy vết yêu cầu', design: 'Gói thiết kế', security_review: 'Rà soát bảo mật', consistency: 'Kiểm tra mâu thuẫn',
   evaluation: 'Phòng đánh giá', eval_set: 'Bộ câu hỏi đánh giá', doc_profile: 'Hồ sơ tài liệu', doc_compare: 'So sánh phiên bản', mindmap: 'Sơ đồ tư duy',
-  req_quality: 'Chất lượng yêu cầu',
+  req_quality: 'Chất lượng yêu cầu', composer: 'Soạn thảo AI',
 };
 const dayLabel = (iso: string) => { const [, m, d] = iso.split('-'); return `${Number(d)}/${Number(m)}`; };
 const pctNum = (a: number, b: number) => (b ? Math.round((a / b) * 100) : null);

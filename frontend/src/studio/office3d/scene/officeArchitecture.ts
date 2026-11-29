@@ -54,10 +54,18 @@ export function buildStudioArchitecture(
     extraMats.push(m);
     return m;
   };
+  const solidMatCache = new Map<string, THREE.MeshStandardMaterial>();
+  const getSolidMat = (color: number, roughness: number, metalness = 0): THREE.MeshStandardMaterial => {
+    const key = `${color}|${roughness}|${metalness}`;
+    let m = solidMatCache.get(key);
+    if (!m) {
+      m = trackMat(new THREE.MeshStandardMaterial({ color, roughness, metalness }));
+      solidMatCache.set(key, m);
+    }
+    return m;
+  };
 
-  const paperMat = trackMat(
-    new THREE.MeshStandardMaterial({ color: 0xfaf7f0, roughness: 0.88 }),
-  );
+  const paperMat = getSolidMat(0xfaf7f0, 0.88);
   const darkMetalMat = materials.darkMonitorFrame;
   const brassMat = materials.brassAccent;
   const walnutMat = materials.darkWalnutWood;
@@ -71,6 +79,7 @@ export function buildStudioArchitecture(
       color: 0xe6dfd3,
       roughness: 0.96,
       metalness: 0.0,
+      envMapIntensity: 0,
       transparent: true,
       opacity: 1,
     }),
@@ -337,21 +346,8 @@ export function buildStudioArchitecture(
   });
 
   // =========================================================================
-  // 5. ĐÈN CHIẾU NỘI THẤT ẤM & HELPERS DÙNG CHUNG
+  // 5. HELPERS NỘI THẤT DÙNG CHUNG (ĐÈN CHIẾU DO ENGINE QUẢN LÝ CỐ ĐỊNH)
   // =========================================================================
-  const interiorLights: THREE.PointLight[] = [];
-  const lampPositions: Array<[number, number, number]> = [
-    [0, 3.3, -3.2],
-    [-5.4, 2.6, -1.8],
-    [5.4, 2.6, -1.8],
-    [0, 2.8, 4.4],
-  ];
-  lampPositions.forEach(([lx, ly, lz]) => {
-    const pl = new THREE.PointLight(0xffbe76, 0.45, 13.5, 1.6);
-    pl.position.set(lx, ly, lz);
-    group.add(pl);
-    interiorLights.push(pl);
-  });
 
   const addDeskLamp = (parent: THREE.Object3D, x: number, y: number, z: number, rotY = 0) => {
     const l = new THREE.Group();
@@ -416,7 +412,7 @@ export function buildStudioArchitecture(
 
     const trim = new THREE.Mesh(
       trackGeo(new THREE.BoxGeometry(0.42, 0.04, 0.08)),
-      trackMat(new THREE.MeshStandardMaterial({ color: accentHex, roughness: 0.45 })),
+      getSolidMat(accentHex, 0.45),
     );
     trim.position.set(0, 0.95, 0.22);
     ch.add(trim);
@@ -683,12 +679,7 @@ export function buildStudioArchitecture(
   for (let f = 0; f < 5; f++) {
     const tab = new THREE.Mesh(
       trackGeo(new THREE.BoxGeometry(0.72, 0.24, 0.024)),
-      trackMat(
-        new THREE.MeshStandardMaterial({
-          color: f % 2 === 0 ? 0x10b981 : 0xf59e0b,
-          roughness: 0.55,
-        }),
-      ),
+      getSolidMat(f % 2 === 0 ? 0x10b981 : 0xf59e0b, 0.55),
     );
     tab.position.set(0, 0.06, -0.2 + f * 0.09);
     slidingDrawer.add(tab);
@@ -736,7 +727,7 @@ export function buildStudioArchitecture(
         const bh = 0.24 + ((tier * 3 + b) % 4) * 0.03;
         const bk = new THREE.Mesh(
           trackGeo(new THREE.BoxGeometry(0.12, bh, 0.24)),
-          trackMat(new THREE.MeshStandardMaterial({ color: bookCols[(tier * 5 + b) % bookCols.length], roughness: 0.62 })),
+          getSolidMat(bookCols[(tier * 5 + b) % bookCols.length], 0.62),
         );
         bk.position.set(-0.68 + b * 0.165, ty + 0.02 + bh * 0.5, 0.02);
         shelf.add(bk);
@@ -1261,7 +1252,7 @@ export function buildStudioArchitecture(
   for (let i = 0; i < 3; i++) {
     const rep = new THREE.Mesh(
       trackGeo(new THREE.BoxGeometry(0.3, 0.04, 0.4)),
-      trackMat(new THREE.MeshStandardMaterial({ color: 0x6d28d9, roughness: 0.48 })),
+      getSolidMat(0x6d28d9, 0.48),
     );
     rep.position.set(0.68, 0.78 + i * 0.044, 0.14);
     rep.rotation.y = i * 0.08;
@@ -1290,7 +1281,7 @@ export function buildStudioArchitecture(
     for (let b = 0; b < 4; b++) {
       const folder = new THREE.Mesh(
         trackGeo(new THREE.BoxGeometry(0.24, 0.36, 0.05)),
-        trackMat(new THREE.MeshStandardMaterial({ color: b % 2 === 0 ? 0x8b5cf6 : 0x38bdf8, roughness: 0.4 })),
+        getSolidMat(b % 2 === 0 ? 0x8b5cf6 : 0x38bdf8, 0.4),
       );
       folder.position.set(-0.68 + b * 0.45, r * 0.58 + 0.2, -0.02);
       folder.rotation.x = -0.14;
@@ -1498,7 +1489,7 @@ export function buildStudioArchitecture(
         [0.1, 0.17, 0.26].forEach((bh, i) => {
           const bar = new THREE.Mesh(
             trackGeo(new THREE.BoxGeometry(0.08, bh, 0.08)),
-            trackMat(new THREE.MeshStandardMaterial({ color: 0x0d9488, roughness: 0.35 })),
+            getSolidMat(0x0d9488, 0.35),
           );
           bar.position.set(0.62 + i * 0.1, 0.76 + bh * 0.5, 0.06);
           desk.add(bar);
@@ -1523,7 +1514,7 @@ export function buildStudioArchitecture(
         for (let t = 0; t < 3; t++) {
           const tray = new THREE.Mesh(
             trackGeo(new THREE.BoxGeometry(0.28, 0.026, 0.34)),
-            trackMat(new THREE.MeshStandardMaterial({ color: 0xe04f7b, roughness: 0.45 })),
+            getSolidMat(0xe04f7b, 0.45),
           );
           tray.position.set(0.72, 0.78 + t * 0.075, 0.05);
           desk.add(tray);
@@ -1536,7 +1527,7 @@ export function buildStudioArchitecture(
         for (let l = 0; l < 3; l++) {
           const ledger = new THREE.Mesh(
             trackGeo(new THREE.BoxGeometry(0.26, 0.04, 0.34)),
-            trackMat(new THREE.MeshStandardMaterial({ color: 0x047857, roughness: 0.5 })),
+            getSolidMat(0x047857, 0.5),
           );
           ledger.position.set(0.7, 0.78 + l * 0.044, 0.04);
           ledger.rotation.y = l * 0.08;
@@ -1585,27 +1576,40 @@ export function buildStudioArchitecture(
 
   // Gộp toàn bộ mesh tĩnh theo vật liệu để giữ draw calls cực thấp & mượt 60 FPS
   const allSpecScreens = Object.values(specScreenMeshes).flatMap((arr) => arr ?? []);
-  geometries.push(
-    ...mergeStaticMeshes(group, [
-      interiorSurround,
-      southGlassRailing,
-      southHandrail,
-      requestEnvelope,
-      slidingDrawer,
-      vaultWheel,
-      vaultLedMesh,
-      ...qdrantDiscs,
-      analystHoloGroup,
-      qcBadgeGroup,
-      qcGateArmLeft,
-      qcGateArmRight,
-      ...qcGateLedMeshes,
-      finalReportGroup,
-      ...wbCards,
-      ...stationColliders,
-      ...allSpecScreens,
-    ]),
-  );
+  const keptObjects: THREE.Object3D[] = [
+    interiorSurround,
+    southGlassRailing,
+    southHandrail,
+    requestEnvelope,
+    slidingDrawer,
+    vaultWheel,
+    vaultLedMesh,
+    ...qdrantDiscs,
+    analystHoloGroup,
+    qcBadgeGroup,
+    qcGateArmLeft,
+    qcGateArmRight,
+    ...qcGateLedMeshes,
+    finalReportGroup,
+    ...wbCards,
+    ...stationColliders,
+    ...allSpecScreens,
+  ];
+  geometries.push(...mergeStaticMeshes(group, keptObjects));
+
+  // Khóa matrixAutoUpdate = false trên mọi khối tĩnh trong văn phòng để giảm chi phí updateMatrixWorld mỗi khung hình
+  group.updateMatrixWorld(true);
+  const dynamicSet = new Set<THREE.Object3D>();
+  const markDynamicTree = (node: THREE.Object3D) => {
+    dynamicSet.add(node);
+    for (const c of node.children) markDynamicTree(c);
+  };
+  keptObjects.forEach(markDynamicTree);
+  group.traverse((obj) => {
+    if (obj !== group && !dynamicSet.has(obj)) {
+      obj.matrixAutoUpdate = false;
+    }
+  });
 
   return {
     group,
@@ -1625,9 +1629,6 @@ export function buildStudioArchitecture(
       leadAgent = id;
     },
     setAtmosphereLight: (warmLampIntensity) => {
-      for (const pl of interiorLights) {
-        pl.intensity = 0.35 + warmLampIntensity * 3.2;
-      }
       materials.lampShadeGlow.emissiveIntensity = 0.16 + warmLampIntensity * 1.15;
     },
     setExteriorReveal: (reveal, indoorBgColor) => {

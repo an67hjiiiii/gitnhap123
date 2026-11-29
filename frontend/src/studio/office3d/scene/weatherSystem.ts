@@ -183,11 +183,9 @@ export function createWeatherSystem(params: {
   group.add(rainLines);
 
   // =========================================================================
-  // 2. DRAMATIC SKYLINE 3D LIGHTNING FLASH LIGHT + TALL JAGGED SKY BOLT!
+  // 2. DRAMATIC SKYLINE 3D TALL JAGGED SKY BOLT (tái dùng fillLight để giữ cố định 2 DirectionalLight!)
   // =========================================================================
-  const lightningLight = new THREE.DirectionalLight(0xdbeeff, 0);
-  lightningLight.position.set(-22, 42, -26);
-  group.add(lightningLight);
+  const lightningColor = new THREE.Color(0xdbeeff);
 
   const boltPoints = [
     new THREE.Vector3(-18, 42, -28),
@@ -272,6 +270,8 @@ export function createWeatherSystem(params: {
   const targetKeyCol = new THREE.Color(WEATHER_PALETTES.sunny.keyColor);
   const targetFillCol = new THREE.Color(WEATHER_PALETTES.sunny.fillColor);
   const targetKeyPos = new THREE.Vector3(...WEATHER_PALETTES.sunny.keyPos);
+  const baseFillColor = new THREE.Color(WEATHER_PALETTES.sunny.fillColor);
+  let baseFillIntensity = WEATHER_PALETTES.sunny.fillIntensity;
   const flashBgColor = new THREE.Color(0x94b8db);
   const displayBgColor = new THREE.Color(WEATHER_PALETTES.sunny.indoorBg);
 
@@ -299,8 +299,10 @@ export function createWeatherSystem(params: {
     keyLight.color.setHex(p.keyColor);
     keyLight.intensity = p.keyIntensity;
     keyLight.position.set(...p.keyPos);
-    fillLight.color.setHex(p.fillColor);
-    fillLight.intensity = p.fillIntensity;
+    baseFillColor.setHex(p.fillColor);
+    baseFillIntensity = p.fillIntensity;
+    fillLight.color.copy(baseFillColor);
+    fillLight.intensity = baseFillIntensity;
     scene.environmentIntensity = p.envIntensity;
     renderer.toneMappingExposure = p.exposure;
     currentWarmLamp = p.warmLampIntensity;
@@ -348,8 +350,8 @@ export function createWeatherSystem(params: {
       keyLight.intensity = THREE.MathUtils.damp(keyLight.intensity, p.keyIntensity, 3.2, dt);
       keyLight.position.lerp(targetKeyPos, lerpFactor);
 
-      fillLight.color.lerp(targetFillCol, lerpFactor);
-      fillLight.intensity = THREE.MathUtils.damp(fillLight.intensity, p.fillIntensity, 3.2, dt);
+      baseFillColor.lerp(targetFillCol, lerpFactor);
+      baseFillIntensity = THREE.MathUtils.damp(baseFillIntensity, p.fillIntensity, 3.2, dt);
 
       scene.environmentIntensity = THREE.MathUtils.damp(
         scene.environmentIntensity,
@@ -380,7 +382,7 @@ export function createWeatherSystem(params: {
         onCityNightGlow(currentCityNightGlow);
       }
 
-      // Storm Lightning Strobe Logic
+      // Storm Lightning Strobe Logic (dùng fillLight thay vì DirectionalLight thứ 3 để tránh recompile shader)
       if (currentMode === 'storm') {
         lightningTimer -= dt;
         if (lightningTimer <= 0) {
@@ -393,11 +395,13 @@ export function createWeatherSystem(params: {
       if (lightningFlash > 0.005) {
         lightningFlash = Math.max(0, lightningFlash - dt * 3.8);
         const flicker = lightningFlash > 0.45 && lightningFlash < 0.62 ? 0.25 : lightningFlash;
-        lightningLight.intensity = flicker * 5.6;
+        fillLight.color.copy(baseFillColor).lerp(lightningColor, Math.min(1, flicker));
+        fillLight.intensity = baseFillIntensity + flicker * 4.8;
         lightningBolt.visible = flicker > 0.3;
         boltMat.opacity = flicker * 0.96;
       } else {
-        lightningLight.intensity = 0;
+        fillLight.color.copy(baseFillColor);
+        fillLight.intensity = baseFillIntensity;
         lightningBolt.visible = false;
       }
 

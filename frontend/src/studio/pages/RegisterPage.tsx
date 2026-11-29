@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { safeNext } from '../utils/tabUrl';
 import { useNavigate } from 'react-router-dom';
 import { AuthPageFrame, AuthTabs } from '../components/auth/AuthPageFrame';
 import { AuthBrandSide } from '../components/auth/AuthBrandSide';
@@ -66,7 +67,7 @@ export const RegisterPage: React.FC<RegisterPageProps> = ({ onRegisterSuccess })
       setRobotState('happy');
       onRegisterSuccess(result.user);
       setTimeout(() => {
-        navigate('/studio');
+        navigate(safeNext(new URLSearchParams(window.location.search).get('next')));
       }, 700);
     } catch (err: any) {
       setError(err.message || 'Đăng ký tài khoản không thành công. Vui lòng thử lại.');

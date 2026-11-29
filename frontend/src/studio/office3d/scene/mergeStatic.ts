@@ -52,9 +52,24 @@ export function mergeStaticMeshes(root: THREE.Object3D, keep: THREE.Object3D[]):
     out.receiveShadow = meshes[0].receiveShadow;
     out.renderOrder = meshes[0].renderOrder;
     out.matrixAutoUpdate = false;
+    merged.computeBoundingSphere();
     root.add(out);
     meshes.forEach((mesh) => mesh.removeFromParent());
     created.push(merged);
   }
+
+  // Dọn các Group rỗng còn lại sau khi đã gỡ mesh để giảm duyệt cây scene mỗi khung hình
+  const pruneEmptyGroups = (node: THREE.Object3D): void => {
+    for (let i = node.children.length - 1; i >= 0; i--) {
+      const child = node.children[i];
+      if (keepSet.has(child)) continue;
+      pruneEmptyGroups(child);
+      if (child.type === 'Group' && child.children.length === 0) {
+        child.removeFromParent();
+      }
+    }
+  };
+  pruneEmptyGroups(root);
+
   return created;
 }

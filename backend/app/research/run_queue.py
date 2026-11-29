@@ -15,9 +15,39 @@ from typing import AsyncIterator, Callable
 PositionCallback = Callable[[int], None] | None
 
 
+class QueueFullError(RuntimeError):
+    """Hàng đợi đã đạt giới hạn tối đa (AI-REL-01 / AI-REL-02)."""
+
+
+class QueueTimeoutError(TimeoutError):
+    """Quá thời gian chờ tối đa trên hàng đợi lượt chạy (AI-REL-01 / AI-REL-02)."""
+
+
+def _env_int(name: str, default: int) -> int:
+    try:
+        return int(os.getenv(name, str(default)) or default)
+    except ValueError:
+        return default
+
+
+def _env_float(name: str, default: float) -> float:
+    try:
+        return float(os.getenv(name, str(default)) or default)
+    except ValueError:
+        return default
+
+
 class FairQueue:
-    def __init__(self, limit: int):
+    def __init__(
+        self,
+        limit: int,
+        *,
+        max_queue_size: int | None = None,
+        queue_timeout_s: float | None = None,
+    ):
         self.limit = max(1, int(limit))
+        self.max_queue_size = None if (max_queue_size is None or max_queue_size <= 0) else int(max_queue_size)
+        self.queue_timeout_s = None if (queue_timeout_s is None or queue_timeout_s <= 0) else float(queue_timeout_s)
         self.active = 0
         self._waiters: list[tuple[asyncio.Future, PositionCallback]] = []
         self._tokens: set[object] = set()
@@ -35,18 +65,41 @@ class FairQueue:
                     # Callback phía client ngắt kết nối hoặc lỗi không được làm treo hàng đợi (FQ-02)
                     pass
 
-    async def acquire(self, on_position: PositionCallback = None) -> object:
+    async def acquire(
+        self,
+        on_position: PositionCallback = None,
+        *,
+        timeout_s: float | None = None,
+    ) -> object:
         token = object()
         if self.active < self.limit and not self._waiters:
             self.active += 1
             self._tokens.add(token)
             return token
+        if self.max_queue_size is not None and len(self._waiters) >= self.max_queue_size:
+            raise QueueFullError(
+                f"Hệ thống đang bận ({self.active} lượt đang xử lý, {len(self._waiters)} lượt đang chờ). "
+                "Vui lòng thử lại sau ít phút."
+            )
         fut = asyncio.get_running_loop().create_future()
         entry = (fut, on_position)
         self._waiters.append(entry)
+        eff_timeout = self.queue_timeout_s if timeout_s is None else (timeout_s if timeout_s > 0 else None)
         try:
             self._notify()
-            await fut  # release() chuyển thẳng chỗ cho người đầu hàng (active giữ nguyên)
+            if eff_timeout is not None:
+                await asyncio.wait_for(fut, timeout=eff_timeout)
+            else:
+                await fut  # release() chuyển thẳng chỗ cho người đầu hàng (active giữ nguyên)
+        except asyncio.TimeoutError as exc:
+            if entry in self._waiters:
+                self._waiters.remove(entry)
+                self._notify()
+            elif fut.done() and not fut.cancelled():
+                self._release_slot()
+            raise QueueTimeoutError(
+                f"Đã quá thời gian chờ trên hàng đợi ({int(eff_timeout)} giây). Vui lòng thử lại."
+            ) from exc
         except BaseException:
             if entry in self._waiters:  # bỏ đi khi đang chờ: rời hàng, người sau lên một bậc
                 self._waiters.remove(entry)
@@ -86,6 +139,10 @@ class FairQueue:
             self.release(token)
 
 
-product_runs = FairQueue(int(os.getenv("PRODUCT_MAX_CONCURRENT_RUNS", "1") or 1))
+product_runs = FairQueue(
+    _env_int("PRODUCT_MAX_CONCURRENT_RUNS", 1),
+    max_queue_size=_env_int("PRODUCT_MAX_QUEUE_SIZE", 16),
+    queue_timeout_s=_env_float("PRODUCT_QUEUE_TIMEOUT_S", 180.0),
+)
 
-__all__ = ["FairQueue", "product_runs"]
+__all__ = ["FairQueue", "QueueFullError", "QueueTimeoutError", "product_runs"]

@@ -21,6 +21,7 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import secrets
 import time
 from typing import Any, Callable
@@ -30,11 +31,14 @@ import httpx
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import RedirectResponse
 
+from app.auth.store import InvalidCredentialsError
+
 DEFAULT_ISSUERS = {"google": "https://accounts.google.com", "microsoft": "https://login.microsoftonline.com/{tenant}/v2.0"}
 LABELS = {"google": "Google", "microsoft": "Microsoft"}
 STATE_COOKIE = "oidc_state"
 STATE_TTL = 600
 _SHA256_PREFIX = bytes.fromhex("3031300d060960864801650304020105000420")  # DigestInfo của SHA-256 (RFC 8017)
+_ENTRA_ISS_RE = re.compile(r"^https://login\.microsoftonline\.com/[0-9a-fA-F-]{36}/v2\.0$")
 
 
 def _b64d(s: str) -> bytes:
@@ -87,7 +91,8 @@ def verify_rs256(token: str, jwks: dict) -> dict:
 def check_claims(claims: dict, *, issuer: str, client_id: str, nonce: str, now: float | None = None, allowed_domains: list[str] | None = None) -> str:
     now = time.time() if now is None else now
     aud = claims.get("aud")
-    if claims.get("iss", "").rstrip("/") != issuer and not (issuer.endswith("/organizations/v2.0") and "login.microsoftonline.com" in claims.get("iss", "")):
+    claim_iss = str(claims.get("iss") or "").rstrip("/")
+    if claim_iss != issuer and not (issuer.endswith("/organizations/v2.0") and bool(_ENTRA_ISS_RE.match(claim_iss))):
         raise ValueError("iss không khớp")
     if client_id not in (aud if isinstance(aud, list) else [aud]):
         raise ValueError("aud không khớp")
@@ -98,8 +103,13 @@ def check_claims(claims: dict, *, issuer: str, client_id: str, nonce: str, now: 
     email = str(claims.get("email") or claims.get("preferred_username") or "").strip().lower()
     if "@" not in email:
         raise ValueError("nhà cung cấp không trả email")
-    if claims.get("email_verified") is False:
+    verified = claims.get("email_verified")
+    if verified is False or str(verified).lower() == "false":
         raise ValueError("email chưa được nhà cung cấp xác minh")
+    if verified not in (True, "true", "True") and not allowed_domains:
+        # 29/11 (WEB-SEC-03): thiếu claim thì không tin email để tự liên kết tài khoản, trừ khi quản trị đã giới hạn miền
+        # (Microsoft Entra không gửi email_verified; đặt OIDC_ALLOWED_DOMAINS để dùng)
+        raise ValueError("nhà cung cấp không xác nhận email đã xác minh; cần cấu hình miền được phép")
     if allowed_domains and email.split("@")[-1] not in allowed_domains:
         raise ValueError("email không thuộc miền được phép")
     return email
@@ -171,7 +181,7 @@ def build_router(*, secret: bytes | None = None, http: Callable[[], httpx.Client
     def callback(name: str, request: Request, code: str = "", state: str = "", error: str = "") -> RedirectResponse:
         p = provider(name)
         if error:
-            return RedirectResponse(f"/login?sso_error={error[:60]}", status_code=302)
+            return RedirectResponse("/login?" + urlencode({"sso_error": error[:60]}), status_code=302)
         saved = unsign(request.cookies.get(STATE_COOKIE))
         if saved.get("p") != name or not hmac.compare_digest(saved.get("state", ""), state) or not code:
             raise HTTPException(400, "Mã trạng thái không khớp. Thử lại từ trang đăng nhập.")
@@ -191,7 +201,14 @@ def build_router(*, secret: bytes | None = None, http: Callable[[], httpx.Client
         except ValueError as exc:
             raise HTTPException(401, f"Không xác thực được tài khoản tổ chức: {exc}.") from exc
         store = request.app.state.auth_store
-        user = store.find_or_create_sso_user(email=email, display_name=str(claims.get("name") or "")[:128] or None)
+        try:
+            user = store.find_or_create_sso_user(email=email, display_name=str(claims.get("name") or "")[:128] or None)
+        except PermissionError as exc:
+            raise HTTPException(403, str(exc)) from exc
+        except InvalidCredentialsError as exc:
+            raise HTTPException(403, "Tài khoản đã bị khóa.") from exc
+        request.state.audit_actor_id = str(user["user_id"])
+        request.state.audit_target = name
         token, _ = store.create_session(user["user_id"])
         resp = RedirectResponse("/studio", status_code=302)
         resp.delete_cookie(STATE_COOKIE, path="/api/auth/oidc")

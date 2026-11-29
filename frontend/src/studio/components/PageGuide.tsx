@@ -15,6 +15,7 @@ import { navDirection } from '../utils/navOrder';
 
 const SAY: Partial<Record<NavigationTab, string>> = {
   overview: 'Xem nhanh hệ thống đang chạy tốt tới đâu.',
+  composer: 'Chọn nhiều tài liệu rồi để đội 11 Agent chia mục viết báo cáo có trích dẫn.',
   documents: 'Đọc hiểu một tài liệu chỉ trong vài phút.',
   toolkit: 'Chọn kỹ năng theo ngành, mở là chạy trên tài liệu của bạn.',
   compare: 'Chọn bản cũ và bản mới, mình chỉ ra Điều nào đổi.',
@@ -135,11 +136,18 @@ function scan() {
   // cả khung robot (khung nhận cú bấm, kể cả góc trong suốt) để không chặn góc nút bên cạnh
   const robot = (s: Spot) => area({ x: s.x, y: s.y, w: BOT, h: BOT });
   const cost = (s: Spot) => robot(s) + area(bubbleRect(s.x, s.y, s.side, s.vert));
+  // kiểm tra riêng xem khung robot có đè lên ô CONTROL (trọng số 10) hay không
+  const hitsControl = (s: Spot) => {
+    const c0 = cc(Math.round((s.x - main.left) / CELL)), c1 = cc(Math.round((s.x + BOT - main.left) / CELL));
+    const r0 = cr(Math.round((s.y - main.top) / CELL)), r1 = cr(Math.round((s.y + BOT - main.top) / CELL));
+    for (let r = r0; r < r1; r++) for (let c = c0; c < c1; c++) if (grid[r * cols + c] >= 10) return true;
+    return false;
+  };
   // không có chỗ trống hoàn toàn (màn hình hẹp): robot đứng lâu nên tránh che là chính, bong bóng chỉ hiện vài giây
   // mỗi ô robot che phạt 5000 (> ngưỡng 2000 của recheck) để che dù một ô nút cũng làm robot dời đi
   const rank = (s: Spot) => { const all = cost(s); return all === 0 ? 0 : 100000 + robot(s) * 5000 + (all - robot(s)) * 20; };
   if (import.meta.env.DEV) dbgGrid = { grid, cols, rows };
-  return { main, bottom, cost, rank };
+  return { main, bottom, cost, rank, hitsControl };
 }
 // chỉ khi chạy dev: bài kiểm thử đọc bản đồ chỗ trống (# = có nội dung)
 let dbgGrid: { grid: Uint8Array; cols: number; rows: number } | null = null;
@@ -174,15 +182,27 @@ function findSpot({ main, bottom, rank }: ScanMap): Spot & { score: number } {
   return best;
 }
 
-/** Điện thoại: trang kín hết chiều ngang nên robot đậu cố định ở đầu phải thanh trên cùng; bong bóng hiện bên dưới vài giây rồi ẩn. */
-function dockSpot(): Spot | null {
+/** Điện thoại: trang kín hết chiều ngang nên robot đậu cố định ở đầu phải thanh trên cùng; bong bóng hiện bên dưới vài giây rồi ẩn.
+ *  Máy tính: ưu tiên góc dưới phải (rãnh lề phải), tự né nếu vị trí đó đè lên nút/ô nhập tương tác. */
+function dockSpot(map?: ScanMap | null): Spot | null {
   if (window.innerWidth >= 640) {
-    // máy tính (20/11): đứng cố định góc dưới phải vùng trang như trợ lý nổi; chừa thêm lề 28px/24px vì canvas Robot tràn 25% ra ngoài khung BOT.
     const host = document.querySelector('.st-main')?.getBoundingClientRect();
     if (!host) return null;
     const rightBound = Math.min(host.right, window.innerWidth);
     const bottomBound = Math.min(host.bottom, window.innerHeight);
-    return { x: rightBound - BOT - 28, y: bottomBound - BOT - 24, side: 'left', vert: 'mid' };
+    const preferred: Spot = { x: rightBound - BOT - 10, y: bottomBound - BOT - 14, side: 'left', vert: 'mid' };
+    if (!map || !map.hitsControl(preferred)) return preferred;
+    // Thử các vị trí dự phòng sát mép dưới phải / góc dưới trái / mép phải tránh nút
+    const candidates: Spot[] = [
+      { x: rightBound - BOT - 6, y: bottomBound - BOT - 6, side: 'left', vert: 'up' },
+      { x: host.left + 14, y: bottomBound - BOT - 14, side: 'right', vert: 'mid' },
+      { x: rightBound - BOT - 10, y: Math.max(map.main.top + 12, bottomBound - BOT - 104), side: 'left', vert: 'mid' },
+    ];
+    for (const cand of candidates) {
+      if (!map.hitsControl(cand)) return cand;
+    }
+    const found = findSpot(map);
+    return map.hitsControl(found) ? preferred : found;
   }
   const bar = document.querySelector('.st-mobilehead')?.getBoundingClientRect();
   if (!bar || !bar.height) return null;
@@ -295,7 +315,7 @@ export function PageGuide({ page }: { page: NavigationTab }) {
     const startPt: Home = leavingHome ? home.current! : pos.current ? { ...pos.current, s: 1 } : { x: window.innerWidth - BOT - 24, y: -BOT * 2, s: 1 };
     // chỗ đáp được chọn lúc robot bắt đầu vào trang mới (sau khi rời màn hình ~0,3-0,4 giây), không phải ngay lúc bấm:
     // khi đó trang mới đã dựng xong nội dung (React bổ sung qua effect và dữ liệu tải về), nên đáp một lần là đúng chỗ
-    const pick = () => { const m = look(); const s = dockSpot() ?? (m ? findSpot(m) : null); if (s) place(s); return s; };
+    const pick = () => { const m = look(); const s = dockSpot(m) ?? (m ? findSpot(m) : null); if (s) place(s); return s; };
     // trang còn biểu tượng đang tải (.spin) thì robot chờ ngoài màn hình tới khi tải xong (tối đa 0,9 giây) rồi mới vào
     let waitId = 0;
     const whenReady = (go: () => void, t0 = performance.now()) => {
@@ -319,7 +339,8 @@ export function PageGuide({ page }: { page: NavigationTab }) {
     let idle = 0;
     const recheck = () => {
       if (busy || !cur) return;
-      const docked = dockSpot();
+      const m = look();
+      const docked = dockSpot(m);
       if (docked) {
         if (Math.abs(docked.x - cur.x) > 4 || Math.abs(docked.y - cur.y) > 4) {
           place(docked);
@@ -327,7 +348,6 @@ export function PageGuide({ page }: { page: NavigationTab }) {
         }
         return;
       }
-      const m = look();
       if (!m || m.cost(cur) === 0) return;
       const best = findSpot(m);
       if (best.score >= m.rank(cur) - 2000) return;

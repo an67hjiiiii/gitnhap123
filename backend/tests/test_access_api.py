@@ -56,6 +56,7 @@ def world():
             OrgMemberRecord(space_id=SP, user_id="ha", level="STAFF", status="PENDING"),
         ])
         # bảng chỉ có trong migration (Studio dùng SQL thô)
+        s.execute(text("DROP TABLE studio_workspace_items"))
         s.execute(text("CREATE TABLE studio_workspace_items (workspace_id TEXT, item_type TEXT, item_id TEXT)"))
     ids = {}
     for code, (owner, dept, level) in DOCS.items():

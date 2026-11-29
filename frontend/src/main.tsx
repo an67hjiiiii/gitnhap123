@@ -1,6 +1,7 @@
 import { StrictMode, Suspense, lazy } from "react";
 import { createRoot } from "react-dom/client";
 import { BrowserRouter, Route, Routes } from "react-router-dom";
+import { PageBoundary } from "./PageBoundary";
 
 const ChatRoute = lazy(() => import("./ChatRoute"));
 const StudioRoot = lazy(() => import("./studio/StudioRoot"));
@@ -15,12 +16,12 @@ if (!root) {
 createRoot(root).render(
   <StrictMode>
     <BrowserRouter>
-      <Suspense fallback={<div role="status" style={{ padding: 24 }}>Đang tải…</div>}>
+      <PageBoundary><Suspense fallback={<div role="status" style={{ minHeight: "100vh", display: "grid", placeItems: "center", font: "500 15px system-ui, sans-serif", color: "#5b6472", background: "#f5f6f2" }}>Đang mở OrchestrIQ Studio…</div>}>
         <Routes>
           <Route path="/chat/*" element={<ChatRoute />} />
           <Route path="*" element={<StudioRoot />} />
         </Routes>
-      </Suspense>
+      </Suspense></PageBoundary>
     </BrowserRouter>
   </StrictMode>,
 );

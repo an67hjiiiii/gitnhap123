@@ -38,8 +38,10 @@ import {
 } from './officeArchitecture';
 import {
   buildBeanRobotCharacter,
+  createSharedRobotAssets,
   getOfficeFloorY,
   type BeanRobotInstance,
+  type SharedRobotAssets,
 } from './robotCharacter';
 import { createStudioTextures, type StudioTextureSet, type WallStepState } from './textures';
 import {
@@ -145,36 +147,36 @@ const CAMERA_PRESETS: Record<
   campus_gdqp: { pos: [-44, -4.2, 6], target: [-72, -11.8, -5.5] },
 };
 
-/** Vòm phản chiếu studio mềm (không có đèn trần hình vuông gây đốm trắng trên kính đen OLED của Robot V12). */
-function buildSoftStudioEnvScene(): { envScene: THREE.Scene; tex: THREE.CanvasTexture; geo: THREE.SphereGeometry; mat: THREE.MeshBasicMaterial } {
-  const envScene = new THREE.Scene();
+/** Vòm phản chiếu studio mềm tạo nhanh trực tiếp từ Equirectangular (< 3ms trước Frame 0, không biên dịch lại shader sau khi mở). */
+function createFastSoftStudioEnv(renderer: THREE.WebGLRenderer): THREE.WebGLRenderTarget {
   const c = document.createElement('canvas');
-  c.width = 512;
-  c.height = 256;
+  c.width = 256;
+  c.height = 128;
   const ctx = c.getContext('2d')!;
-  const g = ctx.createLinearGradient(0, 0, 0, 256);
+  const g = ctx.createLinearGradient(0, 0, 0, 128);
   g.addColorStop(0.0, '#fff9ef');
   g.addColorStop(0.28, '#dcd3c5');
   g.addColorStop(0.55, '#687382');
   g.addColorStop(0.78, '#38302a');
   g.addColorStop(1.0, '#181514');
   ctx.fillStyle = g;
-  ctx.fillRect(0, 0, 512, 256);
+  ctx.fillRect(0, 0, 256, 128);
 
-  const wg = ctx.createRadialGradient(350, 76, 8, 350, 76, 56);
+  const wg = ctx.createRadialGradient(175, 38, 4, 175, 38, 28);
   wg.addColorStop(0, 'rgba(255,254,248,0.96)');
   wg.addColorStop(0.5, 'rgba(255,248,234,0.42)');
   wg.addColorStop(1, 'rgba(255,255,255,0)');
   ctx.fillStyle = wg;
-  ctx.fillRect(285, 14, 130, 126);
+  ctx.fillRect(142, 7, 65, 63);
 
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.mapping = THREE.EquirectangularReflectionMapping;
-  const geo = new THREE.SphereGeometry(12, 28, 18);
-  const mat = new THREE.MeshBasicMaterial({ map: tex, side: THREE.BackSide });
-  envScene.add(new THREE.Mesh(geo, mat));
-  return { envScene, tex, geo, mat };
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  const rt = pmrem.fromEquirectangular(tex);
+  tex.dispose();
+  pmrem.dispose();
+  return rt;
 }
 
 function detectHardwareTier(gl: WebGLRenderingContext | WebGL2RenderingContext): HardwareTier {
@@ -205,16 +207,19 @@ export class Office3DEngine implements Studio3DController {
   private scene: THREE.Scene;
   private camera: THREE.PerspectiveCamera;
   private controls: OrbitControls;
-  private pmremGenerator: THREE.PMREMGenerator | null = null;
   private envRT: THREE.WebGLRenderTarget | null = null;
-  private envInitHandle: number | null = null;
   private textures: StudioTextureSet;
   private materials: StudioMaterialLibrary;
   private architecture: StudioArchitectureInstance;
+  private sharedRobotAssets: SharedRobotAssets;
   private cityEnv: CampusEnvironmentInstance | null = null;
   private campusLoadPromise: Promise<void> | null = null;
   private campusIdleHandle: number | null = null;
+  private campusUrgent = false;
+  private ambientPointLights: [THREE.PointLight, THREE.PointLight];
+  private lastWarmLamp = 0.12;
   private lastNightGlow = 0.05;
+  private lastPointLightMode: 'indoor' | 'outdoor' = 'indoor';
   private maxAniso = 1;
   private weatherSystem: WeatherSystemInstance;
   private robots: Record<AgentId, BeanRobotInstance>;
@@ -224,6 +229,11 @@ export class Office3DEngine implements Studio3DController {
   private isLowEndHw: boolean;
   private gl: WebGLRenderingContext | WebGL2RenderingContext;
   private raycaster = new THREE.Raycaster();
+  private pickTargets: THREE.Object3D[];
+  private canvasRect: DOMRect | null = null;
+  private pendingPointerClient: { x: number; y: number } | null = null;
+  private pointerDirty = false;
+  private lastHoverPickAt = 0;
   private pointerNdc = new THREE.Vector2(-99, -99);
   private hoveredAgent: AgentId | null = null;
   private selectedAgent: AgentId | null = null;
@@ -238,6 +248,7 @@ export class Office3DEngine implements Studio3DController {
   private cameraLerpActive = false;
   private followLeadAgent = false;
   private exteriorReveal = 0;
+  private targetExteriorReveal = 0;
   private interiorHidden = false;
   private anchorsHiddenForCity = false;
   private userInteractingUntil = 0;
@@ -275,7 +286,7 @@ export class Office3DEngine implements Studio3DController {
   private lastFlowLogSig = '';
 
   private tempVec3 = new THREE.Vector3();
-  private projectedAnchors: ProjectedAgentAnchor[] = [];
+  private projectedAnchors: ProjectedAgentAnchor[];
 
   private rafId: number | null = null;
   private disposed = false;
@@ -336,14 +347,23 @@ export class Office3DEngine implements Studio3DController {
       this.pageRootEl.dataset.hw = this.hardwareTier;
     }
 
-    this.baseDpr = Math.min(window.devicePixelRatio || 1, this.isSoftwareGl ? 0.7 : this.isLowEndHw ? 1.2 : 1.5);
+    // Xác định chất lượng ban đầu 1 lần duy nhất trước Frame 0 (không dựng lại DPR/shadowMap 2 lần!)
+    const initialQuality: QualityLevel = this.isSoftwareGl ? 'low' : this.isLowEndHw ? 'medium' : 'high';
+    this.quality = initialQuality;
+    this.lastQualityChange = performance.now();
+
+    const dpr = window.devicePixelRatio || 1;
+    const dprCap = initialQuality === 'low' && this.isSoftwareGl ? 0.65 : QUALITY[initialQuality].maxDpr;
+    this.baseDpr = Math.min(dpr, dprCap);
     this.renderer.setPixelRatio(this.baseDpr);
     this.renderer.setSize(width, height);
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.02;
-    this.renderer.shadowMap.enabled = !this.isSoftwareGl;
+    const shadowsEnabled = QUALITY[initialQuality].shadowSize > 0 && !this.isSoftwareGl;
+    this.renderer.shadowMap.enabled = shadowsEnabled;
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
+    this.renderer.shadowMap.autoUpdate = false;
     this.renderer.domElement.style.display = 'block';
     this.renderer.domElement.style.width = '100%';
     this.renderer.domElement.style.height = '100%';
@@ -379,19 +399,24 @@ export class Office3DEngine implements Studio3DController {
     });
 
     mark('renderer');
-    // Nạp PMREM RoomEnvironment trì hoãn sau khung hình đầu tiên để cắt ~180ms đơ main thread lúc bấm mở trang!
+    // Tạo sẵn PMREM Environment (< 3ms) NGAY TRƯỚC Frame 0 để toàn bộ shader chỉ biên dịch 1 lần duy nhất!
+    if (initialQuality !== 'low' && !this.isSoftwareGl) {
+      this.envRT = createFastSoftStudioEnv(this.renderer);
+      this.scene.environment = this.envRT.texture;
+    }
     this.scene.environmentIntensity = 0.62;
 
     // Realistic Architectural Lighting Rig controlled dynamically by WeatherSystem
-    const hemi = new THREE.HemisphereLight(0xfff9ee, 0xbba890, 1.15);
+    const hemi = new THREE.HemisphereLight(0xfff9ee, 0xbba890, this.scene.environment ? 0.96 : 1.2);
     this.scene.add(hemi);
     this.hemiLight = hemi;
 
     const sunKey = new THREE.DirectionalLight(0xffefd6, 2.1);
     sunKey.position.set(16, 28, 18);
-    sunKey.castShadow = !this.isSoftwareGl;
+    sunKey.castShadow = shadowsEnabled;
     if (sunKey.castShadow) {
-      sunKey.shadow.mapSize.set(1024, 1024);
+      const sSize = QUALITY[initialQuality].shadowSize;
+      sunKey.shadow.mapSize.set(sSize, sSize);
       sunKey.shadow.camera.left = -16;
       sunKey.shadow.camera.right = 16;
       sunKey.shadow.camera.top = 15;
@@ -408,6 +433,14 @@ export class Office3DEngine implements Studio3DController {
     coolBounce.position.set(-16, 18, -14);
     this.scene.add(coolBounce);
 
+    // 2 PointLight cố định trực tiếp trên scene: 0 đổi NUM_POINT_LIGHTS -> 0 recompile shader khi lăn chuột ra/vào!
+    const plA = new THREE.PointLight(0xffbe76, 0.73, 24, 1.45);
+    plA.position.set(-4.4, 3.2, -1.0);
+    const plB = new THREE.PointLight(0xffbe76, 0.73, 24, 1.45);
+    plB.position.set(4.4, 3.2, -1.0);
+    this.scene.add(plA, plB);
+    this.ambientPointLights = [plA, plB];
+
     mark('env');
     const maxAniso = this.isSoftwareGl
       ? 1
@@ -422,7 +455,7 @@ export class Office3DEngine implements Studio3DController {
     mark('architecture');
     this.scene.add(this.architecture.group);
 
-    // Khung cảnh 360° ĐH Duy Tân – Hòa Khánh Nam: tải & dựng trì hoãn (lazy) sau frame đầu tiên để chuyển trang 0ms lag!
+    // Khung cảnh 360° ĐH Duy Tân – Hòa Khánh Nam: tải & dựng chia lát thời gian sau frame đầu tiên để chuyển trang 0ms lag!
     mark('city');
 
     // Real-time City-Scale 3D Weather & Time-of-Day System (Sunny / Sunset / Night / Storm!)
@@ -432,7 +465,10 @@ export class Office3DEngine implements Studio3DController {
       hemiLight: hemi,
       keyLight: sunKey,
       fillLight: coolBounce,
-      onWarmLampUpdate: (intensity) => this.architecture.setAtmosphereLight(intensity),
+      onWarmLampUpdate: (intensity) => {
+        this.lastWarmLamp = intensity;
+        this.architecture.setAtmosphereLight(intensity);
+      },
       onCityNightGlow: (intensity) => {
         this.lastNightGlow = intensity;
         this.cityEnv?.setNightGlow(intensity);
@@ -440,11 +476,12 @@ export class Office3DEngine implements Studio3DController {
     });
     this.scene.add(this.weatherSystem.group);
 
+    this.sharedRobotAssets = createSharedRobotAssets();
     this.robots = {} as Record<AgentId, BeanRobotInstance>;
     this.agentStates = {} as Record<AgentId, AgentRuntimeState>;
 
     for (const id of ALL_AGENT_IDS) {
-      const robot = buildBeanRobotCharacter(id, this.materials);
+      const robot = buildBeanRobotCharacter(id, this.materials, this.sharedRobotAssets);
       this.robots[id] = robot;
       this.scene.add(robot.root);
       this.agentStates[id] = {
@@ -455,6 +492,21 @@ export class Office3DEngine implements Studio3DController {
         carrying: 'none',
       };
     }
+    this.projectedAnchors = ALL_AGENT_IDS.map((id) => ({
+      id,
+      x: 0,
+      y: 0,
+      visible: false,
+      isAwake: false,
+      isLead: false,
+      action: 'sleeping',
+      actionText: 'Zzz',
+      carrying: 'none',
+    }));
+    this.pickTargets = [
+      ...ALL_AGENT_IDS.map((id) => this.robots[id].collider),
+      ...this.architecture.stationColliders,
+    ];
 
     mark('robots');
     this.routeRibbonMat = new THREE.MeshBasicMaterial({
@@ -492,9 +544,6 @@ export class Office3DEngine implements Studio3DController {
       this.intersection.observe(container);
     }
     document.addEventListener('visibilitychange', this.handleVisibilityChange);
-    this.renderer.shadowMap.autoUpdate = false;
-    // Tự tối ưu theo phần cứng: GPU rời mạnh giữ Tự động (Cao) sắc nét 100%; laptop cấu hình thấp/iGPU tự vào Vừa mượt mà ngay từ giây đầu; Software GL vào Thấp.
-    this.applyQuality(this.isSoftwareGl ? 'low' : this.isLowEndHw ? 'medium' : 'high');
 
     this.resetToSleep();
     if (import.meta.env.DEV) (window as unknown as { __office3d?: Office3DEngine }).__office3d = this;
@@ -503,6 +552,9 @@ export class Office3DEngine implements Studio3DController {
     this.overviewGoal(this.camera.position, this.controls.target);
     this.cameraGoalPos.copy(this.camera.position);
     this.cameraGoalTarget.copy(this.controls.target);
+    this.canvasRect = this.renderer.domElement.getBoundingClientRect();
+    this.shadowDirty = true;
+    this.renderer.shadowMap.needsUpdate = true;
     mark('done');
     // không dùng renderer.compileAsync: đo 23/11 không giảm khung đầu, và trên GPU AMD/Direct3D chương trình shader bị
     // xóa khi đang biên dịch dở (GL_INVALID_VALUE glGetProgramiv) làm sàn, bàn, robot không được vẽ
@@ -519,20 +571,32 @@ export class Office3DEngine implements Studio3DController {
     }
   };
 
-  /** Tải & dựng khuôn viên ĐH Duy Tân trì hoãn (chỉ 1 lần): không chặn khung đầu khi chuyển sang tab Văn phòng. */
-  private ensureCampusLoaded(): void {
+  /** Tải & dựng khuôn viên ĐH Duy Tân chia lát thời gian (chỉ 1 lần): không chặn main thread lúc mở trang, nhưng hoàn tất tức thì nếu người dùng lăn/bấm ra ngoài. */
+  private ensureCampusLoaded(urgent = false): void {
+    if (urgent) this.campusUrgent = true;
     if (this.cityEnv || this.campusLoadPromise || this.disposed) return;
     this.campusLoadPromise = import('./dtuCampusEnvironment')
-      .then(({ buildDtuCampusEnvironment }) => {
+      .then(async ({ buildDtuCampusEnvironmentAsync }) => {
         if (this.disposed || this.cityEnv) return;
         const t0 = performance.now();
-        const campus = buildDtuCampusEnvironment(this.maxAniso, this.isLowEndHw || this.quality === 'low');
+        const campus = await buildDtuCampusEnvironmentAsync(
+          this.maxAniso,
+          this.isLowEndHw || this.quality === 'low',
+          {
+            isUrgent: () => this.campusUrgent,
+            isDisposed: () => this.disposed,
+          },
+        );
+        if (!campus || this.disposed || this.cityEnv) {
+          campus?.dispose();
+          return;
+        }
         campus.setNightGlow(this.lastNightGlow);
         campus.group.visible = this.exteriorReveal > 0.015;
         this.scene.add(campus.group);
         this.cityEnv = campus;
         this.perf.build.dtuCampus = Math.round(performance.now() - t0);
-        // Nạp dần texture của khuôn viên lên GPU khi rảnh (2 texture/frame) để lần đầu lăn chuột ra không bị khựng upload VRAM!
+        // Nạp dần texture của khuôn viên lên GPU khi rảnh (1 texture/frame, tạm nhường khi đang lăn/kéo chuột!)
         const texQueue: THREE.Texture[] = [];
         const seen = new Set<string>();
         campus.group.traverse((obj) => {
@@ -552,10 +616,12 @@ export class Office3DEngine implements Studio3DController {
         let qi = 0;
         const pumpTextures = () => {
           if (this.disposed || qi >= texQueue.length) return;
-          const end = Math.min(qi + 2, texQueue.length);
-          for (; qi < end; qi++) {
-            this.renderer.initTexture(texQueue[qi]);
+          const now = performance.now();
+          if (this.isPointerDragging || now < this.userInteractingUntil) {
+            requestAnimationFrame(pumpTextures);
+            return;
           }
+          this.renderer.initTexture(texQueue[qi++]);
           if (qi < texQueue.length) requestAnimationFrame(pumpTextures);
         };
         if (texQueue.length > 0) requestAnimationFrame(pumpTextures);
@@ -574,7 +640,7 @@ export class Office3DEngine implements Studio3DController {
     const start = () => {
       this.campusIdleHandle = null;
       if (this.disposed || this.cityEnv) return;
-      this.ensureCampusLoaded();
+      this.ensureCampusLoaded(false);
     };
     if (typeof w.requestIdleCallback === 'function') {
       this.campusIdleHandle = w.requestIdleCallback(start, { timeout: 2200 });
@@ -583,36 +649,21 @@ export class Office3DEngine implements Studio3DController {
     }
   }
 
-  private scheduleEnvInit(): void {
-    if (this.envRT || this.envInitHandle !== null || this.disposed) return;
-    if (this.quality === 'low' || this.isSoftwareGl) return;
-    const run = () => {
-      this.envInitHandle = null;
-      if (this.disposed || this.envRT) return;
-      this.pmremGenerator = new THREE.PMREMGenerator(this.renderer);
-      const { envScene, tex, geo, mat } = buildSoftStudioEnvScene();
-      this.envRT = this.pmremGenerator.fromScene(envScene, 0.03);
-      tex.dispose();
-      geo.dispose();
-      mat.dispose();
-      if (this.quality !== 'low') {
-        this.scene.environment = this.envRT.texture;
-        this.hemiLight.intensity = 0.96;
-      }
-    };
-    this.envInitHandle = window.setTimeout(run, 180);
-  }
-
-  /** Đánh dấu có chuyển động để vẽ đủ khung trong `ms` tới. */
+  /** Đánh dấu có chuyển động để vẽ đủ khung trong `ms` tới và đánh thức vòng lặp ngay tức thì. */
   public markActive(ms = 2500): void {
     this.activeUntil = Math.max(this.activeUntil, performance.now() + ms);
+    this.lastRenderAt = 0;
+    if (!this.disposed && this.rafId === null && this.onScreen && !document.hidden && this.container.offsetParent !== null) {
+      this.lastTime = performance.now();
+      this.scheduleNextFrame();
+    }
   }
 
   private isActive(now: number): boolean {
     const running = !!this.currentScenario && !this.isCompleted && !this.isPaused;
     return running || now < this.activeUntil || this.cameraLerpActive || this.followLeadAgent
       || this.handoffs.size > 0 || this.flowGraph.hasActiveTraffic() || Object.keys(this.movers).length > 0
-      || (this.exteriorReveal > 0.001 && this.exteriorReveal < 0.999);
+      || Math.abs(this.exteriorReveal - this.targetExteriorReveal) > 0.002;
   }
 
   public getQuality(): { mode: QualityMode; level: QualityLevel } {
@@ -636,10 +687,13 @@ export class Office3DEngine implements Studio3DController {
     const cap = level === 'low' && this.isSoftwareGl ? 0.65 : QUALITY[level].maxDpr;
     this.baseDpr = Math.min(dpr, cap);
     this.renderer.setPixelRatio(this.baseDpr);
+    this.renderer.setSize(this.viewportWidth, this.viewportHeight);
     // Mức thấp: tắt IBL environment map PBR (rất nặng trên GPU mềm/iGPU yếu) và bù nhẹ ánh sáng bầu trời;
     // mức Trung bình/Cao giữ nguyên 100% ánh sáng môi trường PBR gốc.
     const wantEnv = level !== 'low';
-    if (wantEnv && !this.envRT && this.perf.frames > 0) this.scheduleEnvInit();
+    if (wantEnv && !this.envRT && !this.isSoftwareGl) {
+      this.envRT = createFastSoftStudioEnv(this.renderer);
+    }
     const nextEnv = wantEnv ? (this.envRT?.texture ?? null) : null;
     if (this.scene.environment !== nextEnv) {
       this.scene.environment = nextEnv;
@@ -663,7 +717,6 @@ export class Office3DEngine implements Studio3DController {
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
     this.shadowDirty = true;
     this.renderer.shadowMap.needsUpdate = true;
-    this.handleResize();
   }
 
   /**
@@ -1180,7 +1233,7 @@ export class Office3DEngine implements Studio3DController {
         preset === 'campus_gate' ||
         preset === 'campus_gdqp'
       ) {
-        this.ensureCampusLoaded();
+        this.ensureCampusLoaded(true);
       }
       const cfg = CAMERA_PRESETS[preset];
       if (preset === 'overview') this.overviewGoal(this.cameraGoalPos, this.cameraGoalTarget);
@@ -1254,10 +1307,6 @@ export class Office3DEngine implements Studio3DController {
     this.disposed = true;
     this.intersection?.disconnect();
     document.removeEventListener('visibilitychange', this.handleVisibilityChange);
-    if (this.envInitHandle !== null) {
-      window.clearTimeout(this.envInitHandle);
-      this.envInitHandle = null;
-    }
     if (this.campusIdleHandle !== null) {
       const w = window as unknown as { cancelIdleCallback?: (id: number) => void };
       if (typeof w.cancelIdleCallback === 'function') w.cancelIdleCallback(this.campusIdleHandle);
@@ -1285,13 +1334,13 @@ export class Office3DEngine implements Studio3DController {
     for (const id of ALL_AGENT_IDS) {
       this.robots[id].dispose();
     }
+    this.sharedRobotAssets.dispose();
     this.weatherSystem.dispose();
     this.cityEnv?.dispose();
     this.architecture.dispose();
     this.materials.dispose();
     this.textures.dispose();
     this.envRT?.dispose();
-    this.pmremGenerator?.dispose();
     this.renderer.dispose();
     if (this.renderer.domElement.parentElement === this.container) {
       this.container.removeChild(this.renderer.domElement);
@@ -1602,7 +1651,7 @@ export class Office3DEngine implements Studio3DController {
   /** Lượt thật (trực tiếp / xem lại): danh sách bước chiếu lên TV văn phòng. */
   public setWallSteps(steps: { label: string; state: WallStepState }[]): void {
     this.wallSteps = steps;
-    this.syncMissionWall();
+    this.wallDirty = true;
     this.markActive(600);
   }
 
@@ -1774,8 +1823,8 @@ export class Office3DEngine implements Studio3DController {
         this.controls.target.y = minTargetY;
       }
       const curDist = this.camera.position.distanceTo(this.controls.target);
-      // Tăng độ nhạy con lăn khi ở ngoài không gian rộng ĐH Duy Tân, giữ êm đằm khi ở trong phòng
-      this.controls.zoomSpeed = curDist > 34 ? 1.85 : 1.45;
+      // Tăng độ nhạy con lăn mượt theo khoảng cách (không giật bậc tại curDist = 34)
+      this.controls.zoomSpeed = THREE.MathUtils.clamp(1.3 + (curDist - 14) * 0.014, 1.3, 2.05);
       const isZoomingIn = curDist < this.prevCamDist - 0.015;
       const t = this.controls.target;
       const targetOutsideOffice =
@@ -1787,6 +1836,9 @@ export class Office3DEngine implements Studio3DController {
         const homeWeight = THREE.MathUtils.clamp((54.0 - curDist) / 20.0, 0.05, 1.0);
         const recenterAlpha = 1 - Math.exp(-(2.4 + homeWeight * 9.5) * dt);
         this.controls.target.lerp(this.studioHomeTarget, recenterAlpha);
+        if (this.controls.target.distanceTo(this.studioHomeTarget) < 0.015) {
+          this.controls.target.copy(this.studioHomeTarget);
+        }
         if (this.camera.position.y < 4.5 && curDist > 18) {
           this.camera.position.y = THREE.MathUtils.damp(
             this.camera.position.y,
@@ -1817,8 +1869,10 @@ export class Office3DEngine implements Studio3DController {
     if (hideForCityView && this.anchorsHiddenForCity) return;
     this.anchorsHiddenForCity = hideForCityView;
 
-    this.projectedAnchors.length = 0;
-    for (const id of ALL_AGENT_IDS) {
+    let sig = '';
+    let posSig = '';
+    for (let i = 0; i < ALL_AGENT_IDS.length; i++) {
+      const id = ALL_AGENT_IDS[i];
       const robot = this.robots[id];
       const state = this.agentStates[id];
       robot.getLabelAnchorWorld(this.tempVec3);
@@ -1833,26 +1887,26 @@ export class Office3DEngine implements Studio3DController {
         this.tempVec3.y >= -1.04 &&
         this.tempVec3.y <= 1.04;
 
-      this.projectedAnchors.push({
-        id,
-        x: (this.tempVec3.x * 0.5 + 0.5) * w,
-        y: (-this.tempVec3.y * 0.5 + 0.5) * h,
-        visible,
-        isAwake: state.isAwake,
-        isLead: this.leadActor === id,
-        action: state.action,
-        actionText: state.actionText,
-        carrying: state.carrying,
-      });
+      const slot = this.projectedAnchors[i];
+      const px = (this.tempVec3.x * 0.5 + 0.5) * w;
+      const py = (-this.tempVec3.y * 0.5 + 0.5) * h;
+      slot.x = px;
+      slot.y = py;
+      slot.visible = visible;
+      slot.isAwake = state.isAwake;
+      slot.isLead = this.leadActor === id;
+      slot.action = state.action;
+      slot.actionText = state.actionText;
+      slot.carrying = state.carrying;
+      sig += `${+visible}${+state.isAwake}${+slot.isLead}${state.actionText}|`;
+      posSig += `${Math.round(px)},${Math.round(py)}|`;
     }
     // chỉ báo React khi nhãn đổi nội dung/trạng thái; khi lăn chuột/xoay camera chỉ dời trực tiếp DOM transform
-    const sig = this.projectedAnchors.map((p) => `${+p.visible}${+p.isAwake}${+p.isLead}${p.actionText}`).join('|');
-    const posSig = this.projectedAnchors.map((p) => `${Math.round(p.x)},${Math.round(p.y)}`).join('|');
     if (sig !== this.lastAnchorSig || posSig !== this.lastAnchorPosSig) {
       const contentChanged = sig !== this.lastAnchorSig || !this.callbacks.onAnchorsMoved;
       this.lastAnchorSig = sig;
       this.lastAnchorPosSig = posSig;
-      if (contentChanged) this.callbacks.onAnchorsUpdated([...this.projectedAnchors]);
+      if (contentChanged) this.callbacks.onAnchorsUpdated(this.projectedAnchors.map((p) => ({ ...p })));
       else this.callbacks.onAnchorsMoved?.(this.projectedAnchors);
     }
 
@@ -1919,38 +1973,34 @@ export class Office3DEngine implements Studio3DController {
     });
   }
 
-  private updatePointerNdc(e: PointerEvent): void {
-    const rect = this.renderer.domElement.getBoundingClientRect();
-    this.pointerNdc.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
-    this.pointerNdc.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+  private updatePointerNdcFromClient(clientX: number, clientY: number, forceMeasure = false): void {
+    const rect =
+      forceMeasure || !this.canvasRect
+        ? (this.canvasRect = this.renderer.domElement.getBoundingClientRect())
+        : this.canvasRect;
+    if (rect.width <= 0 || rect.height <= 0) return;
+    this.pointerNdc.x = ((clientX - rect.left) / rect.width) * 2 - 1;
+    this.pointerNdc.y = -((clientY - rect.top) / rect.height) * 2 + 1;
   }
 
   private pickAgent(): AgentId | null {
     this.raycaster.setFromCamera(this.pointerNdc, this.camera);
-    const targets: THREE.Object3D[] = [
-      ...ALL_AGENT_IDS.map((id) => this.robots[id].collider),
-      ...this.architecture.stationColliders,
-    ];
-    const hits = this.raycaster.intersectObjects(targets, false);
+    const hits = this.raycaster.intersectObjects(this.pickTargets, false);
     if (hits.length > 0) {
       return (hits[0].object.userData.agentId as AgentId) ?? null;
     }
     return null;
   }
 
-  private handlePointerMove = (e: PointerEvent): void => {
-    // Bỏ qua raycast khi đang kéo xoay camera hoặc đang quan sát toàn cảnh ĐH Duy Tân bên ngoài
-    if (this.exteriorReveal > 0.35 || e.buttons !== 0) {
-      if (this.hoveredAgent !== null) {
-        this.hoveredAgent = null;
-        this.renderer.domElement.style.cursor = 'grab';
-        for (const id of ALL_AGENT_IDS) {
-          this.robots[id].setHighlighted(false, this.selectedAgent === id, this.leadActor === id);
-        }
-      }
+  private processHoverPick(now: number): void {
+    if (!this.pointerDirty) return;
+    if (this.exteriorReveal > 0.35 || this.isPointerDragging || now - this.lastHoverPickAt < 32) {
       return;
     }
-    this.updatePointerNdc(e);
+    this.pointerDirty = false;
+    this.lastHoverPickAt = now;
+    if (!this.pendingPointerClient) return;
+    this.updatePointerNdcFromClient(this.pendingPointerClient.x, this.pendingPointerClient.y);
     const hit = this.pickAgent();
     if (hit !== this.hoveredAgent) {
       this.hoveredAgent = hit;
@@ -1963,6 +2013,29 @@ export class Office3DEngine implements Studio3DController {
         );
       }
     }
+  }
+
+  private handlePointerMove = (e: PointerEvent): void => {
+    // Bỏ qua raycast khi đang kéo xoay camera hoặc đang quan sát toàn cảnh ĐH Duy Tân bên ngoài
+    if (this.exteriorReveal > 0.35 || e.buttons !== 0) {
+      this.pointerDirty = false;
+      if (this.hoveredAgent !== null) {
+        this.hoveredAgent = null;
+        this.renderer.domElement.style.cursor = 'grab';
+        for (const id of ALL_AGENT_IDS) {
+          this.robots[id].setHighlighted(false, this.selectedAgent === id, this.leadActor === id);
+        }
+      }
+      return;
+    }
+    if (!this.pendingPointerClient) {
+      this.pendingPointerClient = { x: e.clientX, y: e.clientY };
+    } else {
+      this.pendingPointerClient.x = e.clientX;
+      this.pendingPointerClient.y = e.clientY;
+    }
+    this.pointerDirty = true;
+    this.markActive(400);
   };
 
   private handleWheel = (): void => {
@@ -1971,6 +2044,7 @@ export class Office3DEngine implements Studio3DController {
   };
 
   private handlePointerDown = (e: PointerEvent): void => {
+    this.canvasRect = this.renderer.domElement.getBoundingClientRect();
     this.userInteractingUntil = performance.now() + 500;
     this.markActive();
     this.pointerDownPos = { x: e.clientX, y: e.clientY };
@@ -1979,7 +2053,7 @@ export class Office3DEngine implements Studio3DController {
   private handlePointerUp = (e: PointerEvent): void => {
     const moved = Math.hypot(e.clientX - this.pointerDownPos.x, e.clientY - this.pointerDownPos.y);
     if (moved > 6) return;
-    this.updatePointerNdc(e);
+    this.updatePointerNdcFromClient(e.clientX, e.clientY, true);
     const hit = this.pickAgent();
     this.selectedAgent = hit;
     for (const id of ALL_AGENT_IDS) {
@@ -2009,6 +2083,7 @@ export class Office3DEngine implements Studio3DController {
     const height = Math.max(this.container.clientHeight, 1);
     this.viewportWidth = width;
     this.viewportHeight = height;
+    this.canvasRect = this.renderer.domElement.getBoundingClientRect();
     this.camera.aspect = width / height;
     const before = this.viewFit;
     this.applyViewFit();
@@ -2081,8 +2156,14 @@ export class Office3DEngine implements Studio3DController {
     this.scheduleNextFrame();
   }
 
-  /** Số đo hiệu năng (khung đã vẽ, thời gian CPU mỗi khung); đọc qua window.__office3d khi chạy dev. */
-  public perf = { frames: 0, workMs: 0, maxWorkMs: 0, build: {} as Record<string, number> };
+  /** Số đo hiệu năng (khung đã vẽ, thời gian CPU mỗi khung, draw calls); đọc qua window.__office3d khi chạy dev. */
+  public perf = {
+    frames: 0,
+    workMs: 0,
+    maxWorkMs: 0,
+    build: {} as Record<string, number>,
+    info: { calls: 0, triangles: 0, geometries: 0, textures: 0, programs: 0 },
+  };
 
   private tick = (now: number): void => {
     if (this.disposed) return;
@@ -2096,6 +2177,7 @@ export class Office3DEngine implements Studio3DController {
     this.lastRenderAt = now;
     this.frameIndex++;
     const interacting = this.isPointerDragging || now < this.userInteractingUntil;
+    this.processHoverPick(now);
     const hasMovingRobots = this.handoffs.size > 0 || Object.keys(this.movers).length > 0;
     // Tối ưu GPU: chỉ cập nhật ShadowMap khi có robot đang bước đi (mỗi 4 frame) hoặc cảnh vừa đổi trạng thái (shadowDirty).
     // Khi robot ngồi/đứng tại bàn không đi lại: giữ nguyên ShadowMap đã nướng, cắt ~40% tải GPU trong Không gian làm việc!
@@ -2145,11 +2227,38 @@ export class Office3DEngine implements Studio3DController {
       Math.abs(this.controls.target.x) > 15 ||
       Math.abs(this.controls.target.z) > 15 ||
       this.controls.target.y < -3.5;
-    if (!this.cityEnv && (isTargetOutsideOffice || camDist > revealStart - 8.0)) this.ensureCampusLoaded();
+    if (!this.cityEnv && (isTargetOutsideOffice || camDist > revealStart - 8.0)) this.ensureCampusLoaded(true);
     const targetReveal = isTargetOutsideOffice
       ? 1
       : THREE.MathUtils.clamp((camDist - revealStart) / 20.0, 0, 1);
+    this.targetExteriorReveal = targetReveal;
     this.exteriorReveal = THREE.MathUtils.damp(this.exteriorReveal, targetReveal, 6.5, dt);
+    if (Math.abs(this.exteriorReveal - targetReveal) < 0.002) {
+      this.exteriorReveal = targetReveal;
+    }
+
+    // Đồng bộ 2 PointLight cố định trên scene (luôn bật để 0 đổi NUM_POINT_LIGHTS -> 0 recompile shader khi lăn chuột!)
+    const pointMode: 'indoor' | 'outdoor' = this.exteriorReveal >= 0.55 ? 'outdoor' : 'indoor';
+    if (pointMode !== this.lastPointLightMode) {
+      this.lastPointLightMode = pointMode;
+      if (pointMode === 'indoor') {
+        this.ambientPointLights[0].position.set(-4.4, 3.2, -1.0);
+        this.ambientPointLights[1].position.set(4.4, 3.2, -1.0);
+        this.ambientPointLights[0].distance = 24;
+        this.ambientPointLights[1].distance = 24;
+      } else {
+        this.ambientPointLights[0].position.set(-4.5, -18, 12.5);
+        this.ambientPointLights[1].position.set(4.5, -18, 12.5);
+        this.ambientPointLights[0].distance = 36;
+        this.ambientPointLights[1].distance = 36;
+      }
+    }
+    const pointIntensity =
+      pointMode === 'indoor'
+        ? 0.62 + this.lastWarmLamp * 0.92
+        : 0.25 + this.lastNightGlow * 1.4;
+    this.ambientPointLights[0].intensity = pointIntensity;
+    this.ambientPointLights[1].intensity = pointIntensity;
 
     // Khi mái Nhà G đã đóng kín 100% (exteriorReveal >= 0.96), ẩn toàn bộ nội thất + 11 robot bên trong để giảm ~200 draw calls!
     const shouldHideInterior = this.exteriorReveal >= 0.96 && Boolean(this.cityEnv);
@@ -2187,9 +2296,16 @@ export class Office3DEngine implements Studio3DController {
     }
 
     this.renderer.render(this.scene, this.camera);
+    if (import.meta.env.DEV) {
+      const info = this.renderer.info;
+      this.perf.info.calls = info.render.calls;
+      this.perf.info.triangles = info.render.triangles;
+      this.perf.info.geometries = info.memory.geometries;
+      this.perf.info.textures = info.memory.textures;
+      this.perf.info.programs = info.programs?.length ?? 0;
+    }
     if (this.perf.frames === 0) {
       this.callbacks.onFirstFrame?.();
-      this.scheduleEnvInit();
       this.scheduleCampusPreload();
     }
     this.emitProjectedAnchors();

@@ -1,4 +1,6 @@
 from __future__ import annotations
+
+import asyncio
 import threading
 import time
 import json
@@ -7,9 +9,14 @@ import os
 import subprocess
 from pathlib import Path
 from dotenv import load_dotenv
+from sqlalchemy.exc import DataError as _DataError
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
+from fastapi.responses import JSONResponse
+from sqlalchemy import text as sql_text
+from sqlalchemy.exc import OperationalError
+from app.core.uploads import read_limited
 from pydantic import BaseModel, ConfigDict, Field
 from app.api.auth import router as auth_router
 from app.api.oidc import build_router as _build_oidc_router
@@ -28,13 +35,17 @@ from app.retrieval.candidate_index import CandidateIndex, IndexingError
 from app.retrieval.embeddings import make_embedder
 from typing import Literal
 
+from app.research.cancellation import request_cancel
+from app.research.checkpoint import load_run_checkpoints, mark_interrupted_runs
 from app.research.learning import load_examples, record_example
+from app.research.long_term_memory import maybe_capture_explicit_memory, retrieve_relevant_memories
 from app.research.pipeline import ResearchPipeline
 from app.research.progress import bound_emit, ndjson_run
-from app.research.run_queue import product_runs
+from app.research.run_queue import QueueFullError, QueueTimeoutError, product_runs
 from app.core.secret_audit import log_secret_access, run_read_source_ids, source_ids_of_chunks
 from app.analysis.watch import notify_findings, watch_findings
 from app.ingestion.shared_folder import list_shared_files, shared_root
+from app.ingestion.remote import RemoteImportError, fetch_remote_document, is_remote_import_enabled
 from app.ingestion.ocr import IMAGE_EXTENSIONS, LANGS, ocr_image, ocr_pdf, ocr_status
 from app.research.registry import PACKS, product_agent_pack
 from app.research.conversation_context import build_conversation_context
@@ -77,6 +88,19 @@ def _configured_stores(storage_backend: str | None = None):
     return PostgresAuthStore(session_factory), None, None, (engine, session_factory)
 
 app = FastAPI(title="Local Multi-Agent RAG", version="0.2.0-m0")
+
+
+@app.exception_handler(_DataError)
+async def _bad_data(_request: Request, _exc: Exception):
+    """Ký tự NUL hoặc giá trị CSDL không nhận được: lỗi của dữ liệu gửi lên, không phải của máy chủ."""
+    return JSONResponse({"detail": "Dữ liệu gửi lên có ký tự hoặc giá trị không hợp lệ."}, status_code=422)
+
+
+@app.exception_handler(OperationalError)
+async def database_unavailable(_request: Request, _exc: OperationalError):
+    """CSDL tắt hoặc mất kết nối: 503 kèm câu dễ hiểu, không lộ chuỗi kết nối (chi tiết vẫn vào log máy chủ)."""
+    logging.getLogger("uvicorn.error").error("database unavailable: %s", type(_exc.orig).__name__)
+    return JSONResponse({"detail": "Cơ sở dữ liệu tạm thời không kết nối được. Vui lòng thử lại sau."}, status_code=503)
 
 
 def _warm_caches() -> None:
@@ -258,24 +282,30 @@ def owner_conversation_store(user: dict):
     root = Path(DATA_DIR) / "owners" / str(user["user_id"]) / "conversations"
     return ConversationStore(root)
 
+MAX_CHAT_CHARS = 20_000  # 29/11 (WEB-CHAT-04): 60.000 ký tự từng được nhận và xử lý; văn bản dài hãy tải lên thành tài liệu
+
+
 class ChatRequest(BaseModel):
-    message: str
+    message: str = Field(max_length=MAX_CHAT_CHARS)
     condition: str | None = None
     provider: str | None = None
     conversation_id: str | None = None
     source_ids: list[str] | None = None
     product_mode: bool = False
+    # Hợp đồng 2 chế độ sản phẩm (V1.1): "quick" (Hỏi nhanh) | "orchestrate" (Điều phối thích ứng).
+    # Bỏ trống khi product_mode=True sẽ mặc định là "orchestrate" để giữ tương thích ngược.
+    mode: Literal["quick", "orchestrate"] | None = None
     # Studio: trả lời theo ngôn ngữ câu hỏi ở lượt phân tích; trang Thực nghiệm không bật để giữ prompt nghiên cứu.
     reply_in_query_language: bool = False
     # lĩnh vực của không gian đang mở; bỏ trống = Phần mềm (prompt nghiên cứu như cũ, dùng cho script thực nghiệm)
     domain_pack: Literal[tuple(PACKS)] | None = None  # type: ignore[valid-type]
-    # ô chat Tự động: người dùng chọn một cách hiểu khi được hỏi lại (tác tử theo loại việc)
+    # ô chat sản phẩm: người dùng chọn một cách hiểu khi được hỏi lại (tác tử theo loại việc)
     # (bộ work: conditions…; bộ office: hr, finance…); tên lạ bị bỏ qua trong pipeline, không báo lỗi
     agent: str | None = Field(default=None, max_length=32)
 
 class SourceTextRequest(BaseModel):
-    source_name: str
-    text: str
+    source_name: str = Field(min_length=1, max_length=255)
+    text: str = Field(min_length=1, max_length=2_000_000)
 
 @app.get("/")
 def index():
@@ -288,23 +318,59 @@ def health():
         "ok": True,
         "app": "local-multi-agent-rag",
         "version": "0.2.0-m0",
+        "build": os.getenv("GIT_SHA") or "không rõ",
         "implementation_profile": cfg.implementation_profile,
         "allowed_conditions": cfg.allowed_conditions(),
         "default_provider": os.getenv("PROVIDER", "fake"),
         "source_snapshot_id": None if source_store is None else source_store.snapshot_id(),
         "storage_backend": STORAGE_BACKEND,
         "config_hash": cfg.config_hash(),
+        "remote_import_enabled": is_remote_import_enabled(),
     }
 
+@app.get("/api/ready")
+async def ready():
+    """Sẵn sàng theo từng phần (WEB-REL-01). /api/health chỉ nói tiến trình còn sống; ở đây 503 khi phần bắt buộc chưa dùng được.
+    Chỉ trả ok/không, không trả chi tiết lỗi (ai cũng gọi được)."""
+    def database() -> bool:
+        try:
+            with app.state.session_factory() as db:
+                db.execute(sql_text("SELECT 1"))
+            return True
+        except Exception:
+            return app.state.session_factory is None  # bản lưu tệp không có CSDL
+    def vector_store() -> bool:
+        try:
+            return VECTOR_BACKEND != "qdrant" or _configured_vector_store() is not None
+        except Exception:
+            return False
+    model = await local_model_health()
+    parts = {"database": await asyncio.to_thread(database), "model": bool(model.get("ok")),
+             "vector_store": await asyncio.to_thread(vector_store)}
+    ok = parts["database"] and parts["vector_store"]
+    return JSONResponse({"ready": ok, "degraded": ok and not parts["model"], "parts": parts}, status_code=200 if ok else 503)
+
+
 @app.get("/api/config")
-def config():
+def config(request: Request):
+    current_user(request)
     cfg = RuntimeConfig.from_env()
-    return {**cfg.public_dict(), "allowed_conditions": cfg.allowed_conditions(), "config_hash": cfg.config_hash()}
+    return {
+        **cfg.public_dict(),
+        "allowed_conditions": cfg.allowed_conditions(),
+        "config_hash": cfg.config_hash(),
+        "remote_import_enabled": is_remote_import_enabled(),
+    }
 
 _MODEL_HEALTH: dict = {"at": 0.0, "value": None}
 
 
 @app.get("/api/local-model/health")
+async def local_model_health_api(request: Request):
+    await _in_thread(current_user, request)
+    return await local_model_health()
+
+
 async def local_model_health():
     # Ollama mất ~0,7 giây để liệt kê mô hình, giao diện hỏi lại mỗi 15 giây và mỗi lần đổi trang: nhớ kết quả TỐT trong 10 giây.
     # Kết quả lỗi không nhớ, để Ollama vừa bật lại là thấy ngay.
@@ -454,7 +520,7 @@ def _attach_source_to_space(
                 {"s": source_id},
             )
         except Exception:
-            pass
+            logging.getLogger(__name__).warning("Bỏ qua lỗi phụ", exc_info=True)
         db.commit()
     return {**imported, "space_id": space_id, "classification": classification, "department_id": department_id}
 
@@ -473,9 +539,7 @@ async def import_file(
         cls_val = classification or request.query_params.get("classification")
         dept_val = department_id or request.query_params.get("department_id")
         space_spec = _prepare_space_upload(user, space_id, cls_val, dept_val)
-    data = await file.read()
-    if len(data) > MAX_DOCUMENT_BYTES:
-        raise HTTPException(413, "Files must be no larger than 20 MB")
+    data = await read_limited(file, MAX_DOCUMENT_BYTES, "Tệp vượt quá 20 MB.")
 
     source_name = file.filename or "upload.txt"
     request.state.audit_target = "(tài liệu tổ chức)" if space_id else source_name
@@ -527,6 +591,93 @@ async def import_file(
     except IndexingError as exc:
         raise HTTPException(503, "DERIVED_INDEX_FAILED") from exc
 
+
+class RemoteSourceRequest(BaseModel):
+    url: str = Field(min_length=4, max_length=2048)
+    title: str | None = Field(default=None, max_length=200)
+    classification: str | None = Field(default=None, max_length=32)
+    department_id: str | None = Field(default=None, max_length=128)
+
+
+@app.post("/api/sources/remote")
+async def import_remote_source(body: RemoteSourceRequest, request: Request):
+    """Nạp tài liệu từ đường dẫn web (URL) hoặc liên kết chia sẻ Google Drive vào kho cục bộ."""
+    if not is_remote_import_enabled():
+        raise HTTPException(
+            403,
+            "REMOTE_IMPORT_DISABLED: Quản trị viên đã tắt tính năng nạp tài liệu từ Internet (chế độ mạng kín).",
+        )
+    user = current_user(request)
+    space_id = (request.query_params.get("space_id") or "").strip() or None
+    space_spec: tuple[str, str | None] | None = None
+    if space_id:
+        cls_val = body.classification or request.query_params.get("classification")
+        dept_val = body.department_id or request.query_params.get("department_id")
+        space_spec = _prepare_space_upload(user, space_id, cls_val, dept_val)
+
+    try:
+        fetched = await fetch_remote_document(body.url, title=body.title)
+    except RemoteImportError as exc:
+        raise HTTPException(exc.status_code, f"{exc.code}: {exc.message}") from exc
+
+    source_name = fetched.source_name
+    request.state.audit_target = "(tài liệu tổ chức)" if space_id else source_name
+    suffix = os.path.splitext(source_name)[1].lower()
+    provenance = dict(fetched.provenance or {})
+
+    if fetched.kind == "html":
+        final_text = fetched.text or ""
+    elif suffix in IMAGE_EXTENSIONS:
+        imported = _import_ocr(user, source_name, lambda: ocr_image(fetched.data, suffix))
+        return _attach_source_to_space(user, space_id, imported, *space_spec) if (space_id and space_spec) else imported
+    else:
+        try:
+            document = extract_document(
+                fetched.data,
+                source_name,
+                origin=fetched.origin,
+                content_type=fetched.content_type,
+            )
+            final_text = document.text
+            provenance = {**document.provenance, **provenance}
+        except DocumentTypeError as exc:
+            detail = (
+                "PDF_NO_TEXT"
+                if "no extractable text" in str(exc)
+                else "PDF_EXTRACTION_UNAVAILABLE"
+            )
+            if detail == "PDF_NO_TEXT" and ocr_status()["available"]:
+                imported = _import_ocr(user, source_name, lambda: ocr_pdf(fetched.data))
+                return _attach_source_to_space(user, space_id, imported, *space_spec) if (space_id and space_spec) else imported
+            if source_name.lower().endswith((".docx", ".xlsx")):
+                detail = "OFFICE_EXTRACTION_FAILED"
+            elif not source_name.lower().endswith(".pdf"):
+                detail = "UNSUPPORTED_DOCUMENT_TYPE"
+            raise HTTPException(415 if detail != "PDF_NO_TEXT" else 422, detail) from exc
+        except UnicodeError as exc:
+            raise HTTPException(415, "UTF8_TEXT_REQUIRED") from exc
+        except ValueError as exc:
+            if "must not be empty" in str(exc):
+                raise HTTPException(400, "Tài liệu tải về không có nội dung văn bản.") from exc
+            raise HTTPException(415, "DOCUMENT_EXTRACTION_FAILED") from exc
+
+    store = owner_source_store(user)
+    try:
+        imported = store.import_text(
+            source_name,
+            final_text,
+            provenance=provenance,
+        )
+        if space_id and space_spec:
+            imported = _attach_source_to_space(user, space_id, imported, *space_spec)
+            org_store = owner_source_store({**user, "space_id": space_id})
+            indexed = _index_imported_source(user, org_store, imported)
+            return _watch_new_source(user, org_store, indexed)
+        indexed = _index_imported_source(user, store, imported)
+        return _watch_new_source(user, store, indexed)
+    except IndexingError as exc:
+        raise HTTPException(503, "DERIVED_INDEX_FAILED") from exc
+
 def _import_ocr(user: dict, source_name: str, run_ocr) -> dict:
     """Nạp văn bản nhận dạng từ ảnh/PDF scan (đợt 10). Thiếu Tesseract thì báo rõ cần cài gì."""
     status = ocr_status()
@@ -552,9 +703,7 @@ def ocr_status_endpoint(request: Request):
 @app.post("/api/ocr-image")  # ảnh dán vào ô chat: chỉ đọc chữ để hỏi, không lưu vào kho
 async def ocr_image_endpoint(request: Request, file: UploadFile = File(...)):
     current_user(request)
-    data = await file.read()
-    if len(data) > 10_000_000:
-        raise HTTPException(413, "Ảnh vượt quá 10 MB.")
+    data = await read_limited(file, 10_000_000, "Ảnh vượt quá 10 MB.")
     suffix = os.path.splitext(file.filename or "")[1].lower()
     if suffix not in IMAGE_EXTENSIONS:
         raise HTTPException(415, "UNSUPPORTED_DOCUMENT_TYPE")
@@ -635,6 +784,8 @@ async def _chat(body: ChatRequest, request: Request):
     try:
         user = current_principal(request)
         runtime_config = RuntimeConfig.from_env()
+        if body.mode is not None and not body.product_mode:
+            raise HTTPException(400, "MODE_REQUIRES_PRODUCT_MODE")
         if body.product_mode:
             if body.condition is not None or body.provider is not None:
                 raise HTTPException(
@@ -653,6 +804,11 @@ async def _chat(body: ChatRequest, request: Request):
                     "PRODUCT_PROVIDER_NOT_CONFIGURED: set PROVIDER=ollama",
                 )
             configured_product_condition = os.getenv("PRODUCT_CONDITION", "").strip().upper()
+            if body.mode == "orchestrate" and "C" not in runtime_config.allowed_conditions():
+                raise HTTPException(
+                    400,
+                    f"ORCHESTRATE_MODE_UNSUPPORTED_BY_PROFILE: profile={runtime_config.implementation_profile}",
+                )
             condition = configured_product_condition or (
                 "C" if runtime_config.implementation_profile in {"m1", "m2", "dev"} else "A"
             )
@@ -670,7 +826,10 @@ async def _chat(body: ChatRequest, request: Request):
             conversation_id = body.conversation_id
         else:
             conversation_id = conversations.create(body.message.strip()[:120])["conversation_id"]
-        conversation_context = build_conversation_context(conversations.get(conversation_id))
+        conversation_context = build_conversation_context(
+            conversations.get(conversation_id),
+            query=body.message.strip(),
+        )
         selected_source_ids = None if body.source_ids is None else [str(source_id) for source_id in body.source_ids]
         validator = getattr(owner_source_store(user), "validate_source_selection", None)
         if callable(validator) and selected_source_ids is not None:
@@ -679,11 +838,32 @@ async def _chat(body: ChatRequest, request: Request):
         # Đợt 8 (P1-5): học từ người dùng, chỉ ô chat sản phẩm. Người dùng bấm chọn cách hiểu → lưu làm ví dụ;
         # các ví dụ đã lưu giúp bộ chọn tác tử lần sau (thực nghiệm A/B/C không đọc, không ghi).
         examples: list[tuple[str, str]] = []
+        ltm_ids: list[str] = []
+        ltm_block = ""
         if body.product_mode and STORAGE_BACKEND == "postgres":
             factory = app.state.session_factory
             if body.agent:
                 record_example(factory, str(user["user_id"]), _space(user), body.message.strip(), body.agent, "clarify")
             examples = load_examples(factory, str(user["user_id"]), _space(user))
+            try:
+                maybe_capture_explicit_memory(
+                    factory,
+                    str(user["user_id"]),
+                    message=body.message.strip(),
+                    space_id=_space(user),
+                    conversation_id=conversation_id,
+                )
+                visible_sids = {str(s["source_id"]) for s in owner_source_store(user).list_sources()}
+                picked_ltm, ltm_block = retrieve_relevant_memories(
+                    factory,
+                    str(user["user_id"]),
+                    query=body.message.strip(),
+                    space_id=_space(user),
+                    visible_source_ids=visible_sids,
+                )
+                ltm_ids = [m["memory_id"] for m in picked_ltm]
+            except Exception:
+                ltm_ids, ltm_block = [], ""
         run_call = lambda: owner_pipeline(user, conversation_id).run(  # chỉ tạo lượt chạy khi tới lượt
             body.message.strip(),
             condition,
@@ -692,6 +872,12 @@ async def _chat(body: ChatRequest, request: Request):
             conversation_context=conversation_context,
             conversation_id=conversation_id,
             product_mode=body.product_mode,
+            product_chat_mode=body.mode if body.product_mode else None,
+            owner_user_id=str(user["user_id"]),
+            space_id=_space(user),
+            long_term_memory_block=ltm_block,
+            long_term_memory_ids=ltm_ids,
+            checkpoint_session_factory=app.state.session_factory if (body.product_mode and STORAGE_BACKEND == "postgres") else None,
             reply_in_query_language=body.reply_in_query_language,
             domain_pack=body.domain_pack or product_agent_pack(),  # thống nhất bộ 11 Agent 3D thật (office) cho cả hỏi nhanh & phân tích A/B/C
             forced_agent=body.agent if body.product_mode else None,
@@ -715,6 +901,10 @@ async def _chat(body: ChatRequest, request: Request):
         if run["status"] == "FAILED":
             return run
         return run
+    except QueueFullError as exc:
+        raise HTTPException(429, str(exc)) from exc
+    except QueueTimeoutError as exc:
+        raise HTTPException(503, str(exc)) from exc
     except LookupError as exc:
         raise HTTPException(404, "source not found") from exc
     except IndexingError as exc:
@@ -731,6 +921,114 @@ def get_run(run_id: str, request: Request):
     run = owner_run_store(current_principal(request)).get(run_id)
     if not run:
         raise HTTPException(404, "run not found")
+    return run
+
+
+@app.post("/api/runs/{run_id}/cancel")
+def cancel_run(run_id: str, request: Request):
+    """Hủy lượt chạy đang thực thi; kiểm tra quyền sở hữu và phân biệt cancel_requested với cancel_confirmed (AI-REL-03)."""
+    user = current_principal(request)
+    is_admin = str(user.get("role") or "").upper() == "ADMIN"
+    try:
+        return request_cancel(run_id, str(user["user_id"]), is_admin=is_admin)
+    except PermissionError as exc:
+        raise HTTPException(403, "Bạn không có quyền hủy lượt chạy này.") from exc
+    except LookupError:
+        existing = owner_run_store(user).get(run_id)
+        if not existing:
+            raise HTTPException(404, "run not found")
+        return {
+            "run_id": run_id,
+            "cancel_requested": False,
+            "cancel_confirmed": existing.get("status") == "CANCELLED",
+            "status": existing.get("status") or "COMPLETED",
+            "detail": "Lượt chạy đã kết thúc trước khi nhận yêu cầu hủy.",
+        }
+
+
+@app.get("/api/runs/{run_id}/checkpoints")
+def get_run_checkpoints(run_id: str, request: Request):
+    """Xem các mốc checkpoint đã lưu bền vững của một lượt chạy (AI-JOB-03, AI-JOB-22)."""
+    user = current_principal(request)
+    is_admin = str(user.get("role") or "").upper() == "ADMIN"
+    try:
+        return load_run_checkpoints(
+            app.state.session_factory,
+            run_id,
+            str(user["user_id"]),
+            expected_space_id=_space(user),
+            is_admin=is_admin,
+        )
+    except PermissionError as exc:
+        raise HTTPException(403, "Bạn không có quyền xem checkpoint của lượt chạy này.") from exc
+    except LookupError as exc:
+        raise HTTPException(404, "checkpoint not found") from exc
+
+
+@app.post("/api/runs/{run_id}/resume")
+async def resume_run(run_id: str, request: Request):
+    """Tiếp tục lượt chạy bị gián đoạn/hủy từ các task đã xác thực; xác thực lại quyền tài liệu và trừ ngân sách đã dùng (AI-JOB-08..10, LONG-T08, LONG-T10)."""
+    user = current_principal(request)
+    is_admin = str(user.get("role") or "").upper() == "ADMIN"
+    try:
+        cp = load_run_checkpoints(
+            app.state.session_factory,
+            run_id,
+            str(user["user_id"]),
+            expected_space_id=_space(user),
+            is_admin=is_admin,
+        )
+    except PermissionError as exc:
+        raise HTTPException(403, "Bạn không có quyền tiếp tục lượt chạy này.") from exc
+    except LookupError as exc:
+        raise HTTPException(404, "checkpoint not found") from exc
+    snapshot = cp.get("snapshot") or {}
+    if not snapshot.get("query"):
+        raise HTTPException(400, "SNAPSHOT_INCOMPLETE: Không đủ dữ liệu snapshot để tiếp tục.")
+    snap_sources = snapshot.get("source_ids")
+    visible = {str(s["source_id"]) for s in owner_source_store(user).list_sources()}
+    if snap_sources is not None:
+        required_sources = {str(s) for s in snap_sources}
+    else:
+        required_sources = set()
+        for task_payload in (cp.get("verified_tasks") or {}).values():
+            for ev_id in task_payload.get("evidence_ids") or []:
+                sid = _re.sub(r"_c\d+$", "", str(ev_id))
+                if sid:
+                    required_sources.add(sid)
+            res = task_payload.get("result") or {}
+            if isinstance(res, dict):
+                for sid in res.get("source_ids") or []:
+                    if sid:
+                        required_sources.add(str(sid))
+    if required_sources and not required_sources.issubset(visible):
+        raise HTTPException(403, "SOURCE_ACCESS_REVOKED_ON_RESUME: Quyền truy cập tài liệu nguồn đã thay đổi hoặc tài liệu đã bị xóa; không thể tiếp tục với nguồn trái quyền.")
+    runtime_config = RuntimeConfig.from_env()
+    provider_name = runtime_config.provider
+    conv_id = cp.get("conversation_id")
+    resume_payload = {
+        "run_id": run_id,
+        "tasks": snapshot.get("tasks") or [],
+        "verified_tasks": cp.get("verified_tasks") or {},
+        "attempt_no": int(cp.get("last_attempt") or 1) + 1,
+        "prior_llm_calls": int(cp.get("prior_llm_calls") or 0),
+        "prior_tokens": int(cp.get("prior_tokens") or 0),
+    }
+    async with product_runs.slot():
+        run = await owner_pipeline(user, conv_id).run(
+            str(snapshot["query"]),
+            str(snapshot.get("condition") or "C"),
+            provider_name,
+            source_ids=snap_sources,
+            conversation_id=conv_id,
+            product_mode=True,
+            product_chat_mode=snapshot.get("mode_requested") or "orchestrate",
+            owner_user_id=str(user["user_id"]),
+            space_id=_space(user),
+            domain_pack=snapshot.get("domain_pack") or product_agent_pack(),
+            checkpoint_session_factory=app.state.session_factory,
+            resume_from=resume_payload,
+        )
     return run
 
 
@@ -827,11 +1125,28 @@ app.include_router(_build_office_router(
 
 # Chức năng phân tích của Studio (truy vết yêu cầu, báo cáo); không đi qua /api/chat hay điều kiện A/B/C.
 from app.api.analysis import build_router as _build_analysis_router
+from app.api.composer import build_router as _build_composer_router
+from app.api.google_drive import build_router as _build_google_drive_router
 
 app.include_router(_build_analysis_router(
     current_user=current_principal,
     owner_pipeline=owner_pipeline,
     session_factory=lambda: app.state.session_factory,
+))
+app.include_router(_build_composer_router(
+    current_user=current_principal,
+    owner_pipeline=owner_pipeline,
+    session_factory=lambda: app.state.session_factory,
+))
+app.include_router(_build_google_drive_router(
+    current_user=current_user,
+    data_dir=DATA_DIR,
+    owner_source_store=owner_source_store,
+    prepare_space_upload=_prepare_space_upload,
+    attach_source_to_space=_attach_source_to_space,
+    index_imported_source=_index_imported_source,
+    watch_new_source=_watch_new_source,
+    import_ocr=_import_ocr,
 ))
 
 # Không gian tổ chức: phòng ban, thành viên, lời mời, tài liệu tổ chức, thông báo (luật ở app/core/access.py).
@@ -839,6 +1154,16 @@ from app.api.org import build_router as _build_org_router
 
 app.include_router(_build_org_router(current_user=current_user, session_factory=lambda: app.state.session_factory,
                                      vector_store=_configured_vector_store))
+
+# Bộ nhớ dài hạn (V1.1 Mục 31: AI-LTM-01..24) & tự phục hồi lượt chạy gián đoạn khi khởi động (AI-JOB-07)
+from app.api.memories import build_router as _build_memories_router
+
+app.include_router(_build_memories_router(current_user=current_principal, session_factory=lambda: app.state.session_factory))
+if STORAGE_BACKEND == "postgres" and app.state.session_factory is not None:
+    try:
+        mark_interrupted_runs(app.state.session_factory)
+    except Exception:
+        logging.getLogger(__name__).warning("Bỏ qua lỗi phụ", exc_info=True)
 
 # Quản lý người dùng cho ADMIN (tạo tài khoản, vai trò, khóa/mở khóa, đặt lại mật khẩu, thu hồi phiên).
 from app.api.users import build_router as _build_users_router
@@ -852,8 +1177,11 @@ app.include_router(_build_admin_system_router(current_user=current_user, session
                                               vector_path=VECTOR_INDEX_PATH))
 
 # Nhật ký hoạt động: ghi các thao tác có ý nghĩa (không ghi nội dung câu hỏi hay tài liệu). Ghi lỗi không làm hỏng yêu cầu.
+import hashlib as _hashlib
 import logging as _logging
 import re as _re
+import uuid as _uuid
+from urllib.parse import urlparse as _urlparse
 
 from sqlalchemy import text as _sql
 from starlette.concurrency import run_in_threadpool as _in_thread
@@ -861,8 +1189,19 @@ from starlette.concurrency import run_in_threadpool as _in_thread
 _ORG_AUDIT_MASK = "(không gian tổ chức)"
 _AUDITED = [(m, _re.compile(p), label) for m, p, label in (
     ("POST", r"^/api/sources/(text|file)$", "Nạp tài liệu"),
+    ("POST", r"^/api/sources/remote$", "Nạp tài liệu từ URL/Drive"),
+    ("POST", r"^/api/integrations/google-drive/config$", "Cấu hình Google Drive"),
+    ("POST", r"^/api/integrations/google-drive/import$", "Nhập tài liệu từ Google Drive"),
+    ("POST", r"^/api/shared-folder/sync$", "Đồng bộ thư mục dùng chung"),
+    ("POST", r"^/api/studio/composer/generate$", "Soạn thảo AI đa tài liệu"),
+    ("POST", r"^/api/studio/office/work-session$", "Phiên làm việc văn phòng AI"),
     ("DELETE", r"^/api/studio/sources/(?P<t>[^/]+)$", "Xóa tài liệu"),
-    ("POST", r"^/api/chat$", "Đặt câu hỏi"),
+    ("POST", r"^/api/chat(/stream)?$", "Đặt câu hỏi"),
+    ("POST", r"^/api/runs/(?P<t>[^/]+)/cancel$", "Hủy lượt chạy"),
+    ("POST", r"^/api/runs/(?P<t>[^/]+)/resume$", "Tiếp tục lượt chạy"),
+    ("POST", r"^/api/memories$", "Lưu bộ nhớ dài hạn"),
+    ("PATCH", r"^/api/memories/(?P<t>[^/]+)$", "Sửa bộ nhớ dài hạn"),
+    ("DELETE", r"^/api/memories/(?P<t>[^/]+)$", "Xóa bộ nhớ dài hạn"),
     ("PATCH", r"^/api/conversations/(?P<t>[^/]+)$", "Sửa cuộc trò chuyện"),
     ("POST", r"^/api/studio/workspaces$", "Tạo không gian làm việc"),
     ("DELETE", r"^/api/studio/workspaces/(?P<t>[^/]+)$", "Xóa không gian làm việc"),
@@ -879,7 +1218,6 @@ _AUDITED = [(m, _re.compile(p), label) for m, p, label in (
     ("POST", r"^/api/studio/feedback$", "Đánh giá câu trả lời"),
     ("POST", r"^/api/studio/mindmap$", "Lập sơ đồ tư duy"),
     ("POST", r"^/api/studio/answer-report$", "Viết báo cáo từ câu trả lời"),
-    ("GET", r"^/api/studio/library-quality$", "Kiểm tra kho tài liệu"),
     ("POST", r"^/api/studio/rating/studies$", "Tạo đợt chấm mù"),
     ("DELETE", r"^/api/studio/rating/studies/(?P<t>[^/]+)$", "Xóa đợt chấm mù"),
     # không gian tổ chức: chỉ ghi mã (không gian, thành viên, tài liệu), không ghi tên hay nội dung
@@ -896,9 +1234,29 @@ _AUDITED = [(m, _re.compile(p), label) for m, p, label in (
     ("PATCH", r"^/api/org/spaces/[^/]+/sources/(?P<t>[^/]+)$", "Đổi mức mật tài liệu"),
     ("POST", r"^/api/org/spaces/[^/]+/sources/(?P<t>[^/]+)/shares$", "Chia sẻ tài liệu tổ chức"),
     ("DELETE", r"^/api/org/spaces/[^/]+/shares/(?P<t>[^/]+)$", "Gỡ chia sẻ tài liệu"),
+    ("PATCH", r"^/api/org/spaces/(?P<t>[^/]+)$", "Sửa tổ chức"),
+    ("POST", r"^/api/org/spaces/(?P<t>[^/]+)/departments$", "Tạo đơn vị"),
+    ("PATCH", r"^/api/org/spaces/[^/]+/departments/(?P<t>[^/]+)$", "Sửa đơn vị"),
+    ("DELETE", r"^/api/org/spaces/[^/]+/departments/(?P<t>[^/]+)$", "Xóa đơn vị"),
+    ("DELETE", r"^/api/org/spaces/[^/]+/invites/(?P<t>[^/]+)$", "Thu hồi lời mời"),
+    ("POST", r"^/api/org/spaces/(?P<t>[^/]+)/requests$", "Gửi đơn từ"),
+    ("POST", r"^/api/org/spaces/[^/]+/requests/(?P<t>[^/]+)/decide$", "Duyệt đơn từ"),
+    ("POST", r"^/api/org/spaces/[^/]+/requests/(?P<t>[^/]+)/withdraw$", "Rút đơn từ"),
+    # tài khoản: không ghi mật khẩu hay nội dung hồ sơ
+    ("POST", r"^/api/auth/login$", "Đăng nhập"),
+    ("POST", r"^/api/auth/register$", "Đăng ký tài khoản"),
+    ("GET", r"^/api/auth/oidc/(?P<t>[^/]+)/callback$", "Đăng nhập tổ chức (OIDC)"),
+    ("POST", r"^/api/auth/forgot-password$", "Yêu cầu đặt lại mật khẩu"),
+    ("POST", r"^/api/auth/reset-password$", "Hoàn tất đặt lại mật khẩu"),
+    ("POST", r"^/api/auth/change-password$", "Đổi mật khẩu"),
+    ("POST", r"^/api/auth/sessions/revoke-others$", "Đăng xuất các thiết bị khác"),
+    ("PUT", r"^/api/auth/avatar$", "Đổi ảnh đại diện"),
+    ("PUT", r"^/api/auth/profile$", "Sửa hồ sơ cá nhân"),
+    ("POST", r"^/api/auth/logout$", "Đăng xuất"),
     ("POST", r"^/api/admin/users$", "Tạo tài khoản"),
     ("PATCH", r"^/api/admin/users/[^/]+$", "Đổi vai trò / trạng thái tài khoản"),
     ("POST", r"^/api/admin/users/[^/]+/reset-password$", "Đặt lại mật khẩu"),
+    ("POST", r"^/api/admin/users/reset-requests/(?P<t>[^/]+)/issue$", "Cấp mã khôi phục mật khẩu"),
     ("POST", r"^/api/admin/users/[^/]+/revoke-sessions$", "Đăng xuất mọi phiên của tài khoản"),
 )]
 
@@ -910,19 +1268,79 @@ def _audit_write(owner: str, action: str, target: str, status: int) -> None:
         db.commit()
 
 
+class _DisconnectWatch:
+    """Đặt sự kiện khi khách ngắt kết nối. Request.is_disconnected không tới được handler qua BaseHTTPMiddleware."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http" or not scope["path"].startswith("/api/studio/"):
+            return await self.app(scope, receive, send)
+        queue: asyncio.Queue = asyncio.Queue()
+        gone = scope["client_gone"] = asyncio.Event()
+
+        async def pump():
+            while True:
+                message = await receive()
+                await queue.put(message)
+                if message["type"] == "http.disconnect":
+                    gone.set()
+                    return
+        task = asyncio.create_task(pump())
+        try:
+            await self.app(scope, queue.get, send)
+        finally:
+            task.cancel()
+
+
+_RECENT_KEYS: "dict[str, float]" = {}
+_IDEMPOTENT_S = 600
+
+
+@app.middleware("http")
+async def _request_id(request: Request, call_next):
+    """Gắn mã yêu cầu để tra nhật ký; cùng Idempotency-Key của cùng phiên gửi lại trong 10 phút thì từ chối.
+    shortcut: nhớ trong bộ nhớ một tiến trình, chuyển sang CSDL khi chạy nhiều tiến trình."""
+    rid = _re.sub(r"[^\w-]", "", request.headers.get("X-Request-ID", ""))[:64] or _uuid.uuid4().hex[:16]
+    request.state.request_id = rid
+    key = request.headers.get("Idempotency-Key", "")[:100]
+    if key and request.method == "POST":
+        now = time.monotonic()
+        for k in [k for k, t in _RECENT_KEYS.items() if now - t > _IDEMPOTENT_S]:
+            _RECENT_KEYS.pop(k, None)
+        full = _hashlib.sha256(f"{request.headers.get('cookie', '')}|{request.url.path}|{key}".encode()).hexdigest()
+        if full in _RECENT_KEYS:
+            return JSONResponse({"detail": "Yêu cầu này đã được gửi, không chạy lại."}, status_code=409, headers={"X-Request-ID": rid})
+        if len(_RECENT_KEYS) < 10_000:
+            _RECENT_KEYS[full] = now
+    response = await call_next(request)
+    response.headers["X-Request-ID"] = rid
+    if response.status_code >= 500:
+        logging.getLogger(__name__).error("%s %s -> %s (request_id=%s)", request.method, request.url.path, response.status_code, rid)
+    return response
+
+
+
+app.add_middleware(_DisconnectWatch)
+
 @app.middleware("http")
 async def _activity_log(request: Request, call_next):
     hit = None
-    if request.method != "GET" and app.state.session_factory is not None:
+    if app.state.session_factory is not None:
         hit = next(((label, m) for method, pattern, label in _AUDITED
                     if method == request.method and (m := pattern.match(request.url.path))), None)
     if hit is None:
         return await call_next(request)
+    owner: str | None = None
     try:
         owner = str((await _in_thread(current_user, request))["user_id"])
-    except Exception:  # chưa đăng nhập: để route tự trả 401, không ghi nhật ký
-        return await call_next(request)
+    except Exception:  # một số route (login, register, oidc callback) chỉ xác định được actor sau khi xử lý
+        owner = None
     response = await call_next(request)
+    owner = owner or getattr(request.state, "audit_actor_id", None)
+    if not owner:
+        return response
     label, match = hit
     try:
         target = getattr(request.state, "audit_target", None) or match.groupdict().get("t") or ""
@@ -932,3 +1350,50 @@ async def _activity_log(request: Request, call_next):
     except Exception:
         _logging.getLogger(__name__).warning("Không ghi được nhật ký hoạt động", exc_info=True)
     return response
+
+
+if os.getenv("APP_ENV", "development").strip().lower() == "production" and os.getenv("COOKIE_SECURE", "false").strip().lower() not in {"1", "true", "yes"}:
+    _logging.getLogger(__name__).warning(
+        "Cảnh báo bảo mật: APP_ENV=production nhưng COOKIE_SECURE đang tắt. Hãy bật COOKIE_SECURE=true khi chạy sau HTTPS."
+    )
+
+
+def _csrf_origin_allowed(request: Request, origin: str) -> bool:
+    raw = origin.strip()
+    if not raw or raw.lower() == "null":
+        return False
+    allowed_env = {o.strip().rstrip("/").lower() for o in os.getenv("CORS_ALLOWED_ORIGINS", "").split(",") if o.strip()}
+    if raw.rstrip("/").lower() in allowed_env:
+        return True
+    parsed = _urlparse(raw)
+    origin_netloc = parsed.netloc.lower()
+    req_host = (request.headers.get("x-forwarded-host") or request.headers.get("host") or "").split(",")[0].strip().lower()
+    if req_host and origin_netloc == req_host:
+        return True
+    is_prod = os.getenv("APP_ENV", "development").strip().lower() == "production"
+    if not is_prod:
+        origin_hostname = (parsed.hostname or "").lower()
+        req_hostname = req_host.split(":")[0]
+        if origin_hostname in {"localhost", "127.0.0.1"} and req_hostname in {"localhost", "127.0.0.1"}:
+            return True
+    return False
+
+
+@app.middleware("http")
+async def _csrf_guard(request: Request, call_next):
+    """Chống CSRF cho mọi thao tác ghi dùng session cookie (kiểm tra Sec-Fetch-Site và Origin)."""
+    if request.method in {"POST", "PUT", "PATCH", "DELETE"}:
+        has_cookie = bool(request.cookies.get("session_token") or request.cookies.get("local_session"))
+        has_header_token = bool(
+            request.headers.get("authorization", "").strip().lower().startswith("bearer ")
+            or request.headers.get("x-session-token", "").strip()
+        )
+        if has_cookie and not has_header_token:
+            sec_fetch = request.headers.get("sec-fetch-site", "").strip().lower()
+            if sec_fetch == "cross-site":
+                return JSONResponse({"detail": "Yêu cầu xuyên trang bị từ chối (CSRF)."}, status_code=403)
+            origin = request.headers.get("origin")
+            # same-origin do chính trình duyệt gắn, trang khác không giả được; thiếu header (HTTP trong LAN) thì so Origin
+            if sec_fetch != "same-origin" and origin is not None and not _csrf_origin_allowed(request, origin):
+                return JSONResponse({"detail": "Nguồn gốc yêu cầu không hợp lệ (CSRF)."}, status_code=403)
+    return await call_next(request)

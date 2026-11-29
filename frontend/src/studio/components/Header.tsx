@@ -10,7 +10,7 @@ import { Activity, Network, Save, Upload, Layers, Cpu } from 'lucide-react';
 import '../styles/studio-shell.css';
 import { PortalSwitch } from './admin/AdminPortal';
 import { BrandLogo } from './BrandLogo';
-import { Bot, ChevronLeft, ChevronRight, FileText, FolderOpen, Inbox } from 'lucide-react';
+import { Bot, ChevronLeft, ChevronRight, FilePenLine, FileText, FolderOpen, Inbox } from 'lucide-react';
 
 export const MODES: Record<ExecutionMode, { key: string; title: string; badge: string; desc: string }> = {
   proposed_adaptive: { key: 'C', title: 'Điều phối đầy đủ', badge: 'Đề xuất', desc: 'Điều kiện C: lập kế hoạch có kiểm tra, chuẩn hóa nhiệm vụ, tối ưu ngữ cảnh.' },
@@ -157,6 +157,7 @@ export const Header: React.FC<SidebarProps> = ({
   const nav: { id: NavigationTab; label: string; Icon: typeof MessagesSquare; show: boolean; group?: string }[] = [
     // Nhóm 1: Làm việc hằng ngày
     { id: 'orchestration', label: 'Không gian làm việc', Icon: MessagesSquare, show: true, group: 'Làm việc' },
+    { id: 'composer', label: 'Soạn thảo AI', Icon: FilePenLine, show: true },
     { id: 'toolkit', label: 'Kỹ năng', Icon: Sparkles, show: true },
     { id: 'office', label: 'Văn phòng Agent', Icon: Bot, show: true },
     // Nhóm 2: Tri thức & Quản lý (giữ nguyên tên trang Tổng quan)

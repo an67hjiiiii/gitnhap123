@@ -11,6 +11,7 @@ tuyệt đối không dùng kịch bản minh họa văn bản dựng sẵn.
 from __future__ import annotations
 
 import json
+import logging
 import random
 import re
 import time
@@ -55,7 +56,7 @@ AGENT_PERSONAS: dict[str, dict[str, str]] = {
         "focus": "kiến trúc hệ thống, API, cơ sở dữ liệu, bảo mật và hiệu năng triển khai",
     },
     "business": {
-        "name": "Business & Strategy",
+        "name": "Business, Contracts & Legal",
         "title_vi": "Chuyên gia Kinh doanh & Vận hành",
         "focus": "mô hình vận hành, quy trình nội bộ, trải nghiệm khách hàng và tính khả thi",
     },
@@ -194,6 +195,12 @@ def build_router(
         provider = get_provider()
         uid = str(user.get("user_id") or "")
 
+        async def _client_gone() -> bool:
+            ev = request.scope.get("client_gone")
+            if ev is not None:
+                return ev.is_set()
+            return await request.is_disconnected()
+
         async def stream() -> AsyncIterator[bytes]:
             started_all = time.perf_counter()
             total_tokens = 0
@@ -315,7 +322,10 @@ def build_router(
                     try:
                         log_secret_access(session_factory(), uid, {c.source_id for c in hits}, "ASK")
                     except Exception:
-                        pass
+                        logging.getLogger(__name__).warning(
+                            "Không ghi được nhật ký truy cập tài liệu Mật trong văn phòng AI",
+                            exc_info=True,
+                        )
                 blocks = []
                 for idx, c in enumerate(hits[:4], start=1):
                     txt = (c.text or "").strip()
@@ -349,6 +359,9 @@ def build_router(
                 if evidence_text
                 else "Lưu ý: Không có tài liệu nội bộ đính kèm, tư vấn ngắn gọn theo chuyên môn và không bịa số liệu nội bộ.\n\n"
             )
+
+            if await _client_gone():
+                return
 
             # 3A. Chuyên gia 1 xử lý đầu việc T1 & gửi trao đổi sang Chuyên gia 2
             yield _ndjson_line({
@@ -386,6 +399,9 @@ def build_router(
                 "tokens": toks,
             })
 
+            if await _client_gone():
+                return
+
             # 3B. Chuyên gia 2 xử lý đầu việc T2 & trao đổi chéo trực tiếp với Chuyên gia 1
             yield _ndjson_line({
                 "type": "agent_thinking",
@@ -422,6 +438,9 @@ def build_router(
                 "tokens": toks,
             })
 
+            if await _client_gone():
+                return
+
             # 4. Reviewer kiểm định chéo kết quả của 2 phòng ban
             yield _ndjson_line({
                 "type": "agent_thinking",
@@ -457,6 +476,9 @@ def build_router(
                 "latency_ms": lat_ms,
                 "tokens": toks,
             })
+
+            if await _client_gone():
+                return
 
             # 5. Integrator tổng hợp và chốt kết quả bàn giao
             yield _ndjson_line({

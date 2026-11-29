@@ -249,28 +249,251 @@ def _runs(text: str, bold: bool = False) -> str:
     return "".join(out)
 
 
-def _para(text: str, style: str | None = None, indent: int = 0) -> str:
-    ppr = (f'<w:pStyle w:val="{style}"/>' if style else "") + (f'<w:ind w:left="{indent}" w:hanging="260"/>' if indent else "")
+def _para(text: str, style: str | None = None, indent: int = 0, justify: bool = False) -> str:
+    ppr = (
+        (f'<w:pStyle w:val="{style}"/>' if style else "")
+        + ('<w:jc w:val="both"/>' if justify and not style else "")
+        + (f'<w:ind w:left="{indent}" w:hanging="260"/>' if indent else "")
+    )
     return f"<w:p>{f'<w:pPr>{ppr}</w:pPr>' if ppr else ''}{_runs(text)}</w:p>"
 
 
-def _table(rows: list[list[str]]) -> str:
+_SUMMARY_ROW_RE = re.compile(r"^\s*(?:tổng(?:\s+cộng)?|toàn\s+(?:trường|công\s+ty|hệ\s+thống)|tong\b|total\b|trung\s+bình\s+chung)", re.IGNORECASE)
+_DATE_LIKE_RE = re.compile(r"\b\d{1,2}[/-]\d{1,2}[/-]\d{2,4}\b")
+_NUM_TOKEN_RE = re.compile(r"(?<![A-Za-z0-9/])([+-]?\d{1,3}(?:\.\d{3})+(?:,\d+)?|[+-]?\d+(?:[.,]\d+)?)")
+
+
+def _parse_vn_number(raw: str) -> float | None:
+    text = _CTRL.sub("", str(raw or "")).replace("**", "").replace("`", "").strip()
+    if not text or _DATE_LIKE_RE.search(text):
+        return None
+    m = _NUM_TOKEN_RE.search(text)
+    if not m:
+        return None
+    tok = m.group(1)
+    if "." in tok and "," in tok:
+        tok = tok.replace(".", "").replace(",", ".")
+    elif "," in tok:
+        tok = tok.replace(",", ".")
+    elif tok.count(".") >= 2 or re.fullmatch(r"[+-]?\d{1,3}\.\d{3}", tok):
+        tok = tok.replace(".", "")
+    try:
+        val = float(tok)
+        return val if val == val and abs(val) < 1e15 else None
+    except ValueError:
+        return None
+
+
+def _is_numeric_cell(raw: str) -> bool:
+    clean = str(raw or "").replace("**", "").strip()
+    if not clean or len(clean) > 28:
+        return False
+    return _parse_vn_number(clean) is not None and not re.search(r"[A-Za-zÀ-ỹ]{10,}", clean)
+
+
+def _extract_table_chart(rows: list[list[str]]) -> dict | None:
+    """Trích xuất dữ liệu biểu đồ xác định từ bảng Markdown (0% bịa số liệu)."""
+    if len(rows) < 3:
+        return None
+    headers = rows[0]
+    data_rows = [r for r in rows[1:] if r and r[0].strip() and not _SUMMARY_ROW_RE.match(r[0].replace("**", "").strip())]
+    if len(data_rows) < 2:
+        return None
     cols = max(len(r) for r in rows)
+    for col_idx in range(1, cols):
+        cats: list[str] = []
+        vals: list[float] = []
+        for r in data_rows[:12]:
+            val = _parse_vn_number(r[col_idx]) if col_idx < len(r) else None
+            if val is not None:
+                label = re.sub(r"[*`]", "", r[0]).strip()[:36]
+                cats.append(label)
+                vals.append(val)
+        if len(vals) >= 2 and any(v != 0 for v in vals):
+            col_title = re.sub(r"[*`]", "", headers[col_idx] if col_idx < len(headers) else f"Chỉ số {col_idx}").strip()
+            return {"title": col_title or "Biểu đồ số liệu", "categories": cats, "values": vals}
+    return None
+
+
+def _chart_xml(title: str, categories: list[str], values: list[float]) -> str:
+    """Sinh tệp OOXML Chart gốc của Microsoft Word (word/charts/chartN.xml), tự chứa số liệu thật."""
+    cat_pts = "".join(
+        f'<c:pt idx="{i}"><c:v>{escape(_CTRL.sub("", c))}</c:v></c:pt>'
+        for i, c in enumerate(categories)
+    )
+    val_pts = "".join(
+        f'<c:pt idx="{i}"><c:v>{v:g}</c:v></c:pt>'
+        for i, v in enumerate(values)
+    )
+    safe_title = escape(_CTRL.sub("", title))
+    return (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" '
+        'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" '
+        'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
+        '<c:roundedCorners val="0"/>'
+        '<c:chart>'
+        f'<c:title><c:tx><c:rich><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr sz="1100" b="1"><a:solidFill><a:srgbClr val="1B3B6F"/></a:solidFill></a:defRPr></a:pPr>'
+        f'<a:r><a:rPr lang="vi-VN" sz="1100" b="1"/><a:t>{safe_title}</a:t></a:r></a:p></c:rich></c:tx><c:overlay val="0"/></c:title>'
+        '<c:autoTitleDeleted val="0"/>'
+        '<c:plotArea><c:layout/>'
+        '<c:barChart><c:barDir val="col"/><c:grouping val="clustered"/><c:varyColors val="0"/>'
+        '<c:ser><c:idx val="0"/><c:order val="0"/>'
+        f'<c:tx><c:v>{safe_title}</c:v></c:tx>'
+        '<c:spPr><a:solidFill><a:srgbClr val="1D66C9"/></a:solidFill><a:ln><a:noFill/></a:ln></c:spPr>'
+        '<c:dLbls><c:showLegendKey val="0"/><c:showVal val="1"/><c:showCatName val="0"/><c:showSerName val="0"/><c:showPercent val="0"/><c:showBubbleSize val="0"/></c:dLbls>'
+        f'<c:cat><c:strLit><c:ptCount val="{len(categories)}"/>{cat_pts}</c:strLit></c:cat>'
+        f'<c:val><c:numLit><c:formatCode>General</c:formatCode><c:ptCount val="{len(values)}"/>{val_pts}</c:numLit></c:val>'
+        '</c:ser>'
+        '<c:gapWidth val="90"/><c:axId val="1001"/><c:axId val="1002"/>'
+        '</c:barChart>'
+        '<c:catAx><c:axId val="1001"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="0"/>'
+        '<c:axPos val="b"/><c:majorTickMark val="none"/><c:minorTickMark val="none"/><c:tickLblPos val="nextTo"/>'
+        '<c:spPr><a:ln w="9525"><a:solidFill><a:srgbClr val="CBD5E1"/></a:solidFill></a:ln></c:spPr>'
+        '<c:crossAx val="1002"/><c:crosses val="autoZero"/><c:auto val="1"/><c:lblAlgn val="ctr"/><c:lblOffset val="100"/></c:catAx>'
+        '<c:valAx><c:axId val="1002"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="0"/>'
+        '<c:axPos val="l"/><c:majorGridlines><c:spPr><a:ln w="6350"><a:solidFill><a:srgbClr val="E2E8F0"/></a:solidFill></a:ln></c:spPr></c:majorGridlines>'
+        '<c:numFmt formatCode="General" sourceLinked="1"/><c:majorTickMark val="none"/><c:minorTickMark val="none"/><c:tickLblPos val="nextTo"/>'
+        '<c:spPr><a:ln><a:noFill/></a:ln></c:spPr>'
+        '<c:crossAx val="1001"/><c:crosses val="autoZero"/><c:crossBetween val="between"/></c:valAx>'
+        '</c:plotArea>'
+        '<c:plotVisOnly val="1"/><c:dispBlanksAs val="gap"/>'
+        '</c:chart></c:chartSpace>'
+    )
+
+
+def _chart_drawing(rel_id: str, chart_idx: int, caption: str) -> str:
+    cx, cy = 5486400, 3017520  # ~15.2cm x 8.4cm vừa đẹp khổ A4
+    drawing = (
+        '<w:p><w:pPr><w:jc w:val="center"/><w:spacing w:before="80" w:after="60"/></w:pPr><w:r><w:drawing>'
+        '<wp:inline distT="0" distB="0" distL="0" distR="0" '
+        'xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing">'
+        f'<wp:extent cx="{cx}" cy="{cy}"/>'
+        f'<wp:docPr id="{100 + chart_idx}" name="BieuDo{chart_idx}"/>'
+        '<a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">'
+        '<a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/chart">'
+        f'<c:chart xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" '
+        f'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" r:id="{rel_id}"/>'
+        '</a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>'
+    )
+    cap = _center(f"Biểu đồ {chart_idx}: {caption}", italic=True, size=22)
+    return drawing + cap + "<w:p/>"
+
+
+def _table(rows: list[list[str]], *, table_idx: int = 0, academic: bool = False) -> str:
+    cols = max(len(r) for r in rows)
+    total_w = 9000 if academic else 9600
     border = "".join(f'<w:{s} w:val="single" w:sz="4" w:space="0" w:color="BFC5CC"/>' for s in ("top", "left", "bottom", "right", "insideH", "insideV"))
-    grid = "".join(f'<w:gridCol w:w="{9600 // cols}"/>' for _ in range(cols))
+    grid = "".join(f'<w:gridCol w:w="{total_w // cols}"/>' for _ in range(cols))
+    cell_mar = '<w:tblCellMar><w:top w:w="75" w:type="dxa"/><w:left w:w="110" w:type="dxa"/><w:bottom w:w="75" w:type="dxa"/><w:right w:w="110" w:type="dxa"/></w:tblCellMar>'
     body = []
     for i, row in enumerate(rows):
         cells = []
         for j in range(cols):
-            shade = '<w:shd w:val="clear" w:color="auto" w:fill="EEF1F4"/>' if i == 0 else ""
-            cells.append(f'<w:tc><w:tcPr><w:tcW w:w="{9600 // cols}" w:type="dxa"/>{shade}</w:tcPr>'
-                         f'<w:p>{_runs(row[j] if j < len(row) else "", bold=i == 0)}</w:p></w:tc>')
-        body.append(f"<w:tr>{''.join(cells)}</w:tr>")
-    return (f'<w:tbl><w:tblPr><w:tblW w:w="5000" w:type="pct"/><w:tblBorders>{border}</w:tblBorders></w:tblPr>'
-            f"<w:tblGrid>{grid}</w:tblGrid>{''.join(body)}</w:tbl><w:p/>")
+            val = row[j] if j < len(row) else ""
+            if i == 0:
+                shade = '<w:shd w:val="clear" w:color="auto" w:fill="E8EFF8"/>'
+                jc = '<w:jc w:val="center"/>'
+            else:
+                shade = '<w:shd w:val="clear" w:color="auto" w:fill="F8FAFC"/>' if i % 2 == 0 else ""
+                jc = '<w:jc w:val="right"/>' if (j > 0 and _is_numeric_cell(val)) else ""
+            cells.append(
+                f'<w:tc><w:tcPr><w:tcW w:w="{total_w // cols}" w:type="dxa"/>{shade}<w:vAlign w:val="center"/></w:tcPr>'
+                f'<w:p><w:pPr>{jc}<w:spacing w:before="20" w:after="20"/></w:pPr>{_runs(val, bold=i == 0)}</w:p></w:tc>'
+            )
+        trpr = "<w:trPr><w:cantSplit/>" + ("<w:tblHeader/>" if i == 0 else "") + "</w:trPr>"
+        body.append(f"<w:tr>{trpr}{''.join(cells)}</w:tr>")
+    caption = (
+        f'<w:p><w:pPr><w:keepNext/><w:jc w:val="center"/><w:spacing w:before="140" w:after="60"/></w:pPr>'
+        f'<w:r><w:rPr><w:b/><w:i/><w:sz w:val="24"/></w:rPr><w:t xml:space="preserve">Bảng {table_idx}: Số liệu tổng hợp đối chiếu</w:t></w:r></w:p>'
+        if academic and table_idx > 0
+        else ""
+    )
+    return (
+        caption
+        + f'<w:tbl><w:tblPr><w:tblW w:w="5000" w:type="pct"/><w:tblBorders>{border}</w:tblBorders>{cell_mar}</w:tblPr>'
+        f"<w:tblGrid>{grid}</w:tblGrid>{''.join(body)}</w:tbl><w:p/>"
+    )
 
 
-DOC_KINDS = {"to_trinh": "TỜ TRÌNH", "bien_ban": "BIÊN BẢN", "thong_bao": "THÔNG BÁO", "bao_cao": "BÁO CÁO"}
+DOC_KINDS = {
+    "to_trinh": "TỜ TRÌNH",
+    "bien_ban": "BIÊN BẢN",
+    "thong_bao": "THÔNG BÁO",
+    "bao_cao": "BÁO CÁO",
+    "tieu_luan": "TIỂU LUẬN / BÁO CÁO NGHIÊN CỨU",
+    "de_cuong": "ĐỀ CƯƠNG NGHIÊN CỨU",
+}
+
+
+def _academic_cover(tpl: dict, fallback_title: str, today: date) -> str:
+    """Trang bìa tiểu luận / báo cáo học thuật đóng khung 2 nét chuẩn Việt Nam."""
+    org = (tpl.get("org") or "TRƯỜNG ĐẠI HỌC").strip().upper()
+    unit = (tpl.get("unit") or "KHOA / ĐƠN VỊ CHUYÊN MÔN").strip().upper()
+    kind_label = DOC_KINDS.get(tpl.get("kind") or "tieu_luan", "TIỂU LUẬN / BÁO CÁO NGHIÊN CỨU")
+    title = (tpl.get("title") or fallback_title or "BÁO CÁO TỔNG HỢP").strip().upper()
+    advisor = (tpl.get("advisor") or "").strip()
+    signer = (tpl.get("signer") or "").strip()
+    place = (tpl.get("place") or "Đà Nẵng").strip()
+
+    def c_line(text: str, *, bold: bool = False, italic: bool = False, size: int = 26, color: str = "111827", before: int = 0, after: int = 80) -> str:
+        rpr = ("<w:b/>" if bold else "") + ("<w:i/>" if italic else "") + f'<w:color w:val="{color}"/><w:sz w:val="{size}"/>'
+        return f'<w:p><w:pPr><w:jc w:val="center"/><w:spacing w:before="{before}" w:after="{after}"/></w:pPr><w:r><w:rPr>{rpr}</w:rPr><w:t xml:space="preserve">{escape(_CTRL.sub("", text))}</w:t></w:r></w:p>'
+
+    def meta_line(label: str, value: str) -> str:
+        return (
+            '<w:p><w:pPr><w:ind w:left="1400"/><w:spacing w:before="60" w:after="60"/></w:pPr>'
+            f'<w:r><w:rPr><w:b/><w:sz w:val="26"/></w:rPr><w:t xml:space="preserve">{escape(label)}: </w:t></w:r>'
+            f'<w:r><w:rPr><w:sz w:val="26"/></w:rPr><w:t xml:space="preserve">{escape(_CTRL.sub("", value))}</w:t></w:r></w:p>'
+        )
+
+    inner = (
+        c_line(org, bold=True, size=28, before=240, after=60)
+        + c_line(unit, bold=True, size=26, after=80)
+        + c_line("───────────────", size=22, color="1B3B6F", after=900)
+        + c_line(kind_label, bold=True, size=32, color="1B3B6F", after=260)
+        + c_line(title, bold=True, size=36, color="0F294A", before=120, after=1100)
+        + (meta_line("Giảng viên hướng dẫn", advisor) if advisor else "")
+        + (meta_line("Sinh viên / Nhóm thực hiện", signer) if signer else "")
+        + "<w:p/><w:p/><w:p/><w:p/><w:p/>"
+        + c_line(f"{place}, tháng {today.month:02d} năm {today.year}", italic=True, size=26, before=1200, after=220)
+    )
+    frame_bdr = "".join(
+        f'<w:{s} w:val="double" w:sz="12" w:space="0" w:color="1B3B6F"/>'
+        for s in ("top", "left", "bottom", "right")
+    )
+    frame_mar = '<w:tblCellMar><w:top w:w="360" w:type="dxa"/><w:left w:w="420" w:type="dxa"/><w:bottom w:w="360" w:type="dxa"/><w:right w:w="420" w:type="dxa"/></w:tblCellMar>'
+    return (
+        f'<w:tbl><w:tblPr><w:tblW w:w="5000" w:type="pct"/><w:tblBorders>{frame_bdr}</w:tblBorders>{frame_mar}</w:tblPr>'
+        f'<w:tblGrid><w:gridCol w:w="9000"/></w:tblGrid>'
+        f'<w:tr><w:trPr><w:trHeight w:val="13400" w:hRule="atLeast"/></w:trPr>'
+        f'<w:tc><w:tcPr><w:tcW w:w="9000" w:type="dxa"/><w:vAlign w:val="center"/></w:tcPr>{inner}</w:tc></w:tr></w:tbl>'
+        '<w:p><w:r><w:br w:type="page"/></w:r></w:p>'
+    )
+
+
+def _academic_toc(headings: list[tuple[int, str]]) -> str:
+    """Trang Mục lục tự động (Word TOC field + danh sách mục xem trước)."""
+    head = (
+        '<w:p><w:pPr><w:jc w:val="center"/><w:spacing w:before="120" w:after="240"/></w:pPr>'
+        '<w:r><w:rPr><w:b/><w:color w:val="1B3B6F"/><w:sz w:val="30"/></w:rPr>'
+        '<w:t xml:space="preserve">MỤC LỤC</w:t></w:r></w:p>'
+    )
+    toc_field = (
+        '<w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r>'
+        '<w:r><w:instrText xml:space="preserve"> TOC \\o "1-3" \\h \\z \\u </w:instrText></w:r>'
+        '<w:r><w:fldChar w:fldCharType="separate"/></w:r>'
+        '<w:r><w:rPr><w:i/><w:color w:val="64748B"/><w:sz w:val="22"/></w:rPr>'
+        '<w:t xml:space="preserve">(Trong Microsoft Word: nhấn chuột phải → Update Field để cập nhật số trang tự động)</w:t></w:r>'
+        '<w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>'
+    )
+    preview = "".join(
+        f'<w:p><w:pPr><w:ind w:left="{max(0, lvl - 2) * 360}"/><w:spacing w:before="40" w:after="40"/></w:pPr>'
+        f'<w:r><w:rPr>{"<w:b/>" if lvl <= 2 else ""}<w:sz w:val="26"/></w:rPr>'
+        f'<w:t xml:space="preserve">{escape(_CTRL.sub("", title))}</w:t></w:r></w:p>'
+        for lvl, title in headings
+    )
+    return head + toc_field + preview + '<w:p><w:r><w:br w:type="page"/></w:r></w:p>'
 
 
 def _center(text: str, bold: bool = False, italic: bool = False, size: int | None = None) -> str:
@@ -299,30 +522,51 @@ def _signature(signer: str) -> str:
     return "<w:p/>" + line("NGƯỜI LẬP", b=True) + line("(Ký, ghi rõ họ tên)", i=True) + "<w:p/><w:p/><w:p/>" + line(signer or "", b=True)
 
 
-def markdown_to_docx(markdown: str, template: dict | None = None) -> bytes:
-    """Markdown đơn giản (đề mục, đoạn, gạch đầu dòng, bảng, đậm/nghiêng/mã) thành tệp .docx mở được bằng Word."""
-    blocks, para, table = [], [], []
+def markdown_to_docx(markdown: str, template: dict | None = None, *, include_charts: bool = True) -> bytes:
+    """Markdown (đề mục, đoạn, danh sách, bảng kẻ chuẩn, biểu đồ OOXML thật) thành tệp .docx mở được bằng Word."""
+    is_academic = bool(template and template.get("mode") == "academic")
+    is_admin = bool(template and not is_academic)
+    blocks: list[str] = []
+    para: list[str] = []
+    table: list[list[str]] = []
+    charts: list[tuple[str, str]] = []  # (rel_id, chart_xml)
+    toc_headings: list[tuple[int, str]] = []
+    doc_h1_title = ""
     first_heading = True
+    table_count = 0
+
+    def emit_table() -> None:
+        nonlocal table_count
+        if not table:
+            return
+        table_count += 1
+        blocks.append(_table(table, table_idx=table_count, academic=is_academic))
+        if include_charts:
+            spec = _extract_table_chart(table)
+            if spec is not None:
+                c_idx = len(charts) + 1
+                rel_id = f"rIdChart{c_idx}"
+                charts.append((rel_id, _chart_xml(spec["title"], spec["categories"], spec["values"])))
+                blocks.append(_chart_drawing(rel_id, c_idx, spec["title"]))
+        table.clear()
 
     def flush() -> None:
         if para:
-            blocks.append(_para(" ".join(para)))
+            blocks.append(_para(" ".join(para), justify=is_academic))
             para.clear()
-        if table:
-            blocks.append(_table(table))
-            table.clear()
+        emit_table()
 
     for raw in markdown.replace("\r\n", "\n").split("\n"):
         line = raw.strip()
         if line.startswith("|") and line.endswith("|"):
             if para:
-                blocks.append(_para(" ".join(para))); para.clear()
+                blocks.append(_para(" ".join(para), justify=is_academic)); para.clear()
             cells = [c.strip() for c in line.strip("|").split("|")]
             if not all(re.fullmatch(r":?-{2,}:?", c) for c in cells if c):
                 table.append(cells)
             continue
         if table:
-            blocks.append(_table(table)); table.clear()
+            emit_table()
         heading = _HEADING.match(line)
         bullet = re.match(r"^[-*+]\s+(.+)$", line)
         number = re.match(r"^(\d+[.)])\s+(.+)$", line)
@@ -331,48 +575,125 @@ def markdown_to_docx(markdown: str, template: dict | None = None) -> bytes:
         elif heading:
             flush()
             level = len(heading.group(1))
-            style = "Title" if level == 1 and first_heading else f"Heading{min(3, max(1, level - 1))}"
-            first_heading = False
-            blocks.append(_para(heading.group(2), style))
+            h_text = heading.group(2).strip()
+            if level == 1 and first_heading:
+                doc_h1_title = h_text
+                first_heading = False
+                if not is_academic:
+                    blocks.append(_para(h_text, "Title"))
+            else:
+                first_heading = False
+                style = f"Heading{min(3, max(1, level - 1))}"
+                toc_headings.append((level, h_text))
+                blocks.append(_para(h_text, style))
         elif bullet:
             flush()
-            blocks.append(_para("•\t" + bullet.group(1), indent=520))
+            blocks.append(_para("•\t" + bullet.group(1), indent=520, justify=is_academic))
         elif number:
             flush()
-            blocks.append(_para(f"{number.group(1)}\t{number.group(2)}", indent=520))
+            blocks.append(_para(f"{number.group(1)}\t{number.group(2)}", indent=520, justify=is_academic))
         else:
             para.append(line)
     flush()
 
-    if template:  # văn bản hành chính theo mẫu: phần đầu cơ quan/quốc hiệu và khối chữ ký
-        blocks = [_admin_header(template.get("org") or "", template.get("place") or "", template.get("kind") or "bao_cao",
-                                template.get("title") or "", date.today()), *blocks, _signature(template.get("signer") or "")]
-    ns = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
-    document = (f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document {ns}><w:body>{"".join(blocks)}'
-                '<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1134" w:right="1134" w:bottom="1134" w:left="1134" '
-                'w:header="708" w:footer="708" w:gutter="0"/></w:sectPr></w:body></w:document>')
+    if is_academic and template is not None:
+        blocks = [_academic_cover(template, doc_h1_title, date.today()), _academic_toc(toc_headings), *blocks]
+    elif is_admin and template is not None:
+        blocks = [
+            _admin_header(
+                template.get("org") or "",
+                template.get("place") or "",
+                template.get("kind") or "bao_cao",
+                template.get("title") or "",
+                date.today(),
+            ),
+            *blocks,
+            _signature(template.get("signer") or ""),
+        ]
+
+    ns = (
+        'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" '
+        'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"'
+    )
+    if is_academic:
+        # Khổ A4 · Lề trái 3.0cm (1701 dxa), Phải 2.0cm (1134), Trên/Dưới 2.5cm (1417), đánh số trang bỏ trang bìa
+        sect_pr = (
+            '<w:sectPr>'
+            '<w:footerReference w:type="default" r:id="rIdFooter1"/>'
+            '<w:pgSz w:w="11906" w:h="16838"/>'
+            '<w:pgMar w:top="1417" w:right="1134" w:bottom="1417" w:left="1701" w:header="708" w:footer="708" w:gutter="0"/>'
+            '<w:titlePg/>'
+            '</w:sectPr>'
+        )
+    else:
+        sect_pr = (
+            '<w:sectPr><w:pgSz w:w="11906" w:h="16838"/>'
+            '<w:pgMar w:top="1134" w:right="1134" w:bottom="1134" w:left="1134" w:header="708" w:footer="708" w:gutter="0"/></w:sectPr>'
+        )
+
+    document = f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document {ns}><w:body>{"".join(blocks)}{sect_pr}</w:body></w:document>'
 
     def style(sid: str, name: str, size: int, color: str = "1F2933", bold: bool = True, before: int = 240) -> str:
         return (f'<w:style w:type="paragraph" w:styleId="{sid}"><w:name w:val="{name}"/><w:basedOn w:val="Normal"/>'
                 f'<w:next w:val="Normal"/><w:qFormat/><w:pPr><w:keepNext/><w:spacing w:before="{before}" w:after="120"/></w:pPr>'
                 f'<w:rPr>{"<w:b/>" if bold else ""}<w:color w:val="{color}"/><w:sz w:val="{size}"/></w:rPr></w:style>')
 
-    font, size = ("Times New Roman", 26) if template else ("Calibri", 22)  # văn bản hành chính: Times New Roman 13
-    styles = (f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:styles {ns}><w:docDefaults><w:rPrDefault><w:rPr>'
-              + f'<w:rFonts w:ascii="{font}" w:hAnsi="{font}" w:eastAsia="{font}" w:cs="{font}"/><w:sz w:val="{size}"/><w:lang w:val="vi-VN"/>'
-              '</w:rPr></w:rPrDefault><w:pPrDefault><w:pPr><w:spacing w:after="120" w:line="288" w:lineRule="auto"/></w:pPr>'
-              '</w:pPrDefault></w:docDefaults><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/>'
-              '<w:qFormat/></w:style>' + style("Title", "Title", 40, "0E5E6F", before=0) + style("Heading1", "heading 1", 30, "0E5E6F")
-              + style("Heading2", "heading 2", 26) + style("Heading3", "heading 3", 23) + "</w:styles>")
-    content_types = ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
-                     '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
-                     '<Default Extension="xml" ContentType="application/xml"/>'
-                     '<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>'
-                     '<Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/></Types>')
-    rels = ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
-            '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>')
-    doc_rels = ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
-                '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>')
+    font, size, line_sp = ("Times New Roman", 26, 312) if is_academic else (("Times New Roman", 26, 288) if is_admin else ("Calibri", 22, 288))
+    h1_color = "1B3B6F" if is_academic else "0E5E6F"
+    styles = (
+        f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:styles {ns}><w:docDefaults><w:rPrDefault><w:rPr>'
+        f'<w:rFonts w:ascii="{font}" w:hAnsi="{font}" w:eastAsia="{font}" w:cs="{font}"/><w:sz w:val="{size}"/><w:lang w:val="vi-VN"/>'
+        f'</w:rPr></w:rPrDefault><w:pPrDefault><w:pPr><w:spacing w:after="120" w:line="{line_sp}" w:lineRule="auto"/></w:pPr>'
+        '</w:pPrDefault></w:docDefaults><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/>'
+        '<w:qFormat/></w:style>' + style("Title", "Title", 36, h1_color, before=0) + style("Heading1", "heading 1", 28, h1_color)
+        + style("Heading2", "heading 2", 26, "1F2933") + style("Heading3", "heading 3", 24, "334155") + "</w:styles>"
+    )
+
+    chart_overrides = "".join(
+        f'<Override PartName="/word/charts/chart{idx + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.drawingml.chart+xml"/>'
+        for idx in range(len(charts))
+    )
+    academic_overrides = (
+        '<Override PartName="/word/footer1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml"/>'
+        '<Override PartName="/word/settings.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml"/>'
+        if is_academic else ""
+    )
+    content_types = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+        '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+        '<Default Extension="xml" ContentType="application/xml"/>'
+        '<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>'
+        '<Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>'
+        f'{academic_overrides}{chart_overrides}</Types>'
+    )
+    rels = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+        '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>'
+    )
+    doc_rel_items = [
+        '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>'
+    ]
+    if is_academic:
+        doc_rel_items.append('<Relationship Id="rIdFooter1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer" Target="footer1.xml"/>')
+        doc_rel_items.append('<Relationship Id="rIdSettings1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/settings" Target="settings.xml"/>')
+    for idx, (rel_id, _) in enumerate(charts):
+        doc_rel_items.append(
+            f'<Relationship Id="{rel_id}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/chart" Target="charts/chart{idx + 1}.xml"/>'
+        )
+    doc_rels = f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">{"".join(doc_rel_items)}</Relationships>'
+
+    footer_xml = (
+        f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:ftr {ns}>'
+        '<w:p><w:pPr><w:jc w:val="center"/></w:pPr>'
+        '<w:r><w:rPr><w:sz w:val="22"/><w:color w:val="64748B"/></w:rPr><w:t xml:space="preserve">Trang </w:t></w:r>'
+        '<w:fldSimple w:instr="PAGE"><w:r><w:rPr><w:sz w:val="22"/><w:color w:val="64748B"/></w:rPr><w:t>1</w:t></w:r></w:fldSimple>'
+        '</w:p></w:ftr>'
+    )
+    settings_xml = (
+        f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:settings {ns}>'
+        '<w:updateFields w:val="true"/></w:settings>'
+    )
+
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
         z.writestr("[Content_Types].xml", content_types)
@@ -380,6 +701,11 @@ def markdown_to_docx(markdown: str, template: dict | None = None) -> bytes:
         z.writestr("word/document.xml", document)
         z.writestr("word/_rels/document.xml.rels", doc_rels)
         z.writestr("word/styles.xml", styles)
+        if is_academic:
+            z.writestr("word/footer1.xml", footer_xml)
+            z.writestr("word/settings.xml", settings_xml)
+        for idx, (_, cxml) in enumerate(charts):
+            z.writestr(f"word/charts/chart{idx + 1}.xml", cxml)
     return buf.getvalue()
 
 

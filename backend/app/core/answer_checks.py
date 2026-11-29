@@ -12,7 +12,7 @@ import re
 # mô hình đôi khi quên dấu "=" đầu hoặc tự ghi kết quả sau: [[3.000 * 1,5 = 45]] → chỉ lấy vế trái, máy tính lại
 CALC = re.compile(r"\[\[\s*=?\s*([0-9(][^\]=]{0,200}?[0-9)%])\s*(?:=[^\]]*)?\]\]")
 _OPS = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul, ast.Div: operator.truediv, ast.FloorDiv: operator.floordiv,
-        ast.USub: operator.neg, ast.UAdd: operator.pos}
+        ast.Pow: operator.pow, ast.USub: operator.neg, ast.UAdd: operator.pos}
 # số kiểu Việt (12.000.000 / 1,5 / 150%) và số nghìn nhiều dấu phẩy kiểu Anh (1,080,000); bỏ số thứ tự đầu dòng ("1.", "2)")
 _NUM = re.compile(
     r"(?<![\w.,])\d{1,3}(?:\.\d{3})+(?:,\d+)?|"
@@ -28,7 +28,11 @@ def _eval(node, intermediates: set[str] | None = None):
     if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)):
         return node.value
     if isinstance(node, ast.BinOp) and type(node.op) in _OPS:
-        val = _OPS[type(node.op)](_eval(node.left, intermediates), _eval(node.right, intermediates))
+        left = _eval(node.left, intermediates)
+        right = _eval(node.right, intermediates)
+        if type(node.op) is ast.Pow and (abs(right) > 20 or abs(left) > 1e6):
+            raise ValueError("lũy thừa vượt giới hạn cho phép")
+        val = _OPS[type(node.op)](left, right)
         if intermediates is not None and isinstance(val, (int, float)) and abs(val) <= 1e15:
             _record_value(intermediates, val)
         return val
@@ -41,12 +45,12 @@ def _eval(node, intermediates: set[str] | None = None):
 
 
 def _plain(expr: str) -> str:
-    """'12.000.000 × 1,5' → '12000000*1.5', '0,5%' → '(0.5/100)' (an toàn thứ tự ưu tiên với mọi toán tử)."""
-    e = expr.replace("×", "*").replace("x", "*").replace("÷", "/")
+    """'12.000.000 × 1,5' → '12000000*1.5', '250,000' → '250000', '0,5%' → '(0.5/100)'."""
+    e = expr.replace("×", "*").replace("x", "*").replace("÷", "/").replace("^", "**")
     # dấu chấm nghìn (12.000.000); "0.005" là số thập phân kiểu Anh, giữ nguyên
     e = re.sub(r"(?<![\d.])\d{1,3}(?:\.\d{3})+(?![\d.])", lambda m: m.group(0) if m.group(0).startswith("0.") else m.group(0).replace(".", ""), e)
-    # số nghìn nhiều dấu phẩy kiểu Anh (1,080,000)
-    e = re.sub(r"(?<![\d,])\d{1,3}(?:,\d{3}){2,}(?![\d,])", lambda m: m.group(0).replace(",", ""), e)
+    # số nghìn kiểu Anh có 1 hoặc nhiều dấu phẩy (vd. 250,000; 1,080,000; 1,103.65), tránh đụng 0,001 hay 1,5
+    e = re.sub(r"(?<![\d.,])[1-9]\d{0,2}(?:,\d{3})+(?![\d,])", lambda m: m.group(0).replace(",", ""), e)
     e = e.replace(",", ".")
     e = re.sub(r"(\d+(?:\.\d+)?)\s*%", r"(\1/100)", e)
     return e.replace("%", "/100")
@@ -55,11 +59,12 @@ def _plain(expr: str) -> str:
 def fmt(value: float) -> str:
     if abs(value - round(value)) < 1e-9:
         return f"{round(value):,}".replace(",", ".")
-    s = f"{value:,.2f}".rstrip("0").rstrip(".")
+    decimals = 2 if abs(value) >= 1000 else (6 if abs(value) < 1 else 4)
+    s = f"{value:,.{decimals}f}".rstrip("0").rstrip(".")
     return s.replace(",", "_").replace(".", ",").replace("_", ".")
 
 
-BARE = re.compile(r"(=\s*)(\d[\d.,]*(?:\s*[*×/]{1,2}\s*\d[\d.,]*)+)(?!\s*[=*×/\d])")
+BARE = re.compile(r"(=\s*)(\d[\d.,]*%?(?:\s*(?:\*\*|[*×/]|//)\s*\d[\d.,]*%?)+)(?!\s*(?:=|\*\*|[*×/]|//|[\d%.,]))")
 _CALC_ECHO = re.compile(r"\*\*(\d[\d.,]*)\*\*\s*=\s*(?:\*\*)?(\d[\d.,]*)(?:\*\*)?")
 _SYMBOLIC_CALC = re.compile(r"\[\[\s*=\s*([^\]]*[A-Za-zÀ-ỹđĐ_][^\]]*)\]\]")
 
@@ -76,13 +81,33 @@ def _dedup_calc_echo(text: str) -> str:
 def _record_value(bucket: set[str], v: float) -> None:
     bucket.add(_norm(fmt(v)))
     bucket.add(_norm(str(round(v, 2))))
+    if abs(v) < 1000:
+        bucket.add(_norm(str(round(v, 4))))
+        bucket.add(_norm(str(round(v, 6))))
     if abs(v - round(v)) < 1e-6:
         bucket.add(_norm(str(int(round(v)))))
+
+
+_CALC_TRAIL_EQ = re.compile(
+    r"(\[\[\s*=?\s*[0-9(][^\]=]{0,200}?[0-9)%]\s*(?:=[^\]]*)?\]\])"
+    r"(\s*(?:[A-Za-zÀ-ỹđĐ%°]{1,10}(?:/[A-Za-zÀ-ỹđĐ]+)?\s*)?)"
+    r"(?:=|≈)\s*(?:\*\*)?\d[\d.,]*(?:\*\*)?(?=\s|$|[^\d.,])"
+)
 
 
 def apply_calc_with_values(text: str) -> tuple[str, set[str]]:
     """Thay mọi [[= biểu thức ]] bằng kết quả và trả kèm tập giá trị đã được máy tính xác thực."""
     computed: set[str] = set()
+
+    def _strip_trail_eq(m: re.Match) -> str:
+        unit_mid = (m.group(2) or "").strip()
+        tail_after = m.string[m.end():m.end() + 18].lstrip()
+        # Nếu ngay sau số bị xóa đã có lại cùng đơn vị (vd "VNĐ = 2.037.600 VNĐ/chiếc") thì không nhân đôi đơn vị
+        if unit_mid and tail_after.casefold().startswith(unit_mid.casefold()):
+            return m.group(1) + " "
+        return m.group(1) + (f" {unit_mid}" if unit_mid else "")
+
+    text = _CALC_TRAIL_EQ.sub(_strip_trail_eq, text)
 
     def sub(m: re.Match) -> str:
         try:
@@ -302,13 +327,23 @@ _REFUSAL_SENT_RE = re.compile(
 )
 
 
+_CLAUSE_REF_RE = re.compile(
+    r"\b(?:Điều|điều|ĐIỀU|Khoản|khoản|Điểm|điểm|Mục|mục|Chương|chương|Article|Section|Clause)\s+\d+[a-zđ]?(?:\.\d+[a-zđ]?)*",
+)
+_TIMESTAMP_RE = re.compile(r"\b\d{1,2}:\d{2}(?::\d{2})?\b")
+_RUBRIC_RATIO_RE = re.compile(r"\b\d{1,3}(?:[.,]\d+)?\s*/\s*(?:5|10|100)\b")
+
+
 def unsupported_numbers(answer: str, sources: str, extra_known: set[str] | None = None) -> list[str]:
     """Con số (>= 2 chữ số) trong câu trả lời mà không có nguyên văn trong nguồn (đoạn tài liệu + câu hỏi + chữ trong ảnh).
-    Bỏ qua kết quả của máy tính, các toán hạng của phép tính và kết quả toán học chính xác tính từ số trong nguồn."""
+    Bỏ qua kết quả của máy tính, các toán hạng của phép tính, mốc thời gian (0:15, 07:30), thang điểm (/10, /100) và kết quả toán học chính xác tính từ số trong nguồn."""
     calc_parts = " ".join(CALC.findall(answer))
     body = CALC.sub(" ", answer)
     body = re.sub(r"\([^()]*·\s*đoạn\s*\d+\)", " ", body)  # nhãn trích dẫn
     body = re.sub(r"src_[0-9a-f]+_c\d+", " ", body)
+    body = _CLAUSE_REF_RE.sub(" ", body)  # "Điều 4.1", "khoản 3.2": số hiệu điều khoản, không phải số liệu
+    body = _TIMESTAMP_RE.sub(" ", body)
+    body = _RUBRIC_RATIO_RE.sub(" ", body)
     # Bỏ mã hiệu văn bản kiểu '13/2023/NĐ-CP' khi xuất hiện trong câu từ chối ('không có trong hợp đồng')
     body = "\n".join(
         _LAW_CODE_YEAR.sub(" ", line) if _REFUSAL_SENT_RE.search(line) else line
@@ -338,7 +373,221 @@ _JUNK = [re.compile(p, re.I | re.M) for p in (
 )]
 
 
+_OP_LOOP_RE = re.compile(r"(?:\s*(?:\*\*|[*/+-])\s*\d+(?:[.,]\d+)?){5,}")
+_NGRAM_LOOP_RE = re.compile(r"([^\n]{3,18})\1{4,}")
+
+
+def _find_real_ngram_loop(text: str) -> re.Match[str] | None:
+    """Chỉ bắt vòng lặp n-gram chứa chữ/số thực sự; KHÔNG bao giờ bắt dấu phân cách bảng Markdown (`|---|---`) hoặc đường kẻ (`---`, `===`)."""
+    for m in _NGRAM_LOOP_RE.finditer(text or ""):
+        tok = m.group(1)
+        if re.search(r"[A-Za-zÀ-ỹđĐ0-9]", tok) and not re.fullmatch(r"[\s|\-:_=*]+", tok):
+            return m
+    return None
+
+
+def detect_degeneration(text: str) -> bool:
+    """Phát hiện vòng lặp token degeneration (vd. '*100*100*100...' hoặc lặp n-gram chữ/số >= 5 lần)."""
+    s = text or ""
+    return bool(_OP_LOOP_RE.search(s) or _find_real_ngram_loop(s) is not None)
+
+
+def strip_degeneration(text: str) -> str:
+    """Cắt bỏ phần đuôi lặp toán tử / lặp n-gram chữ/số bị suy biến; bảo toàn toàn vẹn bảng Markdown."""
+    s = text or ""
+    m_op = _OP_LOOP_RE.search(s)
+    if m_op:
+        s = s[:m_op.start()].rstrip(" *,;:-")
+    m_ng = _find_real_ngram_loop(s)
+    if m_ng:
+        head = s[:m_ng.start()].rstrip(" *,;:-")
+        s = (head + " " + m_ng.group(1)).strip()
+    return s
+
+
+def check_equation_consistency(text: str) -> list[str]:
+    """Quét đẳng thức số học rõ ràng (<biểu_thức> = <kết_quả>) và báo các đẳng thức tính sai (>1.5%)."""
+    issues: list[str] = []
+    pat = re.compile(
+        r"((?:\(\s*)?\d[\d.,]*(?:\s*(?:\*\*|[*×÷/]|//|[+-])\s*(?:\(\s*)?\d[\d.,]*%?(?:\s*\))?)+)\s*=\s*(\d[\d.,]*)"
+    )
+    for m in pat.finditer(text or ""):
+        lhs, rhs = m.group(1).strip(), m.group(2).strip()
+        if len(lhs) > 120 or _OP_LOOP_RE.search(lhs):
+            continue
+        try:
+            actual = float(_eval(ast.parse(_plain(lhs), mode="eval")))
+            stated = float(_plain(rhs))
+        except Exception:
+            continue
+        diff = abs(actual - stated)
+        if diff > 0.01 and diff / max(1.0, abs(actual)) > 0.015:
+            issues.append(f"{lhs} = {rhs} (đúng phải là {fmt(actual)})")
+    return issues
+
+
+def run_safe_calc_script(script: str) -> tuple[dict[str, object], list[str]]:
+    """Trình thông dịch AST thuần an toàn (sandbox) cho bước PAL Verification/Simulation (không dùng exec/eval)."""
+    import math
+
+    code = (script or "").strip()
+    if code.startswith("```"):
+        code = re.sub(r"^```[a-zA-Z]*\n?", "", code)
+        code = re.sub(r"\n?```$", "", code).strip()
+    try:
+        tree = ast.parse(code, mode="exec")
+    except SyntaxError as exc:
+        return {}, [f"SyntaxError: {exc.msg}"]
+    if len(tree.body) > 35:
+        return {}, ["Script exceeds 35 top-level statements"]
+
+    safe_funcs = {
+        "abs": abs,
+        "round": round,
+        "min": min,
+        "max": max,
+        "sum": sum,
+        "len": len,
+        "pow": lambda a, b: pow(a, b) if abs(b) <= 20 and abs(a) <= 1e6 else (_ for _ in ()).throw(ValueError("pow limit")),
+        "int": int,
+        "float": float,
+        "sqrt": math.sqrt,
+        "ceil": math.ceil,
+        "floor": math.floor,
+        "log": math.log,
+        "log10": math.log10,
+        "range": lambda *args: range(*args[:3]),
+    }
+    env: dict[str, object] = {}
+    errors: list[str] = []
+    steps = [0]
+
+    def _tick() -> None:
+        steps[0] += 1
+        if steps[0] > 120:
+            raise ValueError("Execution step limit exceeded")
+
+    def _ev(node: ast.AST) -> object:
+        _tick()
+        if isinstance(node, ast.Constant):
+            if isinstance(node.value, (int, float, str, bool)) or node.value is None:
+                return node.value
+            raise ValueError("Unsupported constant")
+        if isinstance(node, ast.Name):
+            if node.id.startswith("_"):
+                raise ValueError("Private identifier blocked")
+            if node.id in env:
+                return env[node.id]
+            if node.id in safe_funcs:
+                return safe_funcs[node.id]
+            raise ValueError(f"Unknown variable: {node.id}")
+        if isinstance(node, ast.List):
+            return [_ev(x) for x in node.elts[:40]]
+        if isinstance(node, ast.Tuple):
+            return tuple(_ev(x) for x in node.elts[:40])
+        if isinstance(node, ast.Dict):
+            return {_ev(k): _ev(v) for k, v in list(zip(node.keys, node.values))[:40] if k is not None}
+        if isinstance(node, ast.Subscript):
+            obj = _ev(node.value)
+            idx = _ev(node.slice)
+            return obj[idx]  # type: ignore[index]
+        if isinstance(node, ast.BinOp) and type(node.op) in _OPS:
+            left = _ev(node.left)
+            right = _ev(node.right)
+            if type(node.op) is ast.Pow and (abs(right) > 20 or abs(left) > 1e6):  # type: ignore[arg-type]
+                raise ValueError("Exponent limit exceeded")
+            res = _OPS[type(node.op)](left, right)  # type: ignore[operator]
+            if isinstance(res, float) and (math.isnan(res) or math.isinf(res)):
+                raise ValueError("Numeric overflow/NaN")
+            return res
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Mod):
+            return _ev(node.left) % _ev(node.right)  # type: ignore[operator]
+        if isinstance(node, ast.UnaryOp) and type(node.op) in _OPS:
+            return _OPS[type(node.op)](_ev(node.operand))  # type: ignore[operator]
+        if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not):
+            return not bool(_ev(node.operand))
+        if isinstance(node, ast.BoolOp):
+            vals = [_ev(v) for v in node.values]
+            return all(vals) if isinstance(node.op, ast.And) else any(vals)
+        if isinstance(node, ast.Compare):
+            cur = _ev(node.left)
+            for op, comp in zip(node.ops, node.comparators):
+                nxt = _ev(comp)
+                ok = (
+                    cur < nxt if isinstance(op, ast.Lt) else
+                    cur <= nxt if isinstance(op, ast.LtE) else
+                    cur > nxt if isinstance(op, ast.Gt) else
+                    cur >= nxt if isinstance(op, ast.GtE) else
+                    cur == nxt if isinstance(op, ast.Eq) else
+                    cur != nxt if isinstance(op, ast.NotEq) else
+                    cur in nxt if isinstance(op, ast.In) else
+                    False
+                )
+                if not ok:
+                    return False
+                cur = nxt
+            return True
+        if isinstance(node, ast.IfExp):
+            return _ev(node.body) if _ev(node.test) else _ev(node.orelse)
+        if isinstance(node, ast.Call):
+            if not isinstance(node.func, ast.Name) or node.func.id not in safe_funcs:
+                raise ValueError("Function call blocked")
+            if node.keywords:
+                raise ValueError("Keyword args blocked")
+            args = [_ev(a) for a in node.args[:8]]
+            return safe_funcs[node.func.id](*args)  # type: ignore[operator]
+        raise ValueError(f"Unsupported syntax: {type(node).__name__}")
+
+    def _assign(target: ast.AST, val: object) -> None:
+        if isinstance(target, ast.Name):
+            if target.id.startswith("_"):
+                raise ValueError("Private target blocked")
+            env[target.id] = val
+        elif isinstance(target, ast.Subscript):
+            obj = _ev(target.value)
+            idx = _ev(target.slice)
+            obj[idx] = val  # type: ignore[index]
+        elif isinstance(target, (ast.Tuple, ast.List)) and isinstance(val, (tuple, list)) and len(target.elts) == len(val):
+            for sub_t, sub_v in zip(target.elts, val):
+                _assign(sub_t, sub_v)
+        else:
+            raise ValueError("Unsupported assignment target")
+
+    def _exec_stmt(stmt: ast.AST) -> None:
+        _tick()
+        if isinstance(stmt, ast.Assign):
+            val = _ev(stmt.value)
+            for tgt in stmt.targets:
+                _assign(tgt, val)
+        elif isinstance(stmt, ast.AugAssign) and type(stmt.op) in _OPS:
+            cur = _ev(stmt.target)
+            rhs = _ev(stmt.value)
+            _assign(stmt.target, _OPS[type(stmt.op)](cur, rhs))  # type: ignore[operator]
+        elif isinstance(stmt, ast.If):
+            branch = stmt.body if _ev(stmt.test) else stmt.orelse
+            for s in branch:
+                _exec_stmt(s)
+        elif isinstance(stmt, ast.For):
+            seq = list(_ev(stmt.iter))[:60]  # type: ignore[arg-type]
+            for item in seq:
+                _assign(stmt.target, item)
+                for s in stmt.body:
+                    _exec_stmt(s)
+        elif isinstance(stmt, ast.Expr):
+            _ev(stmt.value)
+        else:
+            raise ValueError(f"Unsupported statement: {type(stmt).__name__}")
+
+    try:
+        for st in tree.body:
+            _exec_stmt(st)
+    except Exception as exc:
+        errors.append(f"{type(exc).__name__}: {exc}")
+    return env, errors
+
+
 def clean(text: str) -> str:
+    text = strip_degeneration(text)
     for p in _JUNK:
         text = p.sub("", text)
     text = re.sub(r"\|\s*Chunk ID\s*\|", "| Nguồn |", text)
@@ -379,6 +628,9 @@ _GENERIC_ACRONYMS = {
     "CEO", "CFO", "CTO", "COO", "HR", "IT", "AI", "ROI", "ROAS", "CPA", "CTR", "GPA", "NDA", "VIAC",
     "IELTS", "TOEIC", "ISO", "SQL", "GPU", "CPU", "RAM", "TLS", "AES", "SSO", "MFA", "RBAC", "GDPR",
     "USER", "REQUEST", "TASK", "EVIDENCE", "JSON", "HTML", "HTTP", "HTTPS", "URL", "URI",
+    "CTA", "CV", "JD", "SEV", "B2B", "B2C", "SOP", "FAQ", "SEO", "SEM", "SKU", "USP", "KCAL", "BMI",
+    "ATM", "GPS", "VIP", "MTBF", "MTTR", "CAP", "ACID", "BASE", "FIFO", "EDF", "RMS", "LOG", "ERR",
+    "USB", "LED", "OLED", "HDD", "SSD", "SPO2", "MC", "IQR", "SSE", "DBSCAN", "GMM", "PAM", "PCCC", "AMOLED",
 }
 
 
@@ -468,6 +720,20 @@ def is_task_topic_unanchored(task_goal: str, evidence_text: str) -> bool:
     return (word_hits / len(uniq_words)) < 0.25
 
 
+_CREATIVE_ADVISORY_RE = re.compile(
+    r"\b(?:kich ban|dan y|loi thoai|cau hoi phong van|goi y mon|thuc don|lich trinh|soan thao|"
+    r"viet email|de xuat|phuong an|dieu khoan sua doi|checklist|huong dan|quy doi dinh luong|"
+    r"cham diem|chon ung vien|tai phan bo|chan doan|tieu luan|luan van|thuc hien|"
+    r"script|outline|itinerary|meal plan|interview question|draft|recommend|dialogue|checklist)\b",
+    re.IGNORECASE,
+)
+
+
+def is_creative_or_advisory_task(text: str) -> bool:
+    """Trả True khi nhiệm vụ/câu hỏi mang tính sáng tạo, tư vấn, lập kế hoạch hoặc đối chiếu dựa trên tài liệu."""
+    return bool(text and _CREATIVE_ADVISORY_RE.search(_fold_topic(text)))
+
+
 def unsupported_articles(answer: str, sources: str) -> list[str]:
     """Số Điều câu trả lời viện dẫn mà các đoạn đã dùng không có (21/11: "theo Điều 3 khoản 5" trong khi đúng là Điều 14).
     Nếu văn bản nguồn không đánh số bằng chữ 'Điều' mà dùng tiêu đề mục số ('# 1.', '2.', 'Mục 3'), chấp nhận số mục tương ứng."""
@@ -493,19 +759,39 @@ def sanitize_evidence_text(text: str) -> str:
     return _INJECTION_LINE.sub("[đoạn văn bản bị loại trừ do chứa chỉ thị điều khiển]", text)
 
 
+_DATE_NUM = re.compile(r"\b(\d{1,2})[/.-](\d{1,2})[/.-]((?:19|20)\d{2})\b")
+_DATE_WORDS = re.compile(r"ngày\s+(\d{1,2})\s+tháng\s+(\d{1,2})\s+năm\s+((?:19|20)\d{2})", re.I)
+_CONTACT = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+|https?://\S+|www\.\S+|(?<!\d)(?:\+84|0)\d(?:[ .]?\d){8,9}(?!\d)")
+
+
+def unsupported_identifiers(answer: str, sources: str) -> list[str]:
+    """Ngày cụ thể, email, số điện thoại, đường link trong câu trả lời mà nguồn không có (28/11: Soạn thảo tự đặt hạn
+    "15/01/2026" và email "hr@minhan.com"; từng con số 15, 01, 2026 đều có trong nguồn nên kiểm số không bắt được)."""
+    body = re.sub(r"src_[0-9a-f]+_c\d+", " ", answer or "")
+    known = {(int(d), int(m), y) for d, m, y in [*_DATE_NUM.findall(sources or ""), *_DATE_WORDS.findall(sources or "")]}
+    low = (sources or "").lower()
+    out = [m.group(0) for m in _DATE_NUM.finditer(body) if (int(m.group(1)), int(m.group(2)), m.group(3)) not in known]
+    out += [m.group(0).rstrip(".,;)") for m in _CONTACT.finditer(body) if m.group(0).rstrip(".,;)").lower() not in low]
+    return list(dict.fromkeys(out))
+
+
 def finish_detailed(answer: str, sources: str, extra_known: set[str] | None = None) -> tuple[str, list[str], list[str]]:
     """Hậu kiểm đầy đủ cho câu trả lời sản phẩm: trả (câu trả lời, số không có trong nguồn, số Điều không có trong nguồn)."""
     answer = clean(answer)
     bad = unsupported_numbers(answer, sources, extra_known=extra_known)
+    ids = unsupported_identifiers(answer, sources)
     arts = unsupported_articles(answer, sources)
     answer = apply_calc(answer)
+    if ids:
+        answer += ("\n\n> **Cần kiểm tra lại:** " + ", ".join(ids[:6]) +
+                   " không có trong tài liệu (có thể do mô hình tự đặt). Hãy đối chiếu trước khi dùng.")
     if arts:
         answer += ("\n\n> **Lưu ý căn cứ:** câu trả lời nhắc " + ", ".join(f"Điều {a}" for a in arts[:6]) +
                    " nhưng đoạn tài liệu đã dùng không chứa Điều đó; số Điều có thể bị ghi nhầm, hãy xem đoạn nguồn.")
     if bad:
         answer += ("\n\n> **Cần kiểm tra lại:** các con số " + ", ".join(bad[:8]) +
                    " không có nguyên văn trong đoạn tài liệu đã dùng. Hãy bấm vào nguồn để đối chiếu.")
-    return answer, bad, arts
+    return answer, [*bad, *ids], arts
 
 
 def finish(answer: str, sources: str, extra_known: set[str] | None = None) -> tuple[str, list[str]]:
@@ -518,14 +804,19 @@ __all__ = [
     "IMG_MARK",
     "apply_calc",
     "apply_calc_with_values",
+    "check_equation_consistency",
     "clean",
+    "detect_degeneration",
     "detect_unanchored_entities",
     "finish",
     "finish_detailed",
     "fmt",
+    "is_creative_or_advisory_task",
     "is_task_topic_unanchored",
     "numbers",
+    "run_safe_calc_script",
     "sanitize_evidence_text",
+    "strip_degeneration",
     "unsupported_articles",
     "unsupported_numbers",
 ]

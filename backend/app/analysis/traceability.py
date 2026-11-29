@@ -231,6 +231,18 @@ def missing_term_groups(text: str, groups: list[list[str]]) -> list[list[str]]:
     return [g for g in groups if not any(re.search(rf"(?<![a-z0-9]){re.escape(_fold(t))}(?![a-z0-9])", folded) for t in g)]
 
 
+_VI_CHARS = re.compile(r"[ăâêôơưđạảấầẩẫậắằẳẵặẹẻẽếềểễệỉịọỏốồổỗộớờởỡợụủứừửữựỳỵỷỹ]", re.I)
+_REQ_STOP = frozenset("hệ thống người dùng phải có được cho và các một của trong khi với là không cần sẽ theo để từ trên dưới mỗi này".split())
+
+
+def _no_shared_words(requirement: str, evidence: str) -> bool:
+    """Chỉ xét khi cả hai cùng tiếng Việt: khác ngôn ngữ thì không chung từ là bình thường."""
+    if not (_VI_CHARS.search(requirement) and _VI_CHARS.search(evidence)):
+        return False
+    words = {w for w in re.findall(r"\w+", requirement.lower()) if len(w) > 1 and not w.isdigit()} - _REQ_STOP
+    return bool(words) and not words & set(re.findall(r"\w+", evidence.lower()))
+
+
 async def check_requirement(provider, requirement: Requirement, evidence: list[SourceChunk],
                             required_terms: list[list[str]] | None = None) -> dict:
     """Kết luận một yêu cầu đã được tài liệu thiết kế đáp ứng chưa. Kết luận là gợi ý; người dùng duyệt lại."""
@@ -289,6 +301,11 @@ async def check_requirement(provider, requirement: Requirement, evidence: list[S
     if status == "COVERED" and required_terms and missing_term_groups(" ".join(c.text for c in evidence if c.chunk_id in valid), required_terms):
         status = "PARTIAL"  # tiêu chí có thuật ngữ cốt lõi: đoạn được trích phải nhắc tới nó
         flags.append("terms_not_in_evidence")
+    if status == "COVERED" and _no_shared_words(requirement.title, " ".join(c.text for c in evidence if c.chunk_id in valid)):
+        status = "PARTIAL"  # đoạn được trích không có từ nào của yêu cầu (29/11: "phản hồi nhanh" được chấm đạt nhờ đoạn tạo lịch hẹn)
+        flags.append("no_shared_words")
+        obj["note"] = "Đoạn được trích không có từ nào của yêu cầu này; cần người kiểm lại."
+        obj["covered_points"] = []
     usage = getattr(response, "usage", None)
     return {
         **result,

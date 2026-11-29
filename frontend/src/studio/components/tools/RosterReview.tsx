@@ -154,6 +154,7 @@ export const RosterReview: React.FC<{ docs: Doc[] }> = ({ docs }) => {
           <div className="seg tv-seg">{(['ALL', ...(result.mode === 'any' ? ['HIT', 'CLEAR', 'MISSING'] : ['PASS', 'FAIL', 'MISSING'])] as const).map(k => (
             <button key={k} className={filter === k ? 'is-on' : ''} aria-pressed={filter === k} onClick={() => setFilter(k as typeof filter)}>
               {k === 'ALL' ? `Tất cả ${result.summary.total}` : `${STATUS[k as keyof typeof STATUS][0]} ${result.summary[k as keyof typeof STATUS] ?? 0}`}</button>))}</div>
+          {!!result.warnings?.length && <div role="alert" className="is-bad">{result.warnings.map(w => <p key={w}>{w}</p>)}</div>}
           <div className="tbl"><table>
             <thead><tr><th>Đối tượng</th><th>Kết quả</th>{used.map((r, i) => <th key={i}>{r.label} {r.op} {String(r.value).replace('.', ',')}{r.year_min ? ` (${YEARS.find(([k]) => k === yearKey(r))?.[1].toLowerCase()})` : ''}</th>)}</tr></thead>
             <tbody>{shown.map(x => <tr key={x.row}><td>{x.name}</td>

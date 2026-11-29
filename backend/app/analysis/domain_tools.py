@@ -73,7 +73,7 @@ def parse_table(data: bytes, filename: str) -> dict:
         sheets = [rows for _, rows in xlsx_sheets(data) if rows]
         if not sheets:
             raise DocumentTypeError("XLSX contains no cell values")
-        rows = sheets[0]
+        rows = next((r for r in sheets if len(r) > 1), sheets[0])  # trang đầu chỉ có một dòng ghi chú thì lấy trang có bảng
     elif name.endswith(".csv"):
         try:
             text = data.decode("utf-8-sig")
@@ -113,7 +113,9 @@ async def extract_thresholds(provider, topic: str, evidence: list[SourceChunk]) 
         f"THRESHOLD_EXTRACTOR. Role={agent['name']}. From the EVIDENCE list every numeric condition used to decide the "
         "REVIEW, as label (what is measured, in the document's words), op (>=, >, <=, < or =), value (the number exactly as "
         "written) and unit. Cite the chunk that states it. Only eligibility conditions: skip amounts, benefits and "
-        "conditions without a number. Do not invent. applies_to = the group the threshold is for, in the document's words "
+        "conditions without a number. Only conditions of THIS REVIEW: skip thresholds that belong to other reviews "
+        "(academic warning, credit registration, passing a course). Include exclusion rules ('having X below N is not "
+        "allowed') as the requirement: label 'X thấp nhất', op >=, value N. Do not invent. applies_to = the group the threshold is for, in the document's words "
         "(e.g. năm thứ nhất, các năm tiếp theo), empty if it applies to everyone. "
         "Write labels in the same language as the REVIEW. " + _language_rule(topic) + " Return JSON only."
     )
@@ -158,13 +160,72 @@ async def extract_thresholds(provider, topic: str, evidence: list[SourceChunk]) 
             continue
         seen.add(key)
         rules.append({"label": label, "op": op, "value": value, "unit": _text(raw.get("unit"), 40), "citation": cite,
-                      "year_min": y_min, "year_max": y_max, "applies_to": raw_applies})
+                      "year_min": y_min, "year_max": y_max, "applies_to": raw_applies, "_ctx": local_text,
+                      "_article": _article_of(value, by_id[cite].text)})
     if warning:
         rules = warning_rules(rules)
+    else:
+        rules = eligibility_rules(rules, topic, evidence)
+    for r in rules:
+        r.pop("_ctx", None)
+        r.pop("_article", None)
     return {**base, **_usage(response), "rules": rules, "removed": removed, "latency_ms": _ms(started)}
 
 
 _WARNING_REVIEW = re.compile(r"canh bao|thoi hoc|dinh chi")
+_TOPIC_STOP = {"dieu", "kien", "xet", "duyet", "cua", "cho", "va", "theo", "quy", "che", "dinh", "cac", "nhung", "sinh", "vien"}
+_EXCLUDES = re.compile(r"\b(khong duoc|khong xet|bi loai|khong du dieu kien)\b")
+
+
+_EXCL_SENT = re.compile(r"(?P<label>[^\d,.;:]{2,60}?)\s+dưới\s+(?P<num>\d+(?:[.,]\d+)?)[^.;]*?\b(?:không được|bị loại)", re.IGNORECASE)
+
+
+def exclusion_rules(evidence: list[SourceChunk], topic: str) -> list[dict]:
+    """Câu "<tiêu chí> dưới N … không được xét" nói đúng chủ đề → ngưỡng "<tiêu chí> thấp nhất >= N" (mã đọc, không qua mô hình)."""
+    words = [w for w in re.findall(r"[a-z]+", _fold(topic)) if w not in _TOPIC_STOP]
+    bigrams = {f"{a} {b}" for a, b in zip(words, words[1:])}
+    out = []
+    for c in evidence:
+        for sent in re.split(r"(?<=[.;])\s+|\n+", c.text or ""):
+            m = _EXCL_SENT.search(sent)
+            if not m or not any(b in _fold(sent) for b in bigrams):
+                continue
+            label = re.split(r"\bcó\s+", m.group("label").strip(), flags=re.IGNORECASE)[-1].strip(" -*")
+            value = _number(m.group("num"))
+            if label and value is not None:
+                out.append({"label": f"{label} thấp nhất", "op": ">=", "value": value, "unit": "", "citation": c.chunk_id,
+                            "year_min": None, "year_max": None, "applies_to": "", "_ctx": sent.strip()})
+    return out
+
+
+def _article_of(value: float, text: str) -> str:
+    """Gộp các Điều chứa con số; rỗng khi không rõ (con số nằm ở phần đầu đoạn, thuộc Điều bị cắt sang đoạn trước)."""
+    parts = re.split(r"(?m)^(?=\s*#*\s*Điều\s+\d+)", text or "")
+    hits = [x for x in parts if _value_in(value, _rule_text(x))]
+    return "\n".join(hits) if hits and all(re.match(r"\s*#*\s*Điều\s+\d+", x) for x in hits) else ""
+
+
+def eligibility_rules(rules: list[dict], topic: str, evidence: list[SourceChunk] | None = None) -> list[dict]:
+    """Xét đủ điều kiện (học bổng, tốt nghiệp…), 28/11:
+    - chỉ giữ ngưỡng có câu nguồn nói đúng chủ đề (mô hình kéo cả ngưỡng cảnh báo học tập, số tín chỉ đăng ký);
+    - điều kiện loại trừ "có học phần dưới 5,0 thì không được xét" đổi thành yêu cầu "học phần thấp nhất >= 5,0"
+      (trước đó bị bỏ sót hoặc chép thành "< 5,0", tức chấm ngược)."""
+    words = [w for w in re.findall(r"[a-z]+", _fold(topic)) if w not in _TOPIC_STOP]
+    bigrams = {f"{a} {b}" for a, b in zip(words, words[1:])}
+    bigrams.discard("hoc tap")  # quá chung: có cả ở "cảnh báo học tập"
+    # chỉ bỏ ngưỡng khi biết chắc cả Điều chứa nó không nói tới chủ đề; không rõ Điều nào thì giữ (thiếu ngưỡng là chấm đậu nhầm)
+    on_topic = [r for r in rules if not r.get("_article") or any(b in _fold(r["_article"]) for b in bigrams)] if bigrams else rules
+    kept = on_topic or rules  # không câu nào khớp chủ đề: giữ nguyên, không đoán
+    for r in kept:
+        ctx = _fold(r.get("_ctx", ""))
+        if r["op"] in ("<", "<=") and _EXCLUDES.search(ctx):
+            r["op"] = ">=" if r["op"] == "<" else ">"
+            if "thấp nhất" not in r["label"]:
+                r["label"] = f"{r['label']} thấp nhất"
+    for extra in exclusion_rules(evidence or [], topic):
+        if not any(r["op"] in (">=", ">") and r["value"] == extra["value"] for r in kept):
+            kept.append(extra)  # mô hình bỏ sót điều kiện loại trừ
+    return kept
 
 
 def warning_rules(rules: list[dict]) -> list[dict]:
@@ -249,7 +310,17 @@ def evaluate_roster(rules: list[dict], columns: list[str], rows: list[list[str]]
         results.append({"row": index, "name": name, "status": status, "checks": checks})
     keys = ("HIT", "CLEAR", "MISSING") if mode == "any" else ("PASS", "FAIL", "MISSING")
     count = {k: sum(1 for x in results if x["status"] == k) for k in keys}
-    return {"mode": mode, "results": results, "summary": {"total": len(results), **count}}
+    warnings = []
+    if id_column is not None:
+        seen: dict[str, list[int]] = {}
+        for x in results:
+            seen.setdefault(str(x["name"] or "").strip().casefold(), []).append(x["row"] + 2)
+        blank = seen.pop("", [])
+        warnings += [f"Mã/tên '{results[r[0] - 2]['name']}' bị trùng ở các hàng {', '.join(map(str, r))}: hãy kiểm tra lại bảng."
+                     for r in seen.values() if len(r) > 1][:20]
+        if blank:
+            warnings.append(f"{len(blank)} hàng không có mã/tên (hàng {', '.join(map(str, blank[:10]))}).")
+    return {"mode": mode, "results": results, "warnings": warnings, "summary": {"total": len(results), **count}}
 
 
 # ------------------------------------------------------------------ sinh câu hỏi ôn tập (Giáo dục) / hỏi đáp chính sách (Nhân sự)
@@ -270,35 +341,66 @@ def _language_rule(text: str) -> str:
     return "Write every field in Vietnamese." if reply_language_of(text) == "vi" else "Write every field in English."
 
 
+def _num_values(text: str) -> set[float]:
+    """Tập giá trị số chuẩn hóa (05 == 5, 150% == 150) để tránh loại oan câu trả lời đúng."""
+    vals: set[float] = set()
+    for raw in _numbers(_rule_text(text)):
+        v = _number(raw)
+        if v is not None:
+            vals.add(round(v, 6))
+    return vals
+
+
+_ASKS_WHY = re.compile(r"vì sao|tại sao|lý do|mục đích|ý nghĩa|\bwhy\b|purpose", re.I)
+_STATES_WHY = re.compile(r"\b(vì|do|nhằm|để|bởi|nguyên nhân|lý do|mục đích|because|in order to)\b", re.I)
+
+
 def _check_item(kind: str, raw: object, evidence: list[SourceChunk], by_id: dict) -> dict | None:
     """Mục hợp lệ hoặc None: có trích dẫn; quiz đủ 4 phương án khác nhau và đáp án đúng nằm trong đoạn trích;
     faq không thêm con số không có trong đoạn trích."""
     if not isinstance(raw, dict):
         return None
     cite, question = _cited(raw.get("citation"), evidence), _text(raw.get("question"), 400)
-    if not cite or not question:
-        return None
+    if not cite or not question or not re.search(r"[^\W\d_]{2,}", question):
+        return None  # 28/11: FAQ có "câu hỏi" chỉ là "1", "2"
     source = by_id[cite].text
+    all_ev_text = " ".join(c.text for c in evidence)
+    if kind == "quiz" and _ASKS_WHY.search(question) and not _STATES_WHY.search(source):
+        return None  # tài liệu quy định thường không nêu lý do: câu "vì sao" là mô hình tự suy diễn đáp án
     if kind == "quiz":
         options = [_text(o, 200) for o in raw.get("options") or []] if isinstance(raw.get("options"), list) else []
         answer = raw.get("answer")
         if not (len(options) == 4 and all(options) and len({o.casefold() for o in options}) == 4 and isinstance(answer, int) and 0 <= answer < 4):
             return None
-        if _coverage(options[answer], source) < 0.6 or _numbers(_rule_text(options[answer])) - _numbers(_rule_text(source)):
+        ans_nums = _num_values(options[answer])
+        src_nums = _num_values(source) | _num_values(all_ev_text)
+        if _coverage(options[answer], source) < 0.5 and _coverage(options[answer], all_ev_text) < 0.6:
             return None  # đáp án không nằm trong đoạn trích: câu đoán
+        if ans_nums - src_nums:
+            return None
+        chosen = _coverage(options[answer], source)
+        if any(i != answer and _coverage(o, source) >= max(0.6, chosen + 0.25) for i, o in enumerate(options)):
+            return None  # phương án khác khớp đoạn nguồn rõ hơn đáp án mô hình chọn: đáp án có thể sai (28/11)
         return {"question": question, "options": options, "answer": answer, "explanation": _text(raw.get("explanation"), 400), "citation": cite}
     answer_text = _text(raw.get("answer"), 800)
-    # 21/11: chỉ so với đúng đoạn được trích thì bỏ gần hết câu (mô hình hay dẫn đoạn bên cạnh, hay ghi "(Điều 6)");
-    # so với mọi đoạn đã đưa cho mô hình, không tính số Điều. Câu có con số ngoài các đoạn đó vẫn bị bỏ.
-    allowed = _numbers(_rule_text(" ".join(c.text for c in evidence)))
-    if not answer_text or _numbers(_rule_text(re.sub(r"Điều\s+\d+(?:\.\d+)?", " ", answer_text))) - allowed:
+    # So giá trị số thực (bỏ số thứ tự Điều/Khoản/Mục/Bước); vẫn chặn tuyệt đối con số bịa ngoài tài liệu.
+    allowed = _num_values(all_ev_text)
+    cleaned_ans = re.sub(r"\b(?:Điều|Khoản|Mục|Bước|Phần|Chương)\s+\d+(?:\.\d+)?", " ", answer_text, flags=re.IGNORECASE)
+    if not answer_text or (_num_values(cleaned_ans) - allowed):
         return None
     return {"question": question, "answer": answer_text, "citation": cite}
 
 
-async def generate_items(provider, kind: str, chunks: list[SourceChunk], count: int) -> dict:
+async def generate_items(
+    provider,
+    kind: str,
+    chunks: list[SourceChunk],
+    count: int,
+    *,
+    retry_shortfall: bool | None = None,
+) -> dict:
     """quiz: trắc nghiệm 4 phương án có đáp án; faq: câu hỏi thường gặp kèm câu trả lời. Mỗi mục có trích dẫn.
-    Sinh theo lượt (tối đa 5 mục/lượt, mỗi lượt một nhóm đoạn khác nhau), bỏ câu trùng giữa các lượt."""
+    Sinh theo lượt (tối đa 5 mục/lượt, mỗi lượt một nhóm đoạn khác nhau), bỏ câu trùng và bù tối đa 1 lượt nếu thiếu."""
     started = time.perf_counter()
     count = max(1, min(int(count), 15))
     evidence = spread_chunks(chunks)
@@ -313,23 +415,23 @@ async def generate_items(provider, kind: str, chunks: list[SourceChunk], count: 
     batches = math.ceil(count / BATCH)
     items: list[dict] = []
     removed, usage = 0, {"input_tokens": 0, "output_tokens": 0}
-    for b in range(batches):
-        need = min(BATCH, count - len(items))
-        if need <= 0:
-            break
-        part = evidence[b::batches] or evidence
+
+    async def _run_batch(need: int, part: list[SourceChunk], *, retry_hint: bool = False) -> None:
+        nonlocal removed
         ids = [c.chunk_id for c in part]
         asked = "; ".join(i["question"] for i in items)
+        strict_note = " Copy exact wording and numbers verbatim from EVIDENCE; do not invent any number." if retry_hint else ""
         if kind == "quiz":
-            system = (f"QUIZ_WRITER. Role={agent['name']}. Write {need} multiple-choice review questions answerable ONLY from "
-                      "the EVIDENCE. Each has exactly 4 different short options, answer = index 0-3 of the correct option, an "
-                      f"explanation of at most 25 words, and the cited chunk. {language} Return JSON only.")
+            system = (f"QUIZ_WRITER. Role={agent['name']}. Write EXACTLY {need} multiple-choice review questions answerable ONLY from "
+                      "the EVIDENCE. Each has exactly 4 different short options, answer = index 0-3 of the correct option (phrase the correct "
+                      f"option using exact words/numbers from EVIDENCE), an explanation of at most 25 words, and the cited chunk.{strict_note} {language} Return JSON only.")
             item = {"question": {"type": "string"}, "options": {"type": "array", "items": {"type": "string"}},
                     "answer": {"type": "integer"}, "explanation": {"type": "string"}, "citation": {"type": "string", "enum": ids}}
         else:
-            system = (f"FAQ_WRITER. Role={agent['name']}. Write {need} questions employees would really ask that the EVIDENCE "
-                      "answers, each answered in at most 40 words with its numbers and conditions, citing the chunk. "
-                      f"{language} Return JSON only.")
+            system = (f"FAQ_WRITER. Role={agent['name']}. Write EXACTLY {need} questions employees would really ask that the EVIDENCE "
+                      "answers, each answered in at most 40 words using ONLY numbers and conditions explicitly stated in EVIDENCE, citing the chunk. "
+                      "question = the full question sentence ending with '?', never a number or index."
+                      f"{strict_note} {language} Return JSON only.")
             item = {"question": {"type": "string"}, "answer": {"type": "string"}, "citation": {"type": "string", "enum": ids}}
         schema = {"type": "object", "properties": {"items": {"type": "array", "items": {
             "type": "object", "properties": item, "required": list(item), "additionalProperties": False}}},
@@ -346,7 +448,21 @@ async def generate_items(provider, kind: str, chunks: list[SourceChunk], count: 
             elif entry["question"].casefold() not in seen and len(items) < count:
                 seen.add(entry["question"].casefold())
                 items.append(entry)
-    return {**base, **usage, "items": items, "removed": removed, "latency_ms": _ms(started)}
+
+    for b in range(batches):
+        need = min(BATCH, count - len(items))
+        if need <= 0:
+            break
+        part = evidence[b::batches] or evidence
+        await _run_batch(need, part)
+    # Tối đa 1 lượt bù hữu hạn trên mô hình thật (Ollama) khi bộ lọc hậu kiểm loại mục chưa đủ căn cứ (AI-SK02-01, AI-REG-10, AI-SK06)
+    do_retry = (getattr(provider, "name", None) == "ollama") if retry_shortfall is None else bool(retry_shortfall)
+    if do_retry and len(items) < count:
+        await _run_batch(min(BATCH, count - len(items)), evidence, retry_hint=True)
+    status = "COMPLETE" if len(items) >= count else ("PARTIAL" if items else "NO_EVIDENCE")
+    note = "" if status == "COMPLETE" else (f"Chỉ tạo được {len(items)}/{count} mục đạt kiểm tra (có căn cứ, đáp án nằm trong tài liệu); "
+                                            f"{removed} mục bị loại. Thêm tài liệu hoặc giảm số lượng.")
+    return {**base, **usage, "items": items, "removed": removed, "status": status, "note": note, "latency_ms": _ms(started)}
 
 
 # ------------------------------------------------------------------ tra cứu quy chế theo Điều (Giáo dục)
@@ -585,6 +701,29 @@ CONTRACT_TERMS = {
 }
 
 
+# chi tiết bắt buộc của mục "thực hành soạn thảo": thiếu thì "Chưa rõ" kèm lý do do mã viết (28/11: mô hình ghi "Có" cho phần
+# chữ ký dù hợp đồng không có, ghi "Có" cho thông tin các bên dù tự nói "không ghi địa chỉ")
+CONTRACT_DETAIL = {
+    "HD-TH1": (["địa chỉ", "trụ sở tại", "trụ sở:", "trụ sở chính"], "Có tên và người đại diện các bên nhưng không ghi địa chỉ."),
+    "HD-TH2": (["chữ ký", "ký tên", "ký và ghi rõ", "ký, ghi rõ"], "Có nêu thời điểm hiệu lực nhưng không thấy phần chữ ký của các bên."),
+}
+
+
+def contract_detail_gap(req_id: str, text: str) -> str | None:
+    terms, note = CONTRACT_DETAIL.get(req_id, (None, None))
+    if not terms:
+        return None
+    folded = _fold(text)
+    return None if any(re.search(rf"(?<![a-z0-9]){re.escape(_fold(t))}(?![a-z0-9])", folded) for t in terms) else note
+
+
+def clean_note(note: object) -> str:
+    """Bỏ mã nội bộ (src_…_c0002, BLDS398-c) khỏi lời giải thích hiện cho người dùng."""
+    text = re.sub(r"\s*\(?\[?src_[0-9a-f]+_c\d+\]?\)?", "", str(note or ""))
+    text = re.sub(r"\s*(?:theo yêu cầu\s+)?\(?\b(?:BLDS398-[a-z]+|HD-TH\d)\b\)?", "", text)
+    return re.sub(r"\s{2,}", " ", text).strip()
+
+
 def _fold(text: str) -> str:
     text = unicodedata.normalize("NFD", text.casefold())
     return re.sub(r"\s+", " ", "".join(c for c in text if unicodedata.category(c) != "Mn").replace("đ", "d")).strip()
@@ -630,6 +769,11 @@ CONTRACT_RULES = [
     (r"luu giu du lieu.{0,60}\d+\s*nam|tu quyet dinh viec xoa", "MEDIUM", "Bên kia giữ dữ liệu lâu sau khi chấm dứt hợp đồng hoặc tự quyết việc xóa: trái nguyên tắc xóa dữ liệu khi hết mục đích.", None),
     (r"khong duoc thue ben thu ba kiem tra bao mat|kiem thu xam nhap", "LOW", "Hạn chế quyền tự kiểm tra bảo mật hệ thống đang lưu dữ liệu của mình.", None),
     (r"lai cham tra\s*\d+(?:[.,]\d+)?\s*%\s*/\s*ngay", "MEDIUM", _late_interest_reason, None),
+    # 28/11: các rủi ro điển hình mô hình bỏ sót hoặc chấm nhẹ trong hợp đồng dịch vụ
+    (r"chi duoc (don phuong )?cham dut.{0,60}(dong y|chap thuan)", "HIGH", "Quyền chấm dứt bất cân xứng: một bên tự chấm dứt được, bên kia chỉ chấm dứt khi được đồng ý, nên bị ràng buộc gần như vô thời hạn.", None),
+    (r"thoi gian (khac phuc|xu ly|sua chua).{0,40}do ben [ab] (tu )?quyet dinh", "HIGH", "Không cam kết thời gian khắc phục sự cố (SLA): bên cung cấp tự quyết, bên thuê không có căn cứ đòi phạt khi xử lý chậm.", None),
+    (r"thanh toan 100\s*%", "MEDIUM", "Thanh toán toàn bộ trước khi nhận dịch vụ: mất đòn bẩy nếu bên kia không thực hiện đúng.", None),
+    (r"(toa an|trong tai).{0,40}noi ben [ab] (dat |co )?tru so", "MEDIUM", "Tranh chấp giải quyết tại nơi đặt trụ sở của một bên: bên kia chịu thêm chi phí đi lại, tố tụng.", None),
 ]
 
 
@@ -698,7 +842,8 @@ async def contract_risks(provider, evidence: list[SourceChunk]) -> dict:
         elif order[rr["level"]] < order[same["level"]]:  # luật chấm nặng hơn mô hình: lấy mức và lý do của luật (không nối hai lý do trái nhau)
             same["level"], same["reason"] = rr["level"], rr["reason"]
         elif rr["reason"] not in same["reason"]:
-            same["reason"] = (same["reason"] + " " if same["reason"] else "") + rr["reason"]
+            prev = same["reason"].rstrip()
+            same["reason"] = (prev + ("" if prev.endswith((".", "!", "?", ":")) else ".") + " " if prev else "") + rr["reason"]
     order = {"HIGH": 0, "MEDIUM": 1, "LOW": 2}
     return {**base, **_usage(response), "risks": sorted(risks, key=lambda r: order[r["level"]]), "removed": removed, "latency_ms": _ms(started)}
 
@@ -742,11 +887,15 @@ def document_validity(docs: list[tuple[str, str, str]], today: date | None = Non
     for source_id, name, text in docs:
         head = text[:1500]
         own = _OWN_NO.search(head) or _DOC_NO.search(head)  # ưu tiên dòng "Số: …", không lấy số văn bản được viện dẫn
-        kind_match = _DOC_KIND.search(head)
+        # loại văn bản chỉ lấy ở dòng tiêu đề (28/11: hợp đồng bị nhận là "Quyết định" vì câu "do Bên B quyết định")
+        title = " ".join(ln.strip("# *") for ln in head.splitlines() if ln.strip())[:200]
+        is_contract = bool(re.match(r"\s*hợp đồng\b", title, re.IGNORECASE))
+        kind_match = None if is_contract else _DOC_KIND.search(title)
         number = own.group(1) if own else None
-        kind = kind_match.group(1).capitalize() if kind_match else ""
+        kind = "Hợp đồng" if is_contract else (kind_match.group(1).capitalize() if kind_match else "")
         effective = _date(_EFFECTIVE.search(text))
-        issued = _date(re.search(_VN_DATE, head, re.IGNORECASE))
+        # ngày ban hành không lấy từ câu "có hiệu lực từ ngày …"
+        issued = _date(re.search(_VN_DATE, _EFFECTIVE.sub(" ", head), re.IGNORECASE))
         replaces, amends = set(), set()
         flat = re.sub(r"\s+", " ", text)  # số hiệu hay bị ngắt sang dòng riêng
         for n in _EXPIRES_AFTER.findall(flat):
@@ -785,6 +934,9 @@ def document_validity(docs: list[tuple[str, str, str]], today: date | None = Non
         elif it["effective"]:
             it["status"] = "IN_FORCE"
             notes.append("Đã có hiệu lực")
+        elif it["kind"] == "Hợp đồng":
+            it["status"] = "UNKNOWN"
+            notes.append("Hợp đồng, không phải văn bản quy phạm: hiệu lực theo điều khoản thời hạn trong hợp đồng")
         else:
             it["status"] = "UNKNOWN"
             notes.append("Không tìm thấy câu nêu ngày có hiệu lực")

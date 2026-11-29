@@ -4,13 +4,16 @@ import React, { useEffect, useState } from 'react';
 import {
   AuthSessionItem,
   changePassword,
+  listMemories,
   listSessions,
   revokeOtherSessions,
+  setMemoryEnabled,
   sharedFolderStatus,
   syncSharedFolder,
   updateProfile,
 } from '../services/api';
 import {
+  Brain,
   CheckCircle2,
   Cpu,
   FlaskConical,
@@ -39,6 +42,8 @@ type Props = {
   theme: 'light' | 'dark';
   onThemeChange: (t: 'light' | 'dark') => void;
   onChangeAvatar: () => void;
+  onOpenMemory?: () => void;
+  memoryRev?: number;
   onUserChange?: (u: User) => void;
   onOpenLibrary: () => void;
   onChanged?: () => void;
@@ -49,10 +54,26 @@ type Props = {
 const dtf = new Intl.DateTimeFormat('vi-VN', { hour: '2-digit', minute: '2-digit', day: '2-digit', month: '2-digit', year: 'numeric' });
 
 export const SettingsView: React.FC<Props> = ({
-  user, theme, onThemeChange, onChangeAvatar, onUserChange, onOpenLibrary, onChanged, health, docCount,
+  user, theme, onThemeChange, onChangeAvatar, onOpenMemory, memoryRev = 0, onUserChange, onOpenLibrary, onChanged, health, docCount,
 }) => {
   const [research, setResearch] = useState(researchMode(user.email || user.username));
   const admin = user.role === 'admin';
+  const [memEnabled, setMemEnabled] = useState(true);
+  const [memCount, setMemCount] = useState<number | null>(null);
+  const [memActiveCount, setMemActiveCount] = useState(0);
+  const [memMsg, setMemMsg] = useState('');
+  useEffect(() => {
+    let alive = true;
+    listMemories()
+      .then(r => {
+        if (!alive) return;
+        setMemEnabled(r.enabled);
+        setMemCount(r.items.length);
+        setMemActiveCount(r.items.filter(it => it.status === 'ACTIVE').length);
+      })
+      .catch(() => { if (alive) setMemCount(null); });
+    return () => { alive = false; };
+  }, [user.username, memoryRev]);
 
   // ---- Cập nhật họ tên hiển thị ----
   const [displayName, setDisplayName] = useState(user.full_name || '');
@@ -221,11 +242,49 @@ export const SettingsView: React.FC<Props> = ({
           </section>
 
           <section className="dz-card set-card">
+            <header><h3><Brain size={16} />Bộ nhớ dài hạn</h3></header>
+            <p>Lưu tùy chọn định dạng, ngôn ngữ và ngữ cảnh công việc qua nhiều cuộc trò chuyện. Tắt chỉ tạm ngưng áp dụng, không xóa mục đã lưu.</p>
+            <label className="set-switch">
+              <input
+                type="checkbox"
+                checked={memEnabled}
+                onChange={e => {
+                  const next = e.target.checked;
+                  setMemEnabled(next);
+                  setMemMsg('');
+                  void setMemoryEnabled(next)
+                    .then(() => { setMemMsg(next ? 'Đã bật bộ nhớ dài hạn.' : 'Đã tạm tắt bộ nhớ dài hạn.'); })
+                    .catch((err: Error) => { setMemEnabled(!next); setMemMsg(err.message); });
+                }}
+              />
+              <span>{memEnabled ? 'Đang bật bộ nhớ dài hạn' : 'Đang tạm tắt bộ nhớ dài hạn'}</span>
+            </label>
+            <small className="set-note">
+              {memCount === null
+                ? 'Không tải được số lượng mục nhớ.'
+                : memCount === 0
+                  ? 'Chưa có mục nhớ nào.'
+                  : `Đang lưu ${memCount} mục nhớ (${memActiveCount} đang hoạt động).`}
+            </small>
+            {memMsg && <p className="set-note">{memMsg}</p>}
+            <div>
+              <button
+                type="button"
+                className="btn btn-ghost is-sm"
+                onClick={() => (onOpenMemory ? onOpenMemory() : window.dispatchEvent(new Event('oq-open-memory')))}
+              >
+                <Brain size={14} />Quản lý bộ nhớ
+              </button>
+            </div>
+          </section>
+
+          <section className="dz-card set-card">
             <header><h3><Cpu size={16} />Hệ thống</h3></header>
             <dl className="set-sys">
               <div><dt>Mô hình trả lời</dt><dd>{health?.ollama_model || 'Chưa rõ'} <span className={`set-dot${health?.ollama_status === 'CONNECTED' ? ' is-ok' : ''}`}>{health ? (health.ollama_status === 'CONNECTED' ? 'đang chạy' : 'chưa kết nối') : 'đang kiểm tra'}</span></dd></div>
               <div><dt>Cơ sở dữ liệu</dt><dd>{health?.database_type || 'Chưa rõ'}</dd></div>
               <div><dt>Tài liệu trong không gian này</dt><dd>{docCount ?? 0}</dd></div>
+              <div><dt>Phiên bản</dt><dd>Giao diện {__BUILD_SHA__}, máy chủ {health?.build || 'chưa rõ'}</dd></div>
               <div><dt>Nơi xử lý</dt><dd>Máy chủ của bạn, không gửi ra ngoài</dd></div>
             </dl>
           </section>

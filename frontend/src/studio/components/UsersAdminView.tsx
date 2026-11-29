@@ -4,7 +4,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Check, Copy, KeyRound, LogOut, Lock, Plus, RefreshCw, Search, ShieldCheck, Unlock, UserPlus, Users } from 'lucide-react';
 import {
-  AdminUser, createAdminUser, listAdminUsers, resetAdminUserPassword, revokeAdminUserSessions, updateAdminUser,
+  AdminResetRequest, AdminUser, createAdminUser, issueAdminResetCode, listAdminResetRequests, listAdminUsers, resetAdminUserPassword, revokeAdminUserSessions, updateAdminUser,
 } from '../services/api';
 import { serverDate } from '../utils/time';
 import { ToolHeader } from './analysis/shared';
@@ -19,13 +19,22 @@ export function UsersAdminView({ currentUserId }: { currentUserId?: string }) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
-  const [secret, setSecret] = useState<{ who: string; password: string } | null>(null);
+  const [secret, setSecret] = useState<{ who: string; password: string; kind?: string } | null>(null);
   const [creating, setCreating] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
+  const [resetReqs, setResetReqs] = useState<AdminResetRequest[]>([]);
 
   const refresh = async (query = q) => {
     setLoading(true);
-    try { setUsers((await listAdminUsers(query)).users); setError(''); } catch (e: any) { setError(e.message); } finally { setLoading(false); }
+    try {
+      const [uRes, rRes] = await Promise.all([
+        listAdminUsers(query),
+        listAdminResetRequests().catch(() => ({ requests: [] as AdminResetRequest[] })),
+      ]);
+      setUsers(uRes.users);
+      setResetReqs(rRes.requests);
+      setError('');
+    } catch (e: any) { setError(e.message); } finally { setLoading(false); }
   };
   useEffect(() => { void refresh(''); }, []);
   useEffect(() => { const t = window.setTimeout(() => void refresh(q), 250); return () => window.clearTimeout(t); }, [q]);
@@ -58,6 +67,15 @@ export function UsersAdminView({ currentUserId }: { currentUserId?: string }) {
     const r = await resetAdminUserPassword(u.user_id);
     setSecret({ who: who(u), password: r.temporary_password });
   });
+  const issueResetCode = async (req: AdminResetRequest) => {
+    setBusy(req.request_id); setError(''); setNotice('');
+    try {
+      const r = await issueAdminResetCode(req.request_id);
+      const targetWho = r.user.email || r.user.username || r.user.user_id;
+      setSecret({ who: targetWho, password: r.reset_code, kind: 'Mã khôi phục một lần (hết hạn sau 30 phút)' });
+      await refresh();
+    } catch (e: any) { setError(e.message); } finally { setBusy(null); }
+  };
   const revoke = (u: AdminUser) => act(u, async () => {
     const r = await revokeAdminUserSessions(u.user_id);
     return r.revoked ? `Đã đăng xuất ${r.revoked} phiên của ${who(u)}.` : `${who(u)} không có phiên nào đang mở.`;
@@ -70,8 +88,40 @@ export function UsersAdminView({ currentUserId }: { currentUserId?: string }) {
           right={<button className="btn btn-dark" onClick={() => setCreating(v => !v)}><UserPlus size={15} />Thêm tài khoản</button>} />
         {error && <p className="note is-error" role="alert">{error}</p>}
         {notice && <p className="note" role="status">{notice}</p>}
-        {secret && <SecretBox who={secret.who} password={secret.password} onClose={() => setSecret(null)} />}
+        {secret && <SecretBox who={secret.who} password={secret.password} kind={secret.kind} onClose={() => setSecret(null)} />}
         {creating && <CreateForm onDone={(u, pw) => { setCreating(false); if (pw) setSecret({ who: who(u), password: pw }); else setNotice(`Đã tạo tài khoản ${who(u)}.`); void refresh(); }} onCancel={() => setCreating(false)} />}
+
+        {resetReqs.length > 0 && (
+          <section className="dz-card" aria-label="Yêu cầu khôi phục mật khẩu">
+            <header><h3><KeyRound size={16} />Yêu cầu khôi phục mật khẩu ({resetReqs.length})</h3></header>
+            <div className="tbl tv-table">
+              <table>
+                <thead><tr><th>Tài khoản</th><th>Trạng thái</th><th>Thời điểm gửi</th><th>Thao tác</th></tr></thead>
+                <tbody>
+                  {resetReqs.map(req => {
+                    const whoReq = req.email || req.username || req.user_id;
+                    return (
+                      <tr key={req.request_id}>
+                        <td><b>{req.display_name}</b> <small className="is-muted">({whoReq})</small></td>
+                        <td><span className={`kb-status ${req.status === 'ISSUED' ? 'is-ok' : 'is-info'}`}>{req.status === 'ISSUED' ? 'Đã cấp mã' : 'Chờ cấp mã'}</span></td>
+                        <td>{fmt(req.created_at)}</td>
+                        <td>
+                          <button
+                            className="btn btn-dark is-sm"
+                            disabled={busy === req.request_id}
+                            onClick={() => issueResetCode(req)}
+                          >
+                            <KeyRound size={14} />{req.status === 'ISSUED' ? 'Cấp lại mã mới' : 'Cấp mã khôi phục'}
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </section>
+        )}
 
         <div className="dp-kpis ua-kpis">
           <div><b>{users.length}</b><span>tài khoản{q ? ' khớp tìm kiếm' : ''}</span></div>
@@ -144,12 +194,12 @@ function CreateForm({ onDone, onCancel }: { onDone: (u: AdminUser, temporary: st
   );
 }
 
-function SecretBox({ who, password, onClose }: { who: string; password: string; onClose: () => void }) {
+function SecretBox({ who, password, kind, onClose }: { who: string; password: string; kind?: string; onClose: () => void }) {
   const [copied, setCopied] = useState(false);
   return (
     <section className="dz-card ua-secret" role="alert">
-      <header><h3><KeyRound size={16} />Mật khẩu tạm của {who}</h3></header>
-      <p className="is-muted">Chép và gửi riêng cho người dùng. Mật khẩu này chỉ hiện một lần; đóng hộp này là không xem lại được.</p>
+      <header><h3><KeyRound size={16} />{kind || `Mật khẩu tạm của ${who}`} ({who})</h3></header>
+      <p className="is-muted">Chép và gửi riêng cho người dùng. Mã/mật khẩu này chỉ hiện một lần; đóng hộp này là không xem lại được.</p>
       <div className="ua-row"><code className="ua-pw">{password}</code>
         <button className="btn btn-ghost is-sm" onClick={async () => { await navigator.clipboard?.writeText(password).catch(() => undefined); setCopied(true); }}>{copied ? <Check size={14} /> : <Copy size={14} />}{copied ? 'Đã chép' : 'Chép'}</button>
         <button className="btn btn-dark is-sm" onClick={onClose}>Đã lưu, đóng</button></div>

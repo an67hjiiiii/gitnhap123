@@ -18,6 +18,7 @@ if (-not (Test-Path $py)) { throw 'Chưa cài backend. Chạy task "Cài đặt 
 $pgPort = Start-ProjectPostgres
 if (-not $env:DATABASE_URL) { $env:DATABASE_URL = Get-DefaultDatabaseUrl $pgPort }
 
+if (-not $env:GIT_SHA) { try { $env:GIT_SHA = (& git -C $root rev-parse --short HEAD 2>$null) } catch { } }
 Push-Location (Join-Path $root 'backend')
 try {
   & $py -m alembic upgrade head

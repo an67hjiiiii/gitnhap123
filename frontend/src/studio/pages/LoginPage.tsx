@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { useRobotAssistant } from '../components/robot/RobotContext';
+import { safeNext } from '../utils/tabUrl';
 import { useNavigate, Link } from 'react-router-dom';
 import { AuthPageFrame, AuthTabs } from '../components/auth/AuthPageFrame';
 import { AuthBrandSide } from '../components/auth/AuthBrandSide';
@@ -57,7 +58,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
       setRobotState('happy');
       onLoginSuccess(result.user);
       setTimeout(() => {
-        navigate('/studio');
+        navigate(safeNext(new URLSearchParams(window.location.search).get('next')));
       }, 500);
     } catch (err: any) {
       setError(err.message || 'Đăng nhập không thành công. Vui lòng kiểm tra lại thông tin.');

@@ -32,16 +32,26 @@ let domainPack: string | null = 'office';
 export function setDomainPack(_p?: string | null) { domainPack = 'office'; }
 // Không gắn phạm vi: đăng nhập, API tổ chức (tự mang mã không gian), thư mục cá nhân, và bước tải tệp
 // (tệp vào kho cá nhân trước rồi mới được nộp vào tổ chức kèm mức mật).
-const UNSCOPED = /^\/(auth|org)\/|^\/studio\/workspaces|^\/sources\/(file|text)$|^\/shared-folder/;  // thư mục chung luôn nạp vào kho cá nhân
+const UNSCOPED = /^\/(auth|org)\/|^\/studio\/workspaces|^\/sources\/(file|text|remote)$|^\/integrations\/google-drive|^\/shared-folder/;  // thư mục chung luôn nạp vào kho cá nhân
 function scoped(path: string): string {
   if (!orgScope || UNSCOPED.test(path)) return path;
   return `${path}${path.includes('?') ? '&' : '?'}space_id=${encodeURIComponent(orgScope)}`;
 }
 
+// trình duyệt báo "Failed to fetch" bằng tiếng Anh khi mất mạng hoặc máy chủ tắt
+const netFetch = (url: string, init: RequestInit) => fetch(url, init).catch(e => {
+  throw e instanceof TypeError ? new Error('Không kết nối được máy chủ. Kiểm tra mạng hoặc máy chủ rồi thử lại.') : e;
+});
+
+// Kỹ năng đang chạy trong ô chat: bấm dừng thì ngắt kết nối để máy chủ hủy lời gọi mô hình.
+let skillAbort: AbortController | null = null;
+export const stopSkill = () => { skillAbort?.abort(); skillAbort = null; };
+
 async function call<T>(path: string, init: RequestInit = {}): Promise<T> {
-  const res = await fetch(`${API}${scoped(path)}`, {
+  const res = await netFetch(`${API}${scoped(path)}`, {
     credentials: 'same-origin',
     ...init,
+    signal: init.signal ?? (init.method === 'POST' && path.startsWith('/studio/') ? skillAbort?.signal : undefined),
     headers: init.body && !(init.body instanceof FormData) ? { 'Content-Type': 'application/json', ...(init.headers || {}) } : init.headers,
   });
   if (!res.ok) {
@@ -84,6 +94,10 @@ function viError(detail: string): string {
   if (detail.startsWith('OCR_UNAVAILABLE')) return `Chưa nhận dạng được chữ trong ảnh/bản scan: ${detail.split(': ').slice(1).join(': ')} Quản trị cần cài Tesseract OCR kèm gói tiếng Việt.`;
   if (detail.startsWith('OCR_FAILED')) return 'Nhận dạng chữ không thành công. Thử ảnh rõ nét hơn hoặc bản scan có độ phân giải cao hơn.';
   if (detail === 'OCR_NO_TEXT') return 'Không nhận dạng được chữ nào trong ảnh/bản scan.';
+  // Nạp tài liệu từ URL / Google Drive: backend trả dạng "MA_LOI: Thông điệp tiếng Việt"
+  if (/^(REMOTE_|DRIVE_|SSRF_|URL_|DNS_|WEB_|FILE_TOO_LARGE|TOO_MANY_REDIRECTS)[A-Z0-9_]*:\s*/.test(detail)) {
+    return detail.replace(/^[A-Z0-9_]+:\s*/, '');
+  }
   return VI_ERRORS[detail] ?? detail;
 }
 const post = <T>(path: string, body: unknown) => call<T>(path, { method: 'POST', body: JSON.stringify(body) });
@@ -135,6 +149,20 @@ export async function revokeOtherSessions(): Promise<{ ok: boolean; revoked_sess
   return post('/auth/sessions/revoke-others', {});
 }
 
+/** Gửi yêu cầu đặt lại mật khẩu (US03). */
+export async function requestPasswordReset(identifier: string): Promise<{ ok: boolean; message: string }> {
+  return post('/auth/forgot-password', { identifier });
+}
+
+/** Hoàn tất đặt lại mật khẩu bằng mã khôi phục một lần (US03). */
+export async function completePasswordReset(body: {
+  identifier: string;
+  reset_code: string;
+  new_password: string;
+}): Promise<{ ok: boolean; message: string }> {
+  return post('/auth/reset-password', body);
+}
+
 export async function login(identifier: string, password: string): Promise<{ user: User }> {
   const data = await post<any>('/auth/login', { identifier, password });
   return { user: toUser(data.user) };
@@ -151,8 +179,9 @@ export async function getMe(): Promise<User> {
   return toUser(data.user);
 }
 
-export async function logout(): Promise<void> {
-  await fetch(`${API}/auth/logout`, { method: 'POST', credentials: 'same-origin' }).catch(() => undefined);
+/** true khi phiên chắc chắn đã hết (máy chủ xác nhận, hoặc phiên vốn không còn). */
+export async function logout(): Promise<boolean> {
+  return fetch(`${API}/auth/logout`, { method: 'POST', credentials: 'same-origin' }).then(r => r.ok || r.status === 401, () => false);
 }
 
 // ---------------- Không gian làm việc (bảng studio_workspaces): nhóm tài liệu và cuộc trò chuyện
@@ -301,6 +330,30 @@ export async function uploadDocument(file: File, ws?: WorkspaceId, publish?: { c
   return { filename: file.name, chunks_created: data.chunks_added ?? 0, status: 'ok', message: '', source_id: data.source_id };
 }
 
+export async function importRemoteDocument(
+  body: { url: string; title?: string; classification?: Classification; department_id?: string | null },
+  ws?: WorkspaceId,
+): Promise<{ filename: string; chunks_created: number; status: string; source_id?: string; origin?: string }> {
+  const path = isOrgId(ws) ? `/sources/remote?space_id=${encodeURIComponent(ws)}` : '/sources/remote';
+  const payload: Record<string, unknown> = {
+    url: body.url.trim(),
+    title: body.title?.trim() || undefined,
+  };
+  if (isOrgId(ws)) {
+    payload.classification = body.classification ?? 'DEPARTMENT';
+    if (body.department_id) payload.department_id = body.department_id;
+  }
+  const data = await post<any>(path, payload);
+  if (data.source_id && !isOrgId(ws)) await assignToWorkspace(ws ?? '', 'source', data.source_id);
+  return {
+    filename: data.source_name || body.title || body.url,
+    chunks_created: data.chunks_added ?? 0,
+    status: 'ok',
+    source_id: data.source_id,
+    origin: data.provenance?.origin,
+  };
+}
+
 // Ảnh dán vào ô chat: máy chủ nhận dạng chữ (Tesseract) để đưa vào câu hỏi; ảnh không lưu vào kho.
 // Máy chủ chưa cài Tesseract (22/11): đọc ngay trong trình duyệt bằng tesseract.js. Bộ máy và dữ liệu tiếng Việt
 // (public/tessdata/vie.traineddata.gz, lấy từ Tesseract 5.4) nằm sẵn trong dự án: không cần cài, không cần mạng, ảnh không rời máy.
@@ -365,7 +418,7 @@ const AGENT_DOMAIN: Record<string, string> = {
   DatabaseAgent: 'database', APIAgent: 'api_architecture', SecurityAgent: 'security',
 };
 const DOMAIN_TAG: Record<string, string> = {
-  software: 'Phần mềm & CNTT', business: 'Kinh doanh', marketing: 'Marketing', hr: 'Nhân sự', finance: 'Tài chính', education: 'Giáo dục', analyst: 'Số liệu',
+  software: 'Phần mềm & CNTT', business: 'Kinh doanh & Pháp chế', marketing: 'Marketing', hr: 'Nhân sự', finance: 'Tài chính', education: 'Giáo dục', analyst: 'Số liệu',
   database: 'CSDL', api_architecture: 'API', security: 'Bảo mật',
 };
 export async function testRetrieval(req: RetrievalTestRequest): Promise<RetrievalTestResponse> {
@@ -412,6 +465,7 @@ export async function getHealth(_ws?: WorkspaceId): Promise<HealthResponse> {
     total_chunks_count: src.sources.reduce((n: number, s: any) => n + (s.chunk_count || 0), 0),
     ollama_status: model.ok ? 'CONNECTED' : 'OFFLINE', ollama_model: model.configured_model || '',
     cpu_usage_percent: null as unknown as number, memory_usage_mb: null as unknown as number,
+    remote_import_enabled: h.remote_import_enabled !== false, build: h.build,
   };
 }
 
@@ -498,15 +552,57 @@ async function chatInWorkspace(body: Record<string, unknown>, ws?: WorkspaceId, 
   if (run.conversation_id && run.conversation_id !== conversationId) await assignToWorkspace(ws ?? '', 'conversation', run.conversation_id);
   return run;
 }
-export async function sendChat(message: string, conversationId: string | null, ws?: WorkspaceId, only?: string[], onEvent?: (e: ChatStreamEvent) => void, agent?: string): Promise<Cap1Run> {
-  return chatInWorkspace({ message, product_mode: true, agent }, ws, conversationId, only, onEvent);
+export type ProductChatMode = 'quick' | 'orchestrate';
+export async function sendChat(
+  message: string,
+  conversationId: string | null,
+  ws?: WorkspaceId,
+  only?: string[],
+  onEvent?: (e: ChatStreamEvent) => void,
+  agent?: string,
+  mode: ProductChatMode = 'orchestrate',
+): Promise<Cap1Run> {
+  return chatInWorkspace({ message, product_mode: true, mode, agent }, ws, conversationId, only, onEvent);
 }
+export const cancelRun = (runId: string) =>
+  post<{ run_id: string; cancel_requested: boolean; cancel_confirmed: boolean; status: string; detail?: string }>(`/runs/${encodeURIComponent(runId)}/cancel`, {});
+export const getRunCheckpoints = (runId: string) =>
+  call<{ run_id: string; snapshot: any; verified_tasks: Record<string, any>; last_attempt: number; checkpoints: any[] }>(`/runs/${encodeURIComponent(runId)}/checkpoints`);
+export const resumeRun = (runId: string) =>
+  post<Cap1Run>(`/runs/${encodeURIComponent(runId)}/resume`, {});
+
+// ---------------- Bộ nhớ dài hạn (V1.1 Mục 31: AI-LTM-01..24)
+export interface UserMemoryItem {
+  memory_id: string;
+  scope_type: 'USER' | 'SPACE';
+  scope_id: string | null;
+  kind: 'preference' | 'project_context' | 'decision' | 'milestone';
+  content: string;
+  status: 'ACTIVE' | 'DISABLED' | 'DELETED';
+  version: number;
+  expires_at: string | null;
+  created_at: string | null;
+  updated_at: string | null;
+}
+export const listMemories = () => call<{ enabled: boolean; scope_id: string | null; items: UserMemoryItem[] }>('/memories');
+export const createMemory = (body: { content: string; kind?: UserMemoryItem['kind']; scope_type?: 'USER' | 'SPACE'; ttl_days?: number }) =>
+  post<UserMemoryItem>('/memories', body);
+export const updateMemory = (id: string, body: { content?: string; status?: 'ACTIVE' | 'DISABLED' }) =>
+  call<UserMemoryItem>(`/memories/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(body) });
+export const deleteMemory = (id: string) =>
+  call<{ memory_id: string; deleted: boolean }>(`/memories/${encodeURIComponent(id)}`, { method: 'DELETE' });
+export const setMemoryEnabled = (enabled: boolean) =>
+  call<{ enabled: boolean }>('/memories/settings', { method: 'PUT', body: JSON.stringify({ enabled }) });
 
 // Ô chat sản phẩm: /api/chat/stream gửi từng dòng JSON (bước đang làm, chữ trả lời đang viết) rồi kết quả cuối.
-export type ChatStreamEvent = { type: 'progress'; stage: string; task_id?: string; domain?: string; classification?: string; agents?: string[] } | { type: 'answer'; text: string } | { type: 'queue'; position: number };
+export type ChatStreamEvent =
+  | { type: 'progress'; stage: string; run_id?: string; task_id?: string; domain?: string; classification?: string; mode_requested?: string; route_effective?: string; agents?: string[] }
+  | { type: 'answer'; text: string }
+  | { type: 'queue'; position: number };
 async function postStream(payload: Record<string, unknown>, onEvent: (e: ChatStreamEvent) => void): Promise<Cap1Run> {
-  const res = await fetch(`${API}${scoped('/chat/stream')}`, {
-    method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
+  const res = await netFetch(`${API}${scoped('/chat/stream')}`, {
+    method: 'POST', credentials: 'same-origin', body: JSON.stringify(payload),
+    headers: { 'Content-Type': 'application/json', 'Idempotency-Key': `${Date.now()}-${Math.random().toString(36).slice(2)}` },
   });
   if (res.status === 404) return post<Cap1Run>('/chat', payload); // backend cũ chưa có stream
   if (!res.ok || !res.body) {
@@ -690,8 +786,25 @@ export const buildMindmap = (sourceId: string, mode: 'outline' | 'ai') => post<M
 export const explainSelection = (sourceName: string, selection: string, context: string) =>
   post<{ explanation: string; example: string } & Measured>('/studio/explain', { source_name: sourceName, selection, context });
 export const answerReport = (runId: string) => post<{ title: string; markdown: string } & Measured>('/studio/answer-report', { run_id: runId });
-export async function exportDocx(markdown: string, template?: { org: string; place: string; kind: string; title: string; signer: string }): Promise<Blob> {
-  const res = await fetch(`${API}${scoped('/studio/export/docx')}`, { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ markdown, template }) });
+export interface DocxTemplatePayload {
+  mode?: 'admin' | 'academic';
+  org: string;
+  unit?: string;
+  place: string;
+  kind: string;
+  title: string;
+  signer: string;
+  advisor?: string;
+  include_charts?: boolean;
+}
+
+export async function exportDocx(markdown: string, template?: DocxTemplatePayload, includeCharts = true): Promise<Blob> {
+  const res = await fetch(`${API}${scoped('/studio/export/docx')}`, {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ markdown, template, include_charts: template?.include_charts ?? includeCharts }),
+  });
   if (!res.ok) throw new Error(`Không tạo được tệp Word (HTTP ${res.status})`);
   return res.blob();
 }
@@ -738,6 +851,23 @@ export const updateAdminUser = (id: string, body: { role?: 'USER' | 'ADMIN'; sta
   call<{ user: AdminUser }>(`/admin/users/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(body) });
 export const resetAdminUserPassword = (id: string) => post<{ user: AdminUser; temporary_password: string }>(`/admin/users/${encodeURIComponent(id)}/reset-password`, {});
 export const revokeAdminUserSessions = (id: string) => post<{ revoked: number }>(`/admin/users/${encodeURIComponent(id)}/revoke-sessions`, {});
+export interface AdminResetRequest {
+  request_id: string;
+  user_id: string;
+  email: string | null;
+  username: string | null;
+  display_name: string;
+  role: 'USER' | 'ADMIN';
+  status: 'PENDING' | 'ISSUED';
+  created_at: string;
+  expires_at: string | null;
+}
+export const listAdminResetRequests = () => call<{ requests: AdminResetRequest[] }>('/admin/users/reset-requests');
+export const issueAdminResetCode = (requestId: string) =>
+  post<{ request_id: string; user: AdminUser; status: string; expires_at: string; reset_code: string }>(
+    `/admin/users/reset-requests/${encodeURIComponent(requestId)}/issue`,
+    {},
+  );
 
 // ---- Soát chất lượng yêu cầu (ISO/IEC/IEEE 29148) ----
 export type ReqSeverity = 'error' | 'warning' | 'info';
@@ -916,7 +1046,7 @@ export type Op = '>=' | '>' | '<=' | '<' | '=';
 export interface Table { columns: string[]; rows: string[][]; truncated: boolean }
 export interface Threshold { label: string; op: Op; value: number; unit: string; citation: string; year_min?: number | null; year_max?: number | null; applies_to?: string }
 export type RosterStatus = 'PASS' | 'FAIL' | 'MISSING' | 'HIT' | 'CLEAR';
-export interface RosterResult { mode?: 'all' | 'any'; results: { row: number; name: string; status: RosterStatus; checks: { label: string; value: string; state: 'pass' | 'fail' | 'missing' | 'skip' }[] }[]; summary: { total: number } & Partial<Record<RosterStatus, number>> }
+export interface RosterResult { mode?: 'all' | 'any'; warnings?: string[]; results: { row: number; name: string; status: RosterStatus; checks: { label: string; value: string; state: 'pass' | 'fail' | 'missing' | 'skip' }[] }[]; summary: { total: number } & Partial<Record<RosterStatus, number>> }
 interface ToolMeasured { agent: string; agent_name: string; removed?: number; input_tokens: number; output_tokens: number; latency_ms: number; evidence?: { chunk_id: string; source_name: string; score: number }[] }
 export interface QuizItem { question: string; options: string[]; answer: number; explanation: string; citation: string }
 export interface FaqItem { question: string; answer: string; citation: string }
@@ -934,7 +1064,7 @@ export const evaluateRoster = (rules: { label: string; op: Op; value: number; co
   mode: 'all' | 'any' = 'all', yearColumn: number | null = null) =>
   post<RosterResult>('/studio/tools/roster/evaluate', { rules, columns, rows, id_column: idColumn, mode, year_column: yearColumn });
 export const generateItems = <T extends QuizItem | FaqItem>(kind: 'quiz' | 'faq', sourceIds: string[], count: number, topic?: string) =>
-  post<ToolMeasured & { items: T[] }>('/studio/tools/generate', { kind, source_ids: sourceIds.slice(0, 20), count, domain_pack: pk(), topic });
+  post<ToolMeasured & { items: T[]; status?: 'COMPLETE' | 'PARTIAL' | 'NO_EVIDENCE'; note?: string }>('/studio/tools/generate', { kind, source_ids: sourceIds.slice(0, 20), count, domain_pack: pk(), topic });
 /** Số câu trong yêu cầu ("tạo 7 câu…"), mặc định 5, tối đa 10 để một lượt chạy trong thời gian chờ chấp nhận được. */
 export const quizCount = (message: string) => Math.min(10, Math.max(1, Number(/(\d{1,2})\s*(câu|cau)/i.exec(message)?.[1] ?? 5)));
 export const listArticles = (sourceIds: string[]) => post<{ articles: Article[] }>('/studio/tools/articles', { source_ids: sourceIds });
@@ -967,15 +1097,18 @@ export async function pickVersionPair(sourceIds: string[]): Promise<{ old: strin
 export const documentValidity = (sourceIds: string[]) => post<{ today: string; documents: DocValidity[] }>('/studio/tools/validity', { source_ids: sourceIds });
 
 // ---------------- Ô chat Tự động (đợt 4, bản làm thử): chọn một kỹ năng khi câu hỏi khớp rõ, không thì để pipeline
-export type SkillKey = 'conditions' | 'procedure' | 'approver' | 'contract_review' | 'validity' | 'compare' | 'quiz';
-export const SKILL_LIST: { key: SkillKey; label: string; hint: string; needs?: string[] }[] = [
-  { key: 'conditions', label: 'Kiểm tra điều kiện', hint: 'Một trường hợp có đủ điều kiện theo quy định không' },
-  { key: 'procedure', label: 'Quy trình từng bước', hint: 'Các bước, người làm, thời hạn, giấy tờ' },
-  { key: 'approver', label: 'Ai duyệt', hint: 'Cấp duyệt theo quy định cho một yêu cầu' },
-  { key: 'contract_review', label: 'Rà soát hợp đồng', hint: 'Điều khoản rủi ro kèm nguyên văn', needs: ['contract'] },
-  { key: 'validity', label: 'Hiệu lực văn bản', hint: 'Số hiệu, ngày hiệu lực, bị thay thế chưa', needs: ['legal_doc', 'regulation'] },
-  { key: 'compare', label: 'So sánh phiên bản', hint: 'Bản mới khác bản cũ ở Điều, Khoản nào' },
-  { key: 'quiz', label: 'Tạo câu hỏi trắc nghiệm', hint: '4 phương án, có đáp án, giải thích và nguồn' },
+export type SkillKey = 'conditions' | 'procedure' | 'approver' | 'contract_review' | 'validity' | 'compare' | 'quiz' | 'lookup' | 'faq';
+// aliases: tên gọi khác để menu "/" tìm được (không phân biệt dấu); tên khớp trang Kỹ năng (29/11)
+export const SKILL_LIST: { key: SkillKey; label: string; hint: string; needs?: string[]; aliases?: string[] }[] = [
+  { key: 'lookup', label: 'Tra cứu theo Điều', hint: 'Trả về đúng Điều, Khoản kèm câu trả lời ngắn', aliases: ['tra cứu', 'quy chế', 'điều khoản', 'quy định'] },
+  { key: 'conditions', label: 'Kiểm tra điều kiện', hint: 'Một trường hợp có đủ điều kiện theo quy định không', aliases: ['đủ điều kiện', 'xét duyệt', 'hồ sơ'] },
+  { key: 'procedure', label: 'Quy trình từng bước', hint: 'Các bước, người làm, thời hạn, giấy tờ', aliases: ['thủ tục', 'các bước'] },
+  { key: 'approver', label: 'Duyệt đơn từ', hint: 'Ai duyệt, cấp duyệt theo quy định cho một đơn', aliases: ['ai duyệt', 'ai ký', 'cấp duyệt', 'đơn từ'] },
+  { key: 'contract_review', label: 'Rà soát hợp đồng', hint: 'Điều khoản rủi ro kèm nguyên văn', needs: ['contract'], aliases: ['hợp đồng', 'điều khoản bất lợi', 'contract'] },
+  { key: 'validity', label: 'Hiệu lực văn bản', hint: 'Số hiệu, ngày hiệu lực, bị thay thế chưa', needs: ['legal_doc', 'regulation'], aliases: ['còn hiệu lực', 'bị thay thế'] },
+  { key: 'compare', label: 'So sánh phiên bản', hint: 'Bản mới khác bản cũ ở Điều, Khoản nào', aliases: ['so sánh', 'khác gì', 'thay đổi', 'bản mới'] },
+  { key: 'quiz', label: 'Tạo câu hỏi ôn tập', hint: 'Trắc nghiệm 4 phương án, có đáp án, giải thích và nguồn', aliases: ['trắc nghiệm', 'câu hỏi', 'đề ôn'] },
+  { key: 'faq', label: 'Hỏi đáp chính sách', hint: 'Bộ câu hỏi thường gặp từ nội quy, có trích dẫn', aliases: ['faq', 'câu hỏi thường gặp', 'chính sách'] },
 ];
 export type SkillRoute = { route: 'pipeline' } | { route: 'skill'; skill: SkillKey; label: string; reason: string; source_ids: string[] }
   | { route: 'clarify'; question: string; options: { agent: string; label: string }[] };  // hỏi lại khi mơ hồ (mục 3.4)
@@ -986,7 +1119,9 @@ export type SkillOutput =
   | { skill: 'contract_review'; data: Awaited<ReturnType<typeof contractRisks>> }
   | { skill: 'validity'; data: Awaited<ReturnType<typeof documentValidity>> }
   | { skill: 'compare'; data: VersionCompare }
-  | { skill: 'quiz'; data: ToolMeasured & { items: QuizItem[] } };
+  | { skill: 'quiz'; data: ToolMeasured & { items: QuizItem[] } }
+  | { skill: 'lookup'; data: Awaited<ReturnType<typeof lookupArticles>> }
+  | { skill: 'faq'; data: ToolMeasured & { items: FaqItem[] } };
 
 /** Phạm vi tài liệu của một câu hỏi: tài liệu chọn riêng, hoặc tài liệu của không gian cá nhân đang mở (tổ chức: backend tự lọc). */
 export async function chatScope(ws?: WorkspaceId, only?: string[]): Promise<string[] | undefined> {
@@ -996,6 +1131,11 @@ export const routeSkill = (message: string, sourceIds?: string[], skill?: SkillK
 
 export async function runSkill(skill: SkillKey, message: string, sourceIds: string[]): Promise<SkillOutput> {
   if (!sourceIds.length) throw new Error('Chưa có tài liệu phù hợp trong phạm vi hỏi cho kỹ năng này.');
+  const mine = skillAbort = new AbortController();
+  try { return await runSkillCall(skill, message, sourceIds); }
+  finally { if (skillAbort === mine) skillAbort = null; }
+}
+async function runSkillCall(skill: SkillKey, message: string, sourceIds: string[]): Promise<SkillOutput> {
   switch (skill) {
     case 'conditions': return { skill, data: await checkConditions(message, message, sourceIds) };
     case 'procedure': return { skill, data: await extractProcedure(message, sourceIds) };
@@ -1003,6 +1143,8 @@ export async function runSkill(skill: SkillKey, message: string, sourceIds: stri
     case 'contract_review': return { skill, data: await contractRisks(sourceIds) };
     case 'validity': return { skill, data: await documentValidity(sourceIds) };
     case 'quiz': return { skill, data: await generateItems<QuizItem>('quiz', sourceIds, quizCount(message), message) };
+    case 'lookup': return { skill, data: await lookupArticles(message, sourceIds) };
+    case 'faq': return { skill, data: await generateItems<FaqItem>('faq', sourceIds, quizCount(message), message) };
     case 'compare': {
       const pair = await pickVersionPair(sourceIds);
       if (!pair) throw new Error('Chọn đúng hai tài liệu (bản cũ và bản mới) trong Phạm vi hỏi ở cột phải, hoặc mở trang So sánh phiên bản.');
@@ -1105,4 +1247,248 @@ export async function streamOfficeWorkSession(
   if (buf.trim()) {
     try { onEvent(JSON.parse(buf.trim()) as WorkSessionEvent); } catch { /* bỏ qua */ }
   }
+}
+
+// ---- Trang Soạn thảo AI đa tài liệu (11 Agent thật, NDJSON stream) ----
+export type ComposerTemplateId = 'briefing' | 'announcement' | 'comparison' | 'plan' | 'report' | 'compliance' | 'custom';
+export type ComposerToneId = 'formal' | 'concise' | 'technical';
+export type ComposerRewriteMode = 'shorten' | 'expand' | 'table' | 'custom';
+
+export interface ComposerTemplate {
+  id: ComposerTemplateId;
+  name: string;
+  short_desc: string;
+  docx_kind: 'to_trinh' | 'bien_ban' | 'thong_bao' | 'bao_cao';
+  default_title: string;
+  sections: { title: string; guidance: string }[];
+}
+
+export interface ComposerTone {
+  id: ComposerToneId;
+  label: string;
+  description: string;
+}
+
+export interface ComposerSpecialist {
+  agent_id: string;
+  agent_name: string;
+  agent_title_vi: string;
+  agent_focus: string;
+}
+
+export interface ComposerOutlineSection {
+  id: string;
+  title: string;
+  guidance: string;
+  agent_id: string;
+  agent_name?: string;
+  agent_title_vi?: string;
+}
+
+export interface ComposerSourceRef {
+  chunk_id: string;
+  source_id: string;
+  source_name: string;
+  index: number;
+  excerpt: string;
+}
+
+export interface ComposerSectionResult {
+  section_id: string;
+  title: string;
+  guidance?: string;
+  agent_id: string;
+  agent_name: string;
+  agent_title_vi: string;
+  content: string;
+  status: 'COMPLETE' | 'PARTIAL' | 'NO_EVIDENCE';
+  citations: string[];
+  sources: ComposerSourceRef[];
+  missing_info: string[];
+  warnings: string[];
+  unsupported_numbers: string[];
+  unsupported_articles: string[];
+  evidence_chunks: number;
+  latency_ms: number;
+  total_tokens: number;
+  edited?: boolean;
+}
+
+export type ComposerStreamEvent =
+  | { type: 'outline_thinking'; message: string }
+  | { type: 'outline_ready'; title: string; sections: ComposerOutlineSection[] }
+  | { type: 'session_start'; title: string; template_id: ComposerTemplateId; docx_kind: string; tone: ComposerToneId; total_sections: number }
+  | { type: 'section_thinking'; index: number; section_id: string; title: string; agent_id: string; agent_name: string; agent_title_vi: string }
+  | { type: 'section_done'; index: number; section: ComposerSectionResult }
+  | { type: 'section_error'; index: number; section_id: string; title: string; error: string }
+  | { type: 'session_done'; completed_sections: number; total_sections: number; grounded_complete: number; total_tokens: number; total_latency_ms: number };
+
+export const getComposerTemplates = () =>
+  call<{ templates: ComposerTemplate[]; tones: ComposerTone[]; specialists: ComposerSpecialist[] }>('/studio/composer/templates');
+
+export const suggestComposerOutline = (body: { source_ids: string[]; template_id: ComposerTemplateId; instruction?: string }) =>
+  post<{ title: string; template_id: ComposerTemplateId; docx_kind: string; sections: ComposerOutlineSection[]; latency_ms: number; total_tokens: number }>(
+    '/studio/composer/outline',
+    body,
+  );
+
+export const rewriteComposerSection = (body: {
+  doc_title: string;
+  section_id: string;
+  section_title: string;
+  current_content: string;
+  mode: ComposerRewriteMode;
+  custom_instruction?: string;
+  tone: ComposerToneId;
+  agent_id?: string;
+  source_ids: string[];
+}) => post<ComposerSectionResult>('/studio/composer/rewrite-section', body);
+
+export const addComposerSection = (body: {
+  doc_title: string;
+  template_id: ComposerTemplateId;
+  tone: ComposerToneId;
+  instruction?: string;
+  section_title: string;
+  section_guidance?: string;
+  agent_id?: string;
+  source_ids: string[];
+  existing_titles?: string[];
+}) => post<ComposerSectionResult>('/studio/composer/add-section', body);
+
+export async function streamComposerGenerate(
+  body: {
+    title?: string;
+    template_id: ComposerTemplateId;
+    tone: ComposerToneId;
+    instruction?: string;
+    source_ids: string[];
+    sections?: { id: string; title: string; guidance: string; agent_id?: string }[];
+  },
+  onEvent: (ev: ComposerStreamEvent) => void,
+  signal?: AbortSignal,
+): Promise<void> {
+  const res = await fetch(`${API}${scoped('/studio/composer/generate')}`, {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ...body, title: body.title ?? '', sections: body.sections ?? [] }),
+    signal,
+  });
+  if (!res.ok) {
+    const raw = await res.text();
+    let msg = `Không thể khởi chạy Soạn thảo AI (HTTP ${res.status}).`;
+    try { msg = viError(JSON.parse(raw).detail || '') || msg; } catch { if (raw) msg = raw; }
+    throw new Error(msg);
+  }
+  const reader = res.body?.getReader();
+  if (!reader) return;
+  const decoder = new TextDecoder();
+  let buf = '';
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buf += decoder.decode(value, { stream: true });
+    let nl = buf.indexOf('\n');
+    while (nl !== -1) {
+      const line = buf.slice(0, nl).trim();
+      buf = buf.slice(nl + 1);
+      if (line) {
+        try { onEvent(JSON.parse(line) as ComposerStreamEvent); } catch { /* bỏ qua dòng không hợp lệ */ }
+      }
+      nl = buf.indexOf('\n');
+    }
+  }
+  if (buf.trim()) {
+    try { onEvent(JSON.parse(buf.trim()) as ComposerStreamEvent); } catch { /* bỏ qua */ }
+  }
+}
+
+// ---- Tích hợp Google Drive chính chủ (Google Picker API + quyền drive.file không nhạy cảm) ----
+export interface GoogleDriveStatus {
+  enabled: boolean;
+  configured: boolean;
+  client_id: string;
+  api_key: string;
+  source: string;
+  can_configure: boolean;
+}
+
+export interface GoogleDrivePickerFile {
+  id: string;
+  name: string;
+  mime_type?: string;
+}
+
+export type GoogleDriveImportEvent =
+  | { type: 'batch_start'; total: number }
+  | { type: 'file_start'; index: number; total: number; file_id: string; name: string }
+  | { type: 'file_done'; index: number; total: number; file_id: string; source_id?: string; source_name: string; chunks_added: number }
+  | { type: 'file_error'; index: number; total: number; file_id: string; name: string; code?: string; error: string }
+  | { type: 'batch_done'; imported_count: number; failed_count: number; imported: { file_id: string; source_id?: string; source_name: string; chunks_added: number }[]; failed: { file_id: string; name: string; error: string }[] };
+
+export const getGoogleDriveStatus = () => call<GoogleDriveStatus>('/integrations/google-drive/status');
+
+export const saveGoogleDriveConfig = (body: { client_id?: string; api_key?: string; clear?: boolean }) =>
+  post<{ ok: boolean; configured: boolean; client_id?: string; api_key?: string }>('/integrations/google-drive/config', body);
+
+export async function streamGoogleDriveImport(
+  body: {
+    access_token: string;
+    files: GoogleDrivePickerFile[];
+    classification?: Classification;
+    department_id?: string | null;
+  },
+  onEvent: (ev: GoogleDriveImportEvent) => void,
+  ws?: WorkspaceId,
+  signal?: AbortSignal,
+): Promise<void> {
+  const path = isOrgId(ws) ? `/integrations/google-drive/import?space_id=${encodeURIComponent(ws)}` : '/integrations/google-drive/import';
+  const payload: Record<string, unknown> = {
+    access_token: body.access_token,
+    files: body.files.map(f => ({ id: f.id, name: f.name, mime_type: f.mime_type || '' })),
+  };
+  if (isOrgId(ws)) {
+    payload.classification = body.classification ?? 'DEPARTMENT';
+    if (body.department_id) payload.department_id = body.department_id;
+  }
+  const res = await fetch(`${API}${path}`, {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+    signal,
+  });
+  if (!res.ok) {
+    const raw = await res.text();
+    let msg = `Không thể nhập tài liệu từ Google Drive (HTTP ${res.status}).`;
+    try { msg = viError(JSON.parse(raw).detail || '') || msg; } catch { if (raw) msg = raw; }
+    throw new Error(msg);
+  }
+  const reader = res.body?.getReader();
+  if (!reader) return;
+  const decoder = new TextDecoder();
+  let buf = '';
+  const handleLine = async (line: string) => {
+    try {
+      const ev = JSON.parse(line) as GoogleDriveImportEvent;
+      if (ev.type === 'file_done' && ev.source_id && !isOrgId(ws)) {
+        await assignToWorkspace(ws ?? '', 'source', ev.source_id).catch(() => undefined);
+      }
+      onEvent(ev);
+    } catch { /* bỏ qua dòng lỗi */ }
+  };
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buf += decoder.decode(value, { stream: true });
+    let nl = buf.indexOf('\n');
+    while (nl !== -1) {
+      const line = buf.slice(0, nl).trim();
+      buf = buf.slice(nl + 1);
+      if (line) await handleLine(line);
+      nl = buf.indexOf('\n');
+    }
+  }
+  if (buf.trim()) await handleLine(buf.trim());
 }

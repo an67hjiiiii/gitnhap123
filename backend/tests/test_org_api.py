@@ -31,7 +31,9 @@ def env():
     factory = sessionmaker(engine, expire_on_commit=False)
     with factory.begin() as s:
         s.add_all([UserRecord(user_id=p, email=f"{p}@x.vn", display_name=p.title(), password_hash="x") for p in PEOPLE])
+        s.execute(text("DROP TABLE studio_workspace_items"))
         s.execute(text("CREATE TABLE studio_workspace_items (workspace_id TEXT, item_type TEXT, item_id TEXT)"))
+        s.execute(text("DROP TABLE studio_activity"))
         s.execute(text("CREATE TABLE studio_activity (activity_id INTEGER PRIMARY KEY AUTOINCREMENT, owner_user_id TEXT, "
                        "action TEXT, target TEXT, status INTEGER, created_at TEXT)"))
     app = FastAPI()

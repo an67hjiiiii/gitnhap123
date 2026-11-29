@@ -40,6 +40,34 @@ function makeTex(
   return t;
 }
 
+function fillGrayNoiseImageData(
+  ctx: CanvasRenderingContext2D,
+  size: number,
+  baseShade: number,
+  count: number,
+  rand: () => number,
+  minShade: number,
+  shadeSpan: number,
+  blockSize = 2,
+): void {
+  const img = ctx.createImageData(size, size);
+  const buf = new Uint32Array(img.data.buffer);
+  buf.fill(0xff000000 | (baseShade << 16) | (baseShade << 8) | baseShade);
+  for (let i = 0; i < count; i++) {
+    const v = minShade + Math.floor(rand() * shadeSpan);
+    const px = Math.floor(rand() * size);
+    const py = Math.floor(rand() * size);
+    const packed = 0xff000000 | (v << 16) | (v << 8) | v;
+    const xEnd = Math.min(size, px + blockSize);
+    const yEnd = Math.min(size, py + blockSize);
+    for (let y = py; y < yEnd; y++) {
+      const row = y * size;
+      for (let x = px; x < xEnd; x++) buf[row + x] = packed;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+}
+
 /**
  * 1. Mặt tiền Nhà ống Đà Nẵng (Hòa Khánh Nam & Tân Cường Thành):
  *    Tầng 1 cửa cuốn / cửa kính sinh viên; các tầng trên cửa sổ khung nhôm kính có rèm,
@@ -55,32 +83,46 @@ export function createVietnameseTubeHouseTextures(
   emissiveMap: THREE.CanvasTexture;
 } {
   const size = lowQuality ? 256 : 512;
+  const emSize = 256;
+  const emScale = emSize / size;
   const [cCol, ctx] = makeCanvas(size, size);
   const [cBump, bCtx] = makeCanvas(size, size);
-  const [cEm, eCtx] = makeCanvas(size, size);
+  const [cEm, eCtx] = makeCanvas(emSize, emSize);
 
   const rand = seededRand(8173);
 
-  // Nền vữa tường trắng ngà mịn (sẽ nhân với instanceColor của từng nhà!)
-  ctx.fillStyle = '#f2f0eb';
-  ctx.fillRect(0, 0, size, size);
-  bCtx.fillStyle = '#808080';
-  bCtx.fillRect(0, 0, size, size);
-  eCtx.fillStyle = '#000000';
-  eCtx.fillRect(0, 0, size, size);
-
-  // Nhiễu hạt vữa xi măng nhẹ cho hết cảm giác nhựa trơn
+  // Nhiễu hạt vữa xi măng qua ImageData (nhanh hơn 10× so với 8.400 fillRect)
   const grainCount = lowQuality ? 1600 : 4200;
+  const colImg = ctx.createImageData(size, size);
+  const colBuf = new Uint32Array(colImg.data.buffer);
+  colBuf.fill(0xffebf0f2); // #f2f0eb (RGBA little-endian)
+  const bumpImg = bCtx.createImageData(size, size);
+  const bumpBuf = new Uint32Array(bumpImg.data.buffer);
+  bumpBuf.fill(0xff808080);
+
   for (let i = 0; i < grainCount; i++) {
-    const gx = rand() * size;
-    const gy = rand() * size;
-    const gs = 1 + rand() * 3;
-    const shade = rand() > 0.5 ? 'rgba(255,255,255,0.08)' : 'rgba(90,85,78,0.06)';
-    ctx.fillStyle = shade;
-    ctx.fillRect(gx, gy, gs, gs);
-    bCtx.fillStyle = rand() > 0.5 ? '#888888' : '#787878';
-    bCtx.fillRect(gx, gy, gs, gs);
+    const gx = Math.floor(rand() * size);
+    const gy = Math.floor(rand() * size);
+    const gs = Math.max(1, Math.round(1 + rand() * 3));
+    const light = rand() > 0.5;
+    // Pha sẵn độ mờ lên nền #f2f0eb
+    const colPacked = light ? 0xffedf1f3 : 0xffdfded9;
+    const bumpLight = rand() > 0.5;
+    const bumpPacked = bumpLight ? 0xff888888 : 0xff787878;
+    const xEnd = Math.min(size, gx + gs);
+    const yEnd = Math.min(size, gy + gs);
+    for (let y = gy; y < yEnd; y++) {
+      const row = y * size;
+      for (let x = gx; x < xEnd; x++) {
+        colBuf[row + x] = colPacked;
+        bumpBuf[row + x] = bumpPacked;
+      }
+    }
   }
+  ctx.putImageData(colImg, 0, 0);
+  bCtx.putImageData(bumpImg, 0, 0);
+  eCtx.fillStyle = '#000000';
+  eCtx.fillRect(0, 0, emSize, emSize);
 
   // Vệt phong hóa nhẹ dưới chân tường & dưới mái
   const baseGrad = ctx.createLinearGradient(0, size * 0.86, 0, size);
@@ -144,7 +186,12 @@ export function createVietnameseTubeHouseTextures(
       ctx.fillStyle = 'rgba(255, 228, 170, 0.34)';
       ctx.fillRect(doorX + doorW * 0.12, doorY + doorH * 0.14, doorW * 0.76, doorH * 0.36);
       eCtx.fillStyle = '#ffd994';
-      eCtx.fillRect(doorX + doorW * 0.14, doorY + doorH * 0.16, doorW * 0.72, doorH * 0.32);
+      eCtx.fillRect(
+        (doorX + doorW * 0.14) * emScale,
+        (doorY + doorH * 0.16) * emScale,
+        doorW * 0.72 * emScale,
+        doorH * 0.32 * emScale,
+      );
     } else {
       // Tầng 2 & 3: 2 ô cửa sổ / cửa ban công nhôm kính + lan can sắt thanh mảnh
       const cols = 2;
@@ -192,7 +239,7 @@ export function createVietnameseTubeHouseTextures(
 
         if (lit) {
           eCtx.fillStyle = rand() > 0.4 ? '#ffdfa0' : '#d6f0ff';
-          eCtx.fillRect(wx + 5, wy + 5, ww - 10, wh - 10);
+          eCtx.fillRect((wx + 5) * emScale, (wy + 5) * emScale, (ww - 10) * emScale, (wh - 10) * emScale);
         }
       }
 
@@ -296,7 +343,7 @@ export function createFoliageCanopyTextures(
   maxAniso: number,
   lowQuality: boolean,
 ): { colorMap: THREE.CanvasTexture; bumpMap: THREE.CanvasTexture } {
-  const size = lowQuality ? 256 : 512;
+  const size = 256;
   const [cCol, ctx] = makeCanvas(size, size);
   const [cBump, bCtx] = makeCanvas(size, size);
   const rand = seededRand(9923);
@@ -306,39 +353,49 @@ export function createFoliageCanopyTextures(
   bCtx.fillStyle = '#707070';
   bCtx.fillRect(0, 0, size, size);
 
-  const count = lowQuality ? 1100 : 2800;
+  // Gom tán lá vào 3 bucket màu để tránh 5.600 cặp save()/restore() và đổi fillStyle liên tục
+  const count = lowQuality ? 950 : 1400;
+  const lightLeaves: Array<[number, number, number, number, number]> = [];
+  const midLeaves: Array<[number, number, number, number, number]> = [];
+  const darkLeaves: Array<[number, number, number, number, number]> = [];
   for (let i = 0; i < count; i++) {
     const x = rand() * size;
     const y = rand() * size;
-    const rx = 3 + rand() * (size / 36);
-    const ry = 2 + rand() * (size / 50);
+    const rx = 2.5 + rand() * (size / 32);
+    const ry = 1.8 + rand() * (size / 44);
     const rot = rand() * Math.PI;
     const v = rand();
-
-    // Màu trung tính sáng/tối để nhân mượt với instanceColor xanh lá từng cây
-    ctx.save();
-    ctx.translate(x, y);
-    ctx.rotate(rot);
-    ctx.fillStyle =
-      v > 0.72
-        ? 'rgba(235, 248, 215, 0.78)'
-        : v > 0.35
-          ? 'rgba(176, 198, 158, 0.78)'
-          : 'rgba(84, 108, 72, 0.72)';
-    ctx.beginPath();
-    ctx.ellipse(0, 0, rx, ry, 0, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.restore();
-
-    bCtx.save();
-    bCtx.translate(x, y);
-    bCtx.rotate(rot);
-    bCtx.fillStyle = v > 0.55 ? '#c6c6c6' : '#404040';
-    bCtx.beginPath();
-    bCtx.ellipse(0, 0, rx, ry, 0, 0, Math.PI * 2);
-    bCtx.fill();
-    bCtx.restore();
+    const item: [number, number, number, number, number] = [x, y, rx, ry, rot];
+    if (v > 0.72) lightLeaves.push(item);
+    else if (v > 0.35) midLeaves.push(item);
+    else darkLeaves.push(item);
   }
+
+  const drawBucket = (
+    targetCtx: CanvasRenderingContext2D,
+    fillStyle: string,
+    items: Array<[number, number, number, number, number]>,
+  ) => {
+    targetCtx.fillStyle = fillStyle;
+    for (let i = 0; i < items.length; i++) {
+      const [x, y, rx, ry, rot] = items[i];
+      const c = Math.cos(rot);
+      const s = Math.sin(rot);
+      targetCtx.setTransform(c, s, -s, c, x, y);
+      targetCtx.beginPath();
+      targetCtx.ellipse(0, 0, rx, ry, 0, 0, Math.PI * 2);
+      targetCtx.fill();
+    }
+    targetCtx.setTransform(1, 0, 0, 1, 0, 0);
+  };
+
+  drawBucket(ctx, 'rgba(84, 108, 72, 0.72)', darkLeaves);
+  drawBucket(ctx, 'rgba(176, 198, 158, 0.78)', midLeaves);
+  drawBucket(ctx, 'rgba(235, 248, 215, 0.78)', lightLeaves);
+
+  drawBucket(bCtx, '#404040', darkLeaves);
+  drawBucket(bCtx, '#8c8c8c', midLeaves);
+  drawBucket(bCtx, '#c6c6c6', lightLeaves);
 
   return {
     colorMap: makeTex(cCol, maxAniso, true, 2, 2),
@@ -402,18 +459,11 @@ export function createBangDaiLoanCanopyGeo(): THREE.BufferGeometry {
  * 6. Nhựa đường bumpMap hạt mịn (tạo chiều sâu thật cho đường Hoàng Minh Thảo & sân trường).
  */
 export function createAsphaltBumpTexture(maxAniso: number, lowQuality: boolean): THREE.CanvasTexture {
-  const size = lowQuality ? 256 : 512;
+  const size = 256;
   const [c, ctx] = makeCanvas(size, size);
   const rand = seededRand(4409);
-  ctx.fillStyle = '#808080';
-  ctx.fillRect(0, 0, size, size);
-  const count = lowQuality ? 3000 : 9000;
-  for (let i = 0; i < count; i++) {
-    const v = 90 + Math.floor(rand() * 80);
-    ctx.fillStyle = `rgb(${v},${v},${v})`;
-    ctx.fillRect(rand() * size, rand() * size, 2, 2);
-  }
-  return makeTex(c, maxAniso, false, 12, 12);
+  fillGrayNoiseImageData(ctx, size, 128, lowQuality ? 2200 : 4500, rand, 90, 80, 2);
+  return makeTex(c, maxAniso, false, 14, 14);
 }
 
 /**

@@ -34,7 +34,7 @@ DESCRIPTIONS = {
 # Bộ "office" (văn phòng 3D, 23/11): mô tả theo ngành để so ý nghĩa.
 OFFICE_DESCRIPTIONS = {
     "software": "Phần mềm và công nghệ thông tin: yêu cầu hệ thống, thiết kế, API, cơ sở dữ liệu, bảo mật, mã nguồn, máy chủ.",
-    "business": "Kinh doanh: mô hình kinh doanh, kế hoạch hoạt động, bán hàng, đối tác, hợp đồng thương mại, chiến lược phát triển.",
+    "business": "Kinh doanh và pháp chế: mô hình kinh doanh, kế hoạch hoạt động, bán hàng, đối tác, hợp đồng thương mại, rà soát điều khoản bất lợi, chiến lược phát triển.",
     "marketing": "Marketing: nghiên cứu thị trường, khách hàng mục tiêu, chiến dịch quảng cáo, thương hiệu, truyền thông, hiệu quả quảng cáo.",
     "hr": "Nhân sự: tuyển dụng, hợp đồng lao động, nghỉ phép, chế độ lương thưởng, kỷ luật, đánh giá nhân viên, nội quy công ty.",
     "finance": "Tài chính kế toán: ngân sách, chi phí, doanh thu, hóa đơn, thuế, công tác phí, tạm ứng, báo cáo tài chính.",

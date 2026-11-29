@@ -92,3 +92,12 @@ def test_api_admin_only_and_flow(store):
     assert c.patch("/api/admin/users/khong-co", json={"status": "ACTIVE"}).status_code == 404
     assert c.post(f"/api/admin/users/{user_id}/revoke-sessions").json() == {"revoked": 0}
     assert "temporary_password" in c.post(f"/api/admin/users/{user_id}/reset-password").json()
+
+
+def test_admin_created_user_keeps_requested_role_but_public_register_does_not(store):
+    """29/11 (WEB-ADM-03): đường quản trị tạo được ADMIN; đăng ký công khai sau người đầu tiên vẫn chỉ là USER."""
+    _ids(store)
+    made = store.register(email="ql@x.vn", password="matkhau-ql-123", role="ADMIN", trusted_role=True)
+    assert made["role"] == "ADMIN"
+    public = store.register(email="la@x.vn", password="matkhau-la-123", role="ADMIN")
+    assert public["role"] == "USER"

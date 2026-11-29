@@ -9,7 +9,7 @@ WORKDIR /app
 RUN apt-get update && apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-vie && rm -rf /var/lib/apt/lists/*
 
 COPY requirements.txt .
-RUN pip install -r requirements.txt
+RUN python -m pip install --upgrade "pip>=26.2" && pip install -r requirements.txt
 
 COPY alembic.ini .
 COPY migrations ./migrations
@@ -19,6 +19,9 @@ COPY app ./app
 ENV APP_STORAGE_BACKEND=postgres APP_ENV=production PROVIDER=ollama LOCAL_LLM_MODEL=qwen3:4b IMPLEMENTATION_PROFILE=m2 \
     PRODUCT_CONDITION=C MAX_OUTPUT_TOKENS=700 TASK_PLAN_MAX_OUTPUT_TOKENS=1400 VECTOR_BACKEND=qdrant VECTOR_INDEX_BACKEND=qdrant \
     VECTOR_INDEX_PATH=/data/qdrant CONTEXT_POLICY=adaptive_qwen EMBEDDING_BACKEND=ollama VECTOR_COLLECTION=domain_nomic
+
+ARG GIT_SHA=
+ENV GIT_SHA=$GIT_SHA
 
 # chạy bằng người dùng thường, không phải root
 RUN useradd --create-home --uid 10001 app && mkdir -p /data/qdrant && chown -R app /data /app

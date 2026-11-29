@@ -31,6 +31,7 @@ export const PolicyFaq: React.FC<{ docs: Doc[] }> = ({ docs }) => {
       <div className="pg-col tv-col">
         <ToolHeader Icon={MessageCircleQuestion} title="Hỏi đáp chính sách cho nhân viên" desc="Tạo bộ câu hỏi thường gặp từ nội quy, chính sách; mỗi câu trả lời có trích dẫn, xuất để gửi nhân viên hoặc đăng nội bộ." />
         {error && <div className="note is-error" role="alert"><AlertCircle size={16} /><span>{error}</span></div>}
+        {!error && result?.status === 'PARTIAL' && result.note && <div className="note" role="status"><AlertCircle size={16} /><span>{result.note}</span></div>}
         <section className="tv-setup">
           <DocPicker docs={pickable} selected={picked} onChange={setPicked} disabled={busy} legend="Nội quy, chính sách" />
           <div className="tv-actions">

@@ -40,6 +40,7 @@ export const QuizBuilder: React.FC<{ docs: Doc[] }> = ({ docs }) => {
       <div className="pg-col tv-col">
         <ToolHeader Icon={GraduationCap} title="Tạo câu hỏi ôn tập" desc="Tạo câu trắc nghiệm 4 phương án từ bài giảng, giáo trình hoặc quy chế; mỗi câu có đáp án, giải thích và trích dẫn đoạn gốc." />
         {error && <div className="note is-error" role="alert"><AlertCircle size={16} /><span>{error}</span></div>}
+        {!error && result?.status === 'PARTIAL' && result.note && <div className="note" role="status"><AlertCircle size={16} /><span>{result.note}</span></div>}
         <section className="tv-setup">
           <DocPicker docs={pickable} selected={picked} onChange={setPicked} disabled={busy} legend="Tài liệu nguồn" />
           <div className="tv-actions">

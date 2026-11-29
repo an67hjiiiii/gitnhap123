@@ -8,6 +8,7 @@ Router được dựng bằng các hàm phụ thuộc của main.py để không
 """
 from __future__ import annotations
 
+import logging
 import os
 import secrets
 import time
@@ -161,16 +162,22 @@ def build_router(
         if not can_delete(uid, member, source):
             raise HTTPException(403, "Bạn không có quyền xóa tài liệu này.")
         chunk_ids = [c["chunk_id"] for c in item.get("chunks", [])]
-        try:
-            store = vector_store() if vector_store else None
-        except Exception:
-            store = None  # chỉ mục dẫn xuất không mở được: vẫn xóa nguồn có thẩm quyền.
-        if store is not None and chunk_ids:
-            store.delete([f"{owner}:{cid}" for cid in chunk_ids])  # mã vector mang tên người tải lên
         with session_factory()() as db:
             db.execute(text("DELETE FROM knowledge_sources WHERE source_id = :s"), {"s": source_id})
             db.execute(text("DELETE FROM studio_workspace_items WHERE item_type = 'source' AND item_id = :s"), {"s": source_id})
             db.commit()
+        if chunk_ids and vector_store:
+            try:
+                store = vector_store()
+                if store is not None:
+                    store.delete([f"{owner}:{cid}" for cid in chunk_ids])  # mã vector mang tên người tải lên
+            except Exception:
+                logging.getLogger(__name__).warning(
+                    "Qdrant vector cleanup failed after DB delete for source %s (%d chunks)",
+                    source_id,
+                    len(chunk_ids),
+                    exc_info=True,
+                )
         return len(chunk_ids)
 
     @router.delete("/sources/{source_id}")

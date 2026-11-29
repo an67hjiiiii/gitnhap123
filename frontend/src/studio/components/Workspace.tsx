@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { ArrowRight, ArrowUp, Bot, BookOpen, Check, ChevronDown, Wrench, Paperclip, PanelRight, Pencil, RotateCcw, Archive, ListChecks, CornerDownRight, Link2, X, FileDown, FileText, Footprints, Inbox, MessageSquareText, Mic, Microscope, RefreshCw, Sparkles, Square, Upload, Users, Volume2, Zap } from 'lucide-react';
-import { ChatStreamEvent, chatScope, saveSkillCard, routeSkill, runSkill, SKILL_LIST, SkillKey, SkillOutput, SkillRoute, ConversationMessage, getChunk, getConversation, getRawRun, sendAnalysis, sendChat, explainFailure, getDocuments, GroundingResult, listFeedback, listReports, getReport, Rating, answerReport, saveReport, exportDocx, canSaveReports, ocrImage } from '../services/api';
+import { ArrowRight, ArrowUp, Bot, BookOpen, Check, ChevronDown, Wrench, Paperclip, PanelRight, Pencil, RotateCcw, Archive, ListChecks, CornerDownRight, Link2, X, FileDown, FileText, Footprints, Inbox, MessageSquareText, Mic, Microscope, RefreshCw, Sparkles, Square, Upload, Users, Volume2, Wand2, Zap } from 'lucide-react';
+import { cancelRun, ChatStreamEvent, chatScope, ProductChatMode, resumeRun, saveSkillCard, routeSkill, runSkill, stopSkill, SKILL_LIST, SkillKey, SkillOutput, SkillRoute, ConversationMessage, getChunk, getConversation, getRawRun, sendAnalysis, sendChat, explainFailure, getDocuments, GroundingResult, listFeedback, listReports, getReport, Rating, answerReport, saveReport, exportDocx, canSaveReports, ocrImage } from '../services/api';
 import { FileIcon } from './FileIcon';
 import { WorkspaceContext, CtxTab } from './WorkspaceContext';
 import { DocumentReader } from './DocumentReader';
@@ -23,16 +23,17 @@ import { StudioModal } from './StudioModal';
 import { ModeExecutionResult } from '../types';
 import { motionAllowed } from '../utils/motion';
 import { burstBubbles } from '../utils/bubbles';
-import { citeLabel, inlineCites } from '../utils/citations';
+import { citeLabel, inlineCites, inlineCiteTokens } from '../utils/citations';
 import { SkillCard } from './SkillCard';
 import { parseSkillMessage, summarizeSkill } from '../utils/skillMessage';
 import { progressLabel } from '../utils/progress';
 
 
-// Không gian làm việc duy nhất: hỏi nhanh (nhiều lượt) và phân tích sâu (A/B/C, 8 bước) trong cùng một cuộc trò chuyện.
-type Mode = 'quick' | 'A' | 'B' | 'C';
+// Không gian làm việc duy nhất theo Hợp đồng 2 chế độ sản phẩm: Hỏi nhanh (đường ngắn) và Điều phối (thích ứng).
+type Mode = ProductChatMode | 'A' | 'B' | 'C';
 const MODE_INFO: Record<Mode, { label: string; hint: string }> = {
-  quick: { label: 'Tự động', hint: 'Hệ thống tự chọn: trả lời thẳng, gọi một kỹ năng hay chia việc cho các tác tử. Gõ "/" để chọn kỹ năng.' },
+  quick: { label: 'Hỏi nhanh', hint: 'Ưu tiên đường ngắn: luật xác định, tra cứu trực tiếp hoặc RAG gọn. Nếu câu phức tạp sẽ trả phần có căn cứ và gợi ý chuyển sang Điều phối.' },
+  orchestrate: { label: 'Điều phối', hint: 'Tự động thích ứng: câu đơn giản vẫn chạy nhanh, câu phức tạp tự lập kế hoạch và phân công tác tử chuyên môn. Gõ "/" để chọn kỹ năng.' },
   A: { label: 'Vanilla RAG', hint: 'Điều kiện A: một lượt truy xuất, một lần sinh.' },
   B: { label: 'Multi-Agent cơ bản', hint: 'Điều kiện B: chia việc, chưa tối ưu.' },
   C: { label: 'Điều phối đầy đủ', hint: 'Điều kiện C: lập kế hoạch có kiểm tra, chuẩn hóa, tối ưu ngữ cảnh.' },
@@ -46,7 +47,36 @@ const REASK = [
   { agent: 'education', label: 'Giáo dục & Học vụ (quy chế, tín chỉ, học bổng)' },
   { agent: 'analyst', label: 'Phân tích số liệu & Tổng hợp' },
 ];
-const STATUS_LABEL: Record<string, string> = { COMPLETE: 'Đủ bằng chứng', PARTIAL: 'Một phần', NO_EVIDENCE: 'Không có bằng chứng', FAILED: 'Thất bại' };
+const STATUS_LABEL: Record<string, string> = { COMPLETE: 'Đủ bằng chứng', PARTIAL: 'Một phần', NO_EVIDENCE: 'Không có bằng chứng', FAILED: 'Thất bại', CANCELLED: 'Đã hủy', INTERRUPTED: 'Bị gián đoạn' };
+/** Nhãn trạng thái trung thực: CHỈ gắn "Đủ bằng chứng" khi thật sự dùng tài liệu có trích dẫn hợp lệ. */
+const badgeOf = (run?: Cap1Run, cites: string[] = []): { label: string; cls: string; title?: string; isGeneral: boolean } | null => {
+  if (!run?.status) return null;
+  const status = String(run.status).toUpperCase();
+  const route = String((run as any).route_effective || (run as any).effective_config?.route_effective || '');
+  const ansSrc = String((run as any).effective_config?.answer_source || '');
+  const results: any[] = run.task_results || [];
+  const sources = new Set(results.map(r => String(r?.source || '')).filter(Boolean));
+  const ansStr = String(run.answer || '');
+  const looksGeneralText = /(?:\*\*Theo kiến thức chung\*\*|\*\*Kiến thức chung\*\*|\*\*From general knowledge\*\*|\*\*General knowledge\*\*|\*\*Selon les connaissances générales\*\*|\*\*一般知識)/i.test(ansStr);
+
+  if (status === 'FAILED' || status === 'CANCELLED' || status === 'INTERRUPTED' || status === 'NO_EVIDENCE') {
+    return { label: STATUS_LABEL[status] ?? status, cls: `is-${status.toLowerCase()}`, isGeneral: false };
+  }
+  if (ansSrc === 'deterministic' || route.startsWith('deterministic_')) {
+    const lbl = route === 'deterministic_calc' ? 'Tính toán' : route === 'deterministic_library' ? 'Kho tài liệu' : 'Trợ lý nhanh';
+    return { label: lbl, cls: 'is-info', title: 'Phản hồi xác định trực tiếp, không dùng bằng chứng tài liệu', isGeneral: true };
+  }
+  if (ansSrc === 'general' || (sources.size > 0 && [...sources].every(s => s === 'general')) || (cites.length === 0 && looksGeneralText)) {
+    return { label: 'Kiến thức chung', cls: 'is-general', title: 'Trả lời từ kiến thức phổ thông của mô hình, không có trong tài liệu bạn tải lên', isGeneral: true };
+  }
+  if (ansSrc === 'both' || sources.has('both') || (sources.has('general') && cites.length > 0)) {
+    return { label: 'Tài liệu + Kiến thức chung', cls: 'is-both', title: 'Kết hợp căn cứ từ tài liệu và bổ sung kiến thức chung có đánh dấu', isGeneral: false };
+  }
+  if (status === 'COMPLETE' && cites.length === 0) {
+    return { label: 'Trả lời chung', cls: 'is-info', title: 'Câu trả lời không gắn trích dẫn từ kho tài liệu', isGeneral: true };
+  }
+  return { label: STATUS_LABEL[status] ?? status, cls: `is-${status.toLowerCase()}`, isGeneral: false };
+};
 // Viết dạng câu hỏi để CAP1 đi đường hỏi đáp trực tiếp (câu mệnh lệnh bị chuyển sang lập kế hoạch nhiều bước).
 const PRESETS = [
   { label: 'Tóm tắt ý chính', text: 'Tài liệu nói về những ý chính nào?' },
@@ -57,10 +87,13 @@ const PRESETS = [
   { label: 'Lỗi thường gặp', text: 'Lỗi thường gặp nào cần lưu ý?' },
 ]
 
-// Nguồn đã hiện thành nút bên dưới nên bỏ dòng "Nguồn: [...]" trong thân câu trả lời.
-const stripSources = (t: string) => t.replace(/\n?\s*Nguồn:\s*(\[[^\]]+\][,\s]*)+$/u, '').trim();
+// Nguồn đã hiện thành nút bên dưới nên bỏ dòng "Nguồn: [...]" hoặc "Sources: [...]" ở cuối thân câu trả lời.
+const stripSources = (t: string) => t.replace(/\n?\s*(?:\*\*)?(?:Nguồn|Sources|出典)(?:\*\*)?:\s*(\[[^\]]+\][,\s]*)+$/iu, '').trim();
 // Ảnh dán vào ô chat (21/11): chữ nhận dạng được gửi kèm câu hỏi sau dấu này; khung tin nhắn tách ra để hiện gọn.
 const IMG_MARK = '[Ảnh đính kèm, chữ nhận dạng được]:';
+const MAX_CHAT_CHARS = 20_000;  // khớp backend ChatRequest.message (main.py)
+// bỏ dấu để menu "/" tìm được khi gõ không dấu ("/hop dong")
+const foldVi = (v: string) => v.normalize('NFD').replace(/\p{M}/gu, '').replace(/đ/gi, 'd').toLowerCase().replace(/\s+/g, ' ').trim();
 const splitAsk = (t: string) => { const at = t.indexOf(IMG_MARK); return at < 0 ? { ask: t, ocr: '' } : { ask: t.slice(0, at).trim(), ocr: t.slice(at + IMG_MARK.length).trim() }; };
 // ảnh dán có thể là webp/bmp: vẽ lại thành PNG để máy chủ (Tesseract) đọc được; ảnh chụp màn hình nhỏ phóng 2 lần cho đúng dấu hơn
 const toPng = async (blob: Blob): Promise<Blob> => {
@@ -101,7 +134,9 @@ function SourceList({ cites, docs, onCite }: { cites: string[]; docs: { id?: num
       </div>))}</div></div>;
 }
 const isPlanRejected = (run?: Cap1Run) => run?.status === 'FAILED' && /failed verification/i.test(String(run?.answer ?? ''));
-const isQuick = (run?: Cap1Run) => !!run?.events?.some((e: any) => e.stage === 'product_request_routing');
+const isProductMode = (m: Mode): m is ProductChatMode => m === 'quick' || m === 'orchestrate';
+const isQuick = (run?: Cap1Run) => !!(run as any)?.mode_requested || !!run?.events?.some((e: any) => e.stage === 'product_request_routing' || e.stage === 'product_help_response');
+const runModeLabel = (run?: Cap1Run) => ((run as any)?.mode_requested === 'quick' ? 'Hỏi nhanh' : 'Điều phối');
 const citationsOf = (run?: Cap1Run) => {
   const results: any[] = run?.task_results || [];
   // Chỉ gom nguồn tham chiếu từ các tác tử thực sự tìm thấy bằng chứng (loại bỏ tác tử NO_EVIDENCE để không gắn nhầm file khác!)
@@ -124,6 +159,7 @@ const cleanLiveStream = (text: string) =>
     .replace(/\[\[=[^\]]*$/g, '…');
 // Văn bản để đọc to: bỏ mã đoạn, ký hiệu markdown và dòng nguồn.
 const speakable = (t: string) => stripSources(t).replace(/\[?src_[0-9a-f]+_c\d+\]?/gi, '').replace(/^\s*[#>|*-]+\s*/gm, '').replace(/[*`|_]+/g, ' ').replace(/\s+/g, ' ').trim();
+const SKILL_STOPPED = 'Đã dừng theo yêu cầu. Máy chủ được báo hủy bước đang chạy; không có kết quả nào được lưu.';
 const Recognition: any = typeof window !== 'undefined' ? (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition : undefined;
 const busy = (s: RobotState) => !['idle', 'happy', 'completed', 'error', 'sleeping', 'speaking'].includes(s);
 
@@ -167,9 +203,11 @@ export const Workspace: React.FC<WorkspaceProps> = ({ workspaceId, conversationI
   const [messages, setMessages] = useState<ConversationMessage[]>([]);
   const [runs, setRuns] = useState<Record<string, Cap1Run>>({});
   const [draft, setDraft] = useState('');
-  const [mode, setMode] = useState<Mode>('quick');
+  const [mode, setMode] = useState<Mode>('orchestrate');
   const [open, setOpen] = useState(false);
   const [pending, setPending] = useState<{ text: string; mode: Mode; image?: string } | null>(null);
+  const [activeRunId, setActiveRunId] = useState<string | null>(null);
+  const [cancelling, setCancelling] = useState(false);
   // ảnh dán bằng Ctrl+V, chờ gửi cùng câu hỏi
   const [image, setImage] = useState<{ blob: Blob; url: string } | null>(null);
   const [pasting, setPasting] = useState(false);  // ảnh đang chuyển sang PNG: chưa cho gửi kẻo câu hỏi đi thiếu ảnh
@@ -198,9 +236,8 @@ export const Workspace: React.FC<WorkspaceProps> = ({ workspaceId, conversationI
   const [ctxFold, setCtxFold] = useState(() => { try { return localStorage.getItem('orchestriq-ctx-fold') === '1'; } catch { return false; } });
   // thu gọn thì tắt luôn cờ mở kiểu điện thoại (bấm nguồn bật cờ này), nếu không cột đầy đủ rơi xuống dưới khung chat
   const foldCtx = (v: boolean) => { setCtxFold(v); if (v) setCtxOpen(false); try { localStorage.setItem('orchestriq-ctx-fold', v ? '1' : '0'); } catch { /* bỏ qua */ } };
-  const [picked, setPicked] = useState<string[]>([]);
   const [focusRun, setFocusRun] = useState<string | null>(null);
-  const [fullDoc, setFullDoc] = useState<{ id: string; name?: string } | null>(null);
+  const [fullDoc, setFullDoc] = useState<{ id: string; name?: string; chunkId?: string } | null>(null);
   const [lastAsk, setLastAsk] = useState('');
   const [saved, setSaved] = useState<Record<string, string>>({});
   // Đợt 8: chọn lại cách hiểu → gửi lại với tác tử đó; máy chủ lưu làm ví dụ cho lần sau (chỉ ô chat sản phẩm)
@@ -251,7 +288,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({ workspaceId, conversationI
   }, [docs]);
   useEffect(() => {
     if (!prefill?.text) return;
-    setOpen(true); setMode('quick'); setDraft(prefill.text); inputRef.current?.focus();
+    setOpen(true); setMode(m => (isProductMode(m) ? m : 'orchestrate')); setDraft(prefill.text); inputRef.current?.focus();
     setOnly(prefill.sourceId ? { id: prefill.sourceId, name: prefill.sourceName || prefill.sourceId } : null);
   }, [prefill?.key]);
 
@@ -299,12 +336,20 @@ export const Workspace: React.FC<WorkspaceProps> = ({ workspaceId, conversationI
     speak(`Chào ${firstName(userName) || 'bạn'}! Cứ hỏi về tài liệu, mình tự chọn cách làm: trả lời thẳng, gọi kỹ năng hay chia việc cho các tác tử.`);
   };
 
+  const sending = useRef(false);
+  const skillStop = useRef<(() => void) | null>(null);
+  const [skillOn, setSkillOn] = useState(false);
   const send = async (e?: React.FormEvent, again?: { text: string; agent: string }, retry?: string) => {
     e?.preventDefault();
     const typed = again?.text ?? retry ?? draft.trim();
     const img = again || retry ? null : image;
     setClarify(null);
-    if ((!typed && !img) || pending || pasting) return;
+    if ((!typed && !img) || pending || pasting || sending.current) return;
+    if (typed.length > MAX_CHAT_CHARS) {  // backend trả 422 khi quá dài; báo trước, giữ nguyên chữ người dùng đã gõ
+      setError(`Tin nhắn dài ${typed.length.toLocaleString('vi-VN')} ký tự, vượt giới hạn ${MAX_CHAT_CHARS.toLocaleString('vi-VN')}. Hãy tải nội dung lên thành tài liệu rồi hỏi.`);
+      return;
+    }
+    sending.current = true;  // Enter hai lần liền nhau: lần hai tới trước khi pending kịp đổi
     const spoken = spokenAsk.current; spokenAsk.current = false;
     setPending({ text: typed || 'Hỏi về ảnh đính kèm', mode, image: img?.url }); setDraft(''); setError(null);
     // điện thoại: tấm trượt văn phòng che nửa dưới (câu trả lời, nút chọn cách hiểu): thu về thẻ "Agent đang làm"
@@ -320,17 +365,18 @@ export const Workspace: React.FC<WorkspaceProps> = ({ workspaceId, conversationI
         text = typed ? `${typed}\n\n${IMG_MARK}\n${ocr.slice(0, 2000)}` : ocr.slice(0, 2000);
         setImage(null);
       } catch (err: any) {
-        setError(`Chưa đọc được ảnh: ${err.message}`); setDraft(typed); setPending(null); setState('idle');
+        setError(`Chưa đọc được ảnh: ${err.message}`); setDraft(typed); setPending(null); setState('idle'); sending.current = false;
         return;
       }
     }
+    const isProd = isProductMode(mode);
     setState(mode === 'quick' ? 'searching' : 'decomposing');
-    speak(mode === 'quick' ? 'Đang tìm trong tài liệu…' : 'Đang lập kế hoạch và chia việc cho các tác tử…');
+    speak(mode === 'quick' ? 'Đang tra cứu nhanh trong tài liệu…' : 'Đang phân tích và điều phối tác tử phù hợp…');
     try {
-      const scope = only ? [only.id] : picked.length ? picked : undefined;
-      setLastAsk(text); setFocusRun(null);
-      if (mode === 'quick' && !again) {
-        // Tự động: câu khớp rõ một kỹ năng (hoặc chọn bằng "/") thì gọi kỹ năng, không thì để pipeline tự chọn
+      const scope = only ? [only.id] : undefined;
+      setLastAsk(text); setFocusRun(null); setActiveRunId(null); setCancelling(false);
+      if (isProd && !again && (forced || mode === 'orchestrate')) {
+        // Khi người dùng chọn "/" hoặc ở chế độ Điều phối: kiểm tra định tuyến kỹ năng chuyên ngành
         const ids = await chatScope(workspaceId, scope);
         const pick = forced; setForced(null);
         const isExplicitSkill = Boolean(pick);
@@ -344,14 +390,21 @@ export const Workspace: React.FC<WorkspaceProps> = ({ workspaceId, conversationI
           speak(`Mình dùng kỹ năng ${r.label} cho câu này…`);
           const card = { id: Date.now(), convo: conversationId ?? '', after: messages.length, question: text, label: r.label, reason: r.reason };
           let out: SkillOutput | null = null;
-          try { out = await runSkill(r.skill, text, r.source_ids); }
+          try {
+            out = await Promise.race([runSkill(r.skill, text, r.source_ids),
+              new Promise<never>((_, no) => { skillStop.current = () => { stopSkill(); no(new Error(SKILL_STOPPED)); }; setSkillOn(true); })]);
+          }
           catch (err: any) {
+            if (err.message === SKILL_STOPPED) {
+              setCards(c => [...c, { ...card, error: SKILL_STOPPED }]); setState('idle'); speak('Đã dừng chờ kỹ năng.'); return;
+            }
             if (isExplicitSkill) {
               setCards(c => [...c, { ...card, error: err.message }]); setState('error'); speak('Kỹ năng chưa chạy được.'); return;
             }
             // V9: tự động định tuyến kỹ năng không đủ điều kiện tài liệu -> rơi mượt xuống AI pipeline thay vì báo lỗi đỏ
             out = null;
           }
+          finally { skillStop.current = null; setSkillOn(false); }
           if (out) {
             try {
               // lưu vào cuộc trò chuyện để tải lại trang vẫn còn; lưu không được thì vẫn hiện thẻ trong phiên
@@ -371,7 +424,9 @@ export const Workspace: React.FC<WorkspaceProps> = ({ workspaceId, conversationI
       let pref = officeMode !== 'closed' ? officeMode : officeSrc ? 'closed' : readOfficePref().mode;
       if (pref === 'open' && narrow) pref = 'collapsed';
       if (pref !== 'closed') { setOfficeSrc({ kind: 'live' }); setOfficeMode(pref); }
-      const onEvent = (e: ChatStreamEvent) => { pushLive(e); setLive(prev => {
+      const onEvent = (e: ChatStreamEvent) => {
+        if (e.type === 'progress' && e.run_id) setActiveRunId(e.run_id);
+        pushLive(e); setLive(prev => {
         if (e.type === 'answer') return { ...prev, answer: e.text };
         if (e.type === 'queue') {  // máy đang trả lời người khác: báo thứ tự chờ, thay dòng chờ cũ
           const waiting = `Đang chờ lượt, thứ tự ${e.position}`;
@@ -381,16 +436,16 @@ export const Workspace: React.FC<WorkspaceProps> = ({ workspaceId, conversationI
         const label = progressLabel(e);
         return !label || prev.steps[prev.steps.length - 1] === label ? prev : { ...prev, steps: [...prev.steps, label] };
       }); };
-      let run = mode === 'quick' ? await sendChat(text, conversationId, workspaceId, scope, onEvent, again?.agent) : await sendAnalysis(text, mode, conversationId, workspaceId, scope);
+      let run = isProd ? await sendChat(text, conversationId, workspaceId, scope, onEvent, again?.agent, mode) : await sendAnalysis(text, mode, conversationId, workspaceId, scope);
       setRuns(prev => ({ ...prev, [run.run_id]: run }));
       // Kế hoạch bị bước kiểm tra của CAP1 từ chối (hành vi nghiên cứu, giữ nguyên): lượt thất bại vẫn lưu và hiện,
-      // rồi trả lời lại bằng Hỏi nhanh trong cùng cuộc trò chuyện để người dùng không phải tự gửi lại.
-      if (mode !== 'quick' && isPlanRejected(run)) {
-        setPending({ text, mode: 'quick' }); setState('searching'); speak('Kế hoạch chưa qua bước kiểm tra, mình trả lời bằng chế độ Tự động nhé…');
+      // rồi trả lời lại bằng chế độ Điều phối trong cùng cuộc trò chuyện để người dùng không phải tự gửi lại.
+      if (!isProd && isPlanRejected(run)) {
+        setPending({ text, mode: 'orchestrate' }); setState('searching'); speak('Kế hoạch chưa qua bước kiểm tra, mình trả lời lại bằng chế độ Điều phối nhé…');
         setLive({ steps: [], answer: '' });
         endLive(true);
         startLive(splitAsk(text).ask);
-        const quickRun = await sendChat(text, run.conversation_id ?? conversationId, workspaceId, scope, onEvent);
+        const quickRun = await sendChat(text, run.conversation_id ?? conversationId, workspaceId, scope, onEvent, undefined, 'orchestrate');
         setRuns(prev => ({ ...prev, [quickRun.run_id]: quickRun }));
         run = quickRun;
       }
@@ -401,6 +456,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({ workspaceId, conversationI
       }
       onChanged();
       if (run.status === 'FAILED') { setState('error'); speak('Lượt này không hoàn thành. Mình đã ghi lý do trong câu trả lời.'); }
+      else if (run.status === 'CANCELLED') { setState('idle'); speak('Đã hủy lượt xử lý theo yêu cầu.'); }
       else {
         setState('completed'); speak(`Xong sau ${((run.metrics?.latency_ms ?? 0) / 1000).toLocaleString('vi-VN', { maximumFractionDigits: 1 })} giây.`);
         // Hỏi bằng giọng nói thì đọc to câu trả lời.
@@ -409,7 +465,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({ workspaceId, conversationI
     } catch (err: any) {
       endLive(true);
       setError(err.message); setDraft(text); setState('error'); speak('Có lỗi khi gửi. Bạn thử lại nhé.');
-    } finally { setPending(null); setAgentsLive(false); }
+    } finally { sending.current = false; setPending(null); setAgentsLive(false); setActiveRunId(null); setCancelling(false); }
   };
 
   const listen = () => {
@@ -444,9 +500,10 @@ export const Workspace: React.FC<WorkspaceProps> = ({ workspaceId, conversationI
     catch (err: any) { setReport({ runId, error: err.message }); }
   };
 
-  // bấm nguồn: mở đúng đoạn ở cột phải (điện thoại: ngăn kéo), tô từ khóa của câu hỏi; quyền kiểm ở máy chủ như trước
-  const showChunk = async (id: string) => {
+  // bấm nguồn: focus đúng lượt chứa nguồn đó và mở đúng đoạn ở cột phải (điện thoại: ngăn kéo)
+  const showChunk = async (id: string, runId?: string) => {
     const sourceId = id.replace(/_c\d+$/, '');
+    if (runId) setFocusRun(runId);
     setChunk({ id, sourceId }); setCtxTab('sources'); setCtxOpen(true); foldCtx(false);
     try { const c = await getChunk(id); setChunk({ id, sourceId, source: c.source_name, text: c.text }); }
     catch (err: any) { setChunk({ id, sourceId, error: err.message }); }
@@ -473,18 +530,23 @@ export const Workspace: React.FC<WorkspaceProps> = ({ workspaceId, conversationI
           : null}
       </div>
     </React.Fragment>));
-  const slashQ = !forced && draft.startsWith('/') ? draft.slice(1).trim().toLowerCase() : null;
-  const slashHits = slashQ === null ? [] : SKILL_LIST.filter(k => !slashQ || k.label.toLowerCase().includes(slashQ));
+  const slashQ = !forced && draft.startsWith('/') ? foldVi(draft.slice(1).trim()) : null;
+  // "/rà soát hợp đồng Điều 5 có bất lợi không": tên (hoặc tên gọi khác) đứng đầu là lệnh, phần sau là câu hỏi (29/11)
+  const slashCmd = slashQ ? SKILL_LIST.map(k => ({ k, name: [k.label, ...(k.aliases ?? [])].map(foldVi).find(n => slashQ.startsWith(`${n} `)) }))
+    .filter(x => x.name).sort((a, b) => b.name!.length - a.name!.length)[0] : undefined;
+  const slashHits = slashQ === null ? [] : slashCmd ? [slashCmd.k]
+    : SKILL_LIST.filter(k => !slashQ || foldVi(`${k.label} ${k.hint} ${(k.aliases ?? []).join(' ')}`).includes(slashQ));
   // kỹ năng cần bảng hoặc danh mục tiêu chí riêng: "/" mở thẳng kỹ năng đó trong danh mục (Đợt 5)
   const TOOL_LINKS = [
     { label: 'Rà soát theo tiêu chí', hint: 'Kiểm tài liệu theo danh mục tiêu chí: Có, Chưa rõ, Chưa thấy, kèm nguồn', pack: 'general', id: 'criteria' },
     { label: 'Bảng dữ liệu theo quy định', hint: 'Tải bảng Excel, máy so từng dòng với ngưỡng trong quy chế', pack: 'education', id: 'roster' },
     { label: 'Danh mục kỹ năng', hint: 'Mọi kỹ năng theo ngành: giáo dục, công ty, văn phòng, kỹ thuật', pack: '', id: '' },
   ];
-  const toolHits = slashQ === null || !onOpenToolkit ? [] : TOOL_LINKS.filter(t => !slashQ || t.label.toLowerCase().includes(slashQ));
+  const toolHits = slashQ === null || !onOpenToolkit ? [] : TOOL_LINKS.filter(t => !slashCmd && (!slashQ || foldVi(`${t.label} ${t.hint}`).includes(slashQ)));
   const toolkitHit = toolHits.length > 0;
   const openTool = (t: typeof TOOL_LINKS[number]) => { setDraft(''); if (t.id) window.dispatchEvent(new CustomEvent('oq-open-tool', { detail: { pack: t.pack, id: t.id } })); else onOpenToolkit!(); };
-  const pickSlash = (k: SkillKey) => { setForced(k); setDraft(''); inputRef.current?.focus(); };
+  // gõ lệnh kèm câu hỏi: giữ phần câu hỏi trong ô nhập, người dùng xem lại rồi gửi
+  const pickSlash = (k: SkillKey) => { setForced(k); setDraft(slashCmd && slashCmd.k.key === k ? draft.slice(1).trim().slice(slashCmd.name!.length).trim() : ''); inputRef.current?.focus(); };
   const busyNow = busy(state) || !!pending;
 
   const composer = (
@@ -497,8 +559,10 @@ export const Workspace: React.FC<WorkspaceProps> = ({ workspaceId, conversationI
         {listening && <div className="ws-only is-live"><Mic size={13} /><span>Đang nghe… nói câu hỏi rồi dừng lại. Giọng nói do trình duyệt nhận dạng.</span><button type="button" onClick={() => recRef.current?.stop()}>Xong</button></div>}
         {only && <div className="ws-only"><FileText size={13} /><span>Chỉ hỏi trong <b>{only.name}</b></span><button type="button" onClick={() => setOnly(null)} aria-label="Bỏ giới hạn tài liệu">Hỏi cả kho</button></div>}
         {(slashHits.length > 0 || toolkitHit) && <div className="ws-slash" role="listbox" aria-label="Chọn kỹ năng">
+          {slashHits.length > 0 && <p className="ws-slash-h" role="presentation">Chạy ngay trong chat</p>}
           {slashHits.map((k, i) => <button key={k.key} type="button" role="option" aria-selected={i === 0} className={i === 0 ? 'is-on' : ''} onClick={() => pickSlash(k.key)}>
             <Sparkles size={16} /><b>{k.label}</b><small>{k.hint}</small></button>)}
+          {toolHits.length > 0 && <p className="ws-slash-h" role="presentation">Mở công cụ</p>}
           {toolHits.map((t, i) => <button key={t.label} type="button" role="option" aria-selected={slashHits.length === 0 && i === 0} className={slashHits.length === 0 && i === 0 ? 'is-on' : ''} onClick={() => openTool(t)}>
             <Wrench size={16} /><b>{t.label}</b><small>{t.hint}</small></button>)}
         </div>}
@@ -513,20 +577,32 @@ export const Workspace: React.FC<WorkspaceProps> = ({ workspaceId, conversationI
             setPasting(true);
             toPng(f).then(b => setImage({ blob: b, url: URL.createObjectURL(b) })).catch((err: Error) => setError(err.message)).finally(() => setPasting(false));
           }}
-          placeholder={mode === 'quick' ? (forced ? 'Mô tả trường hợp hoặc yêu cầu cho kỹ năng…' : 'Hỏi bất kỳ điều gì, dán ảnh (Ctrl+V), hoặc gõ "/" để chọn kỹ năng…') : 'Mô tả yêu cầu cần phân tích…'}
+          placeholder={isProductMode(mode) ? (forced ? 'Mô tả trường hợp hoặc yêu cầu cho kỹ năng…' : mode === 'quick' ? 'Hỏi nhanh để tra cứu trực tiếp trong tài liệu…' : 'Hỏi bất kỳ điều gì, dán ảnh (Ctrl+V), hoặc gõ "/" để chọn kỹ năng…') : 'Mô tả yêu cầu cần phân tích…'}
           onChange={e => setDraft(e.target.value)}
           onKeyDown={e => {
             if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); if (slashHits.length) pickSlash(slashHits[0].key); else if (toolkitHit) openTool(toolHits[0]); else void send(); }
             else if (e.key === 'Escape' && slashHits.length) setDraft('');
           }} />
         <div className="ws-bar">
-          {/* Tự động: hệ thống tự chọn trả lời thẳng / kỹ năng / nhiều tác tử. A/B/C chỉ còn ở trang Thực nghiệm (đợt 4, đã duyệt 19/11). */}
-          {onUploadFile && <button type="button" className="ws-mic ws-attach" onClick={() => fileRef.current?.click()} aria-label="Đính kèm tài liệu" title="Tải tài liệu lên kho của không gian này"><Paperclip size={17} /></button>}
-          <button type="button" className="ws-skillbtn" onClick={() => { setForced(null); setDraft('/'); inputRef.current?.focus(); }} aria-label="Chọn kỹ năng" title="Chọn kỹ năng (hoặc gõ /)"><Sparkles size={14} />Kỹ năng</button>
-          <span className="ws-auto" title={MODE_INFO.quick.hint}>Tự động</span>
+          {/* Hợp đồng 2 chế độ sản phẩm thống nhất (V1.1): Hỏi nhanh (đường ngắn) và Điều phối (thích ứng). Bộ nhớ dài hạn đặt ở Menu tài khoản & Cài đặt. */}
+          {onUploadFile && <button type="button" className="ws-mic ws-attach" onClick={() => fileRef.current?.click()} aria-label="Đính kèm tài liệu" title="Tải tài liệu lên kho của không gian này"><Paperclip size={16} /></button>}
+          <button type="button" className={`ws-skillbtn${forced || slashQ !== null ? ' is-on' : ''}`} onClick={() => { setForced(null); setDraft('/'); inputRef.current?.focus(); }} aria-label="Chọn kỹ năng" title="Chọn kỹ năng (hoặc gõ /)"><Wand2 size={14} />Kỹ năng</button>
+          <span className="ws-bar-sep" aria-hidden="true" />
+          <div className="ws-mode-switch" role="group" aria-label="Chế độ xử lý AI">
+            <button type="button" className={mode === 'quick' ? 'is-on' : ''} aria-pressed={mode === 'quick'} disabled={!!pending}
+              onClick={() => setMode('quick')} title={MODE_INFO.quick.hint}><Zap size={12.5} />Hỏi nhanh</button>
+            <button type="button" className={mode === 'orchestrate' ? 'is-on' : ''} aria-pressed={mode === 'orchestrate'} disabled={!!pending}
+              onClick={() => setMode('orchestrate')} title={MODE_INFO.orchestrate.hint}><Sparkles size={12.5} />Điều phối</button>
+          </div>
           {Recognition && <button type="button" className={`ws-mic${listening ? ' is-on' : ''}`} onClick={listen} disabled={!!pending} aria-pressed={listening}
-            aria-label={listening ? 'Dừng nghe' : 'Hỏi bằng giọng nói'} title="Nói thay vì gõ (tiếng Việt). Trình duyệt nhận dạng giọng nói; Chrome và Edge có thể gửi âm thanh lên máy chủ của họ để nhận dạng."><Mic size={17} /></button>}
-          <button type="submit" className="send" disabled={!!pending || pasting || (!draft.trim() && !image)} aria-label="Gửi">{pending ? <span className="spin" /> : <ArrowUp size={18} />}</button>
+            aria-label={listening ? 'Dừng nghe' : 'Hỏi bằng giọng nói'} title="Nói thay vì gõ (tiếng Việt). Trình duyệt nhận dạng giọng nói; Chrome và Edge có thể gửi âm thanh lên máy chủ của họ để nhận dạng."><Mic size={16} /></button>}
+          {pending && (activeRunId || skillOn) ? (
+            <button type="button" className="send is-stop" disabled={cancelling}
+              onClick={() => { if (skillOn) { skillStop.current?.(); return; } setCancelling(true); cancelRun(activeRunId!).catch(() => {}); }}
+              aria-label="Dừng lượt chạy" title="Hủy lượt xử lý đang chạy"><Square size={14} /></button>
+          ) : (
+            <button type="submit" className="send" disabled={!!pending || pasting || (!draft.trim() && !image)} aria-label="Gửi">{pending ? <span className="spin" /> : <ArrowUp size={17} />}</button>
+          )}
         </div>
       </>}
     </form>
@@ -555,10 +631,10 @@ export const Workspace: React.FC<WorkspaceProps> = ({ workspaceId, conversationI
           {/* bỏ dòng tình trạng kho ở khung giữa (24/11, chủ dự án duyệt) */}
           {composer}
           <div className={`ws-chips${open ? ' is-in' : ''}`}>
-            {PRESETS.map(p => <button key={p.label} type="button" onClick={() => { setOpen(true); setDraft(p.text); setMode('quick'); inputRef.current?.focus(); speak('Đã điền câu hỏi. Bạn sửa thêm hoặc nhấn gửi nhé.'); }}>{p.label}</button>)}
+            {PRESETS.map(p => <button key={p.label} type="button" onClick={() => { setOpen(true); setDraft(p.text); setMode(m => (isProductMode(m) ? m : 'orchestrate')); inputRef.current?.focus(); speak('Đã điền câu hỏi. Bạn sửa thêm hoặc nhấn gửi nhé.'); }}>{p.label}</button>)}
           </div>
           {open && suggested.length > 0 && <div className="ws-suggest"><p>Gợi ý từ hồ sơ tài liệu</p><div>
-            {suggested.map(s => <button key={s.question} type="button" title={s.source} onClick={() => { setMode('quick'); setDraft(s.question); inputRef.current?.focus(); }}>{s.question}</button>)}
+            {suggested.map(s => <button key={s.question} type="button" title={s.source} onClick={() => { setMode(m => (isProductMode(m) ? m : 'orchestrate')); setDraft(s.question); inputRef.current?.focus(); }}>{s.question}</button>)}
           </div></div>}
           {docCount === 0 && onUploadFile && <div className="ws-start" aria-label="Bắt đầu với tài liệu">
             <button type="button" className="ws-start-up" onClick={() => fileRef.current?.click()}><Upload size={16} />Tải tài liệu của bạn lên</button>
@@ -582,7 +658,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({ workspaceId, conversationI
                 const prev = messages[i - 1], asked = messages[i - 2];
                 // Câu hỏi được gửi lại tự động sau lượt Phân tích bị từ chối: thay bằng một dòng ghi chú.
                 if (prev?.run_id && isPlanRejected(runs[prev.run_id]) && asked?.role === 'USER' && asked.content === m.content)
-                  return <p key={m.message_id} className="note ws-fallback">Đã tự trả lời lại bằng chế độ Tự động.</p>;
+                  return <p key={m.message_id} className="note ws-fallback">Đã tự trả lời lại bằng chế độ Điều phối.</p>;
                 const { ask, ocr } = splitAsk(m.content);
                 return <div key={m.message_id} className="ws-msg is-user"><p>{ask}</p>
                   {ocr && <details className="ws-ocr"><summary>Ảnh đính kèm · chữ nhận dạng được</summary><p>{ocr}</p></details>}
@@ -597,6 +673,8 @@ export const Workspace: React.FC<WorkspaceProps> = ({ workspaceId, conversationI
               const run = m.run_id ? runs[m.run_id] : undefined;
               const quick = isQuick(run);
               const cites = citationsOf(run);
+              const badge = badgeOf(run, cites);
+              const generalOnly = !!badge?.isGeneral;
               const failed = run?.status === 'FAILED';
               // "Theo tác tử": lượt có nhiều nhiệm vụ hoặc có tác tử chuyên môn (kể cả ô chat Tự động)
               const hasAgents = (run?.task_results?.length ?? 0) > 1 || (!quick && (run?.task_results?.length ?? 0) > 0) || !!run?.task_results?.some((r: any) => r.domain && r.domain !== 'general');
@@ -604,19 +682,22 @@ export const Workspace: React.FC<WorkspaceProps> = ({ workspaceId, conversationI
               return (
                 <article key={m.message_id} className="ws-msg is-bot">
                   <header>
-                    <span className="ws-tag">{quick ? <><Sparkles size={12} />Tự động</> : <><Microscope size={12} />{CONDITION_LABEL[run?.condition] ?? 'Phân tích'}</>}</span>
-                    {run?.status && <span className={`cht-status is-${String(run.status).toLowerCase()}`}>{STATUS_LABEL[run.status] ?? run.status}</span>}
+                    <span className="ws-tag">{quick ? <>{(run as any)?.mode_requested === 'quick' ? <Zap size={12} /> : <Sparkles size={12} />}{runModeLabel(run)}</> : <><Microscope size={12} />{CONDITION_LABEL[run?.condition] ?? 'Phân tích'}</>}</span>
+                    {badge && <span className={`cht-status ${badge.cls}`} title={badge.title}>{badge.label}</span>}
                     {(() => { const fu = run?.events?.find((e: any) => e.stage === 'follow_up_resolved'); return fu ? <span className="ws-fu" title="Câu hỏi ngắn được hiểu theo câu hỏi trước trong cuộc trò chuyện (chỉ để hiểu ý, không phải nguồn)"><CornerDownRight size={12} />Hiểu tiếp theo: “{String(fu.previous_request).slice(0, 70)}”</span> : null; })()}
                   </header>
-                  <div className="md"><Markdown text={failed ? explainFailure(m.content) : inlineCites(stripSources(answerText(m.content)), allDocs.length ? allDocs : docs)} /></div>
-                  {cites.length > 0 && <SourceList cites={cites} docs={allDocs.length ? allDocs : docs} onCite={showChunk} />}
+                  <div className="md"><Markdown text={failed ? explainFailure(m.content) : inlineCiteTokens(stripSources(answerText(m.content)), allDocs.length ? allDocs : docs)} onCite={id => showChunk(id, run?.run_id)} /></div>
+                  {!generalOnly && cites.length > 0 && <SourceList cites={cites} docs={allDocs.length ? allDocs : docs} onCite={id => showChunk(id, run?.run_id)} />}
                   {run && <footer>
                     <span className="ws-meta">{((run.metrics?.input_tokens ?? 0) + (run.metrics?.output_tokens ?? 0)).toLocaleString('vi-VN')} token · {((run.metrics?.latency_ms ?? 0) / 1000).toLocaleString('vi-VN', { maximumFractionDigits: 1 })} giây</span>
                     <button type="button" onClick={() => { setFocusRun(run.run_id); setCtxTab('process'); setCtxOpen(true); }}><ListChecks size={13} />Quá trình</button>
                     <button type="button" onClick={() => result && setTrace({ result, step: PIPELINE_STEPS[0] })}><Footprints size={13} />8 bước</button>
                     {quick && Array.isArray(run.events) && run.events.length > 0 && <button type="button" onClick={() => setOffice({ kind: 'replay', question: splitAsk(String(run.query ?? '')).ask, events: run.events })} title="Diễn lại lượt này trong văn phòng 3D theo mốc thời gian đã lưu"><Bot size={13} />Văn phòng</button>}
                     {hasAgents && <button type="button" aria-expanded={agentsOf === run.run_id} onClick={() => setAgentsOf(agentsOf === run.run_id ? null : run.run_id)}><Users size={13} />Theo tác tử</button>}
-                    {!failed && run.status !== 'NO_EVIDENCE' && <GroundingButton open={groundOf === run.run_id} onToggle={() => setGroundOf(groundOf === run.run_id ? null : run.run_id)} />}
+                    {(run.status === 'CANCELLED' || run.status === 'INTERRUPTED' || run.status === 'PARTIAL') && quick && (
+                      <button type="button" onClick={() => { void resumeRun(run.run_id).then(r2 => { setRuns(p => ({ ...p, [r2.run_id]: r2 })); if (r2.conversation_id) void load(r2.conversation_id); }).catch((e: Error) => setError(e.message)); }} title="Tiếp tục từ mốc checkpoint đã lưu"><RotateCcw size={13} />Tiếp tục</button>
+                    )}
+                    {!failed && !generalOnly && cites.length > 0 && run.status !== 'NO_EVIDENCE' && <GroundingButton open={groundOf === run.run_id} onToggle={() => setGroundOf(groundOf === run.run_id ? null : run.run_id)} />}
                     {!failed && <button type="button" onClick={() => readAloud(run.run_id, m.content)} aria-pressed={speaking === run.run_id}
                       title={viVoice ? 'Đọc to câu trả lời' : 'Máy chưa cài giọng đọc tiếng Việt; trình duyệt sẽ đọc bằng giọng mặc định'}>{speaking === run.run_id ? <><Square size={12} />Dừng đọc</> : <><Volume2 size={13} />Đọc to</>}</button>}
                     {!failed && run.status !== 'NO_EVIDENCE' && <button type="button" onClick={() => openReport(run.run_id)} title="Viết thành báo cáo hoàn chỉnh, tải Word hoặc PDF"><FileDown size={13} />Báo cáo</button>}
@@ -630,7 +711,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({ workspaceId, conversationI
                     return <div className="ws-next" aria-label="Bước tiếp theo"><span>Bước tiếp theo</span>
                       {canSaveReports() && <button type="button" onClick={() => saveAnswer(run.run_id, q, md, cites)} disabled={!!saved[run.run_id]}><Archive size={13} />{saved[run.run_id] ?? 'Lưu vào Kết quả'}</button>}
                       <button type="button" onClick={() => wordOf(run.run_id, q, md)}><FileDown size={13} />Xuất Word</button>
-                      {cites.length > 0 && <button type="button" onClick={() => showChunk(cites[0])}><BookOpen size={13} />Mở nguồn</button>}
+                      {!generalOnly && cites.length > 0 && <button type="button" onClick={() => showChunk(cites[0], run.run_id)}><BookOpen size={13} />Mở nguồn</button>}
                       {quick && <span className="ws-reask"><button type="button" aria-expanded={reask === run.run_id} onClick={() => setReask(reask === run.run_id ? null : run.run_id)}><RotateCcw size={13} />Hiểu sai? Chọn lại</button>
                         {reask === run.run_id && <span className="ws-reask-menu" role="menu">{REASK.map(o => <button key={o.agent} role="menuitem" type="button" onClick={() => { setReask(null); void send(undefined, { text: q, agent: o.agent }); }}>{o.label}</button>)}</span>}</span>}
                     </div>;
@@ -693,10 +774,10 @@ export const Workspace: React.FC<WorkspaceProps> = ({ workspaceId, conversationI
             onChange={e => { const fs = Array.from(e.target.files ?? []); e.target.value = ''; setError(null);
               void (async () => { const bad: string[] = []; for (const f of fs) { try { await onUploadFile?.(f); } catch (err: any) { bad.push(`${f.name}: ${err.message}`); } }
                 if (bad.length) setError(`Không thêm được ${bad.join('; ')}`); })(); }} />
-      {fullDoc && <DocumentReader sourceId={fullDoc.id} sourceName={fullDoc.name} onClose={() => setFullDoc(null)} />}
+      {fullDoc && <DocumentReader sourceId={fullDoc.id} sourceName={fullDoc.name} targetChunkId={fullDoc.chunkId} onClose={() => setFullDoc(null)} />}
     </main>
-    <WorkspaceContext tab={ctxTab} onTab={setCtxTab} docs={docs} picked={picked} onPick={setPicked} chunk={chunk} question={ctxAsk} onCloseChunk={() => setChunk(null)}
-      onOpenFull={(id, name) => setFullDoc({ id, name })} run={ctxRun} live={pending ? { steps: live.steps, elapsed } : null} draft={draft}
+    <WorkspaceContext tab={ctxTab} onTab={setCtxTab} docs={docs} chunk={chunk} question={ctxAsk} onCloseChunk={() => setChunk(null)}
+      onOpenFull={(id, name, chunkId) => setFullDoc({ id, name, chunkId })} run={ctxRun} live={pending ? { steps: live.steps, elapsed } : null} draft={draft}
       onUseSkill={k => { setForced(k); setDraft(''); setOpen(true); setCtxOpen(false); inputRef.current?.focus(); }} manage={manage}
       mobileOpen={ctxOpen} onMobileClose={() => setCtxOpen(false)} collapsed={ctxFold} onCollapse={foldCtx}
       cites={citationsOf(ctxRun).map(id => ({ id, label: citeLabel(id, docsForCite) }))} onCite={showChunk} />

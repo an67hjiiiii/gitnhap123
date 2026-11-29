@@ -34,8 +34,13 @@ _STOP = {"la", "gi", "nao", "nhung", "cac", "co", "khong", "the", "cua", "cho", 
          "theo", "tu", "den", "a", "an", "and", "or", "of", "to", "in", "on", "for", "is", "are", "what", "which", "how"}
 
 
+_NON_LATIN_SEP = re.compile(r"[^\x00-\x7f\u00c0-\u024f\u1e00-\u1eff\u0300-\u036f]+")
+
+
 def fold(text: str) -> str:
     text = (text or "").replace("đ", "d").replace("Đ", "D")
+    # Chèn khoảng trắng thay ký tự CJK/dấu ngoặc toàn chiều rộng trước khi bỏ non-ASCII để tránh dính token (vd. '2026年のSLA（Uptime）' -> '2026 sla uptime')
+    text = _NON_LATIN_SEP.sub(" ", text)
     return unicodedata.normalize("NFD", text).encode("ascii", "ignore").decode().lower()
 
 
@@ -66,17 +71,113 @@ def tokens(text: str) -> list[str]:
     out = [w for w in words if len(w) >= 2 and w not in _STOP]
     plain = [w for w in words if "_" not in w]
     out += [f"{a}_{b}" for a, b in zip(plain, plain[1:]) if a not in _STOP or b not in _STOP]
+    # Bảo toàn các locator số (kể cả 1 chữ số như Slide 6, Điều 3, Trang 5) cho BM25 chính xác
+    for m in re.finditer(r"\b(?:slide|slides|trang|page)\s+(\d{1,3})\b", folded):
+        out.append(f"page_{int(m.group(1))}")
+    for m in re.finditer(r"\b(?:dieu|article)\s+(\d{1,3})\b", folded):
+        out.append(f"article_{int(m.group(1))}")
     return out
 
 
 def headings(text: str) -> str:
-    """Dòng tiêu đề trong đoạn: dòng Markdown '#', hoặc dòng ngắn đánh số ('3.2 Bảng refunds', 'Điều 5. ...')."""
+    """Dòng tiêu đề trong đoạn: dòng Markdown '#', marker [Slide N]/[Page N], hoặc dòng ngắn đánh số."""
     keep = []
-    for line in (text or "").splitlines():
+    lines = (text or "").splitlines()
+    for idx, line in enumerate(lines):
         s = line.strip()
-        if s.startswith("#") or (len(s) <= 90 and re.match(r"^((\d+(\.\d+)*)|(dieu|chuong|muc|khoan)\s+\d+)[.)\s]", fold(s))):
+        if re.match(r"^(?:\[(?:Slide|Page|Trang)\s+\d+\]|##\s*Trang\s+\d+)$", s, re.I):
+            keep.append(s.strip("[]# "))
+            if idx + 1 < len(lines):
+                nxt = lines[idx + 1].strip()
+                if nxt and len(nxt) <= 90 and "|" not in nxt:
+                    keep.append(nxt.lstrip("# "))
+        elif s.startswith("#") or (len(s) <= 90 and re.match(r"^((\d+(\.\d+)*)|(dieu|chuong|muc|khoan)\s+\d+)[.)\s]", fold(s))):
             keep.append(s.lstrip("# "))
     return "\n".join(keep)
+
+
+_LOCATOR_PAGE_RE = re.compile(
+    r"\b(?:slide|slides|trang|page|tr\.|p\.)\s*(\d{1,3}(?:\s*(?:[-–—,&]|và|to|and)\s*\d{1,3})*)",
+    re.IGNORECASE,
+)
+_LOCATOR_STRUCT_PATS = (
+    ("article", re.compile(r"\b(?:điều|article)\s+(\d{1,3})\b", re.IGNORECASE)),
+    ("section", re.compile(r"\b(?:mục|section)\s+(\d+(?:\.\d+)*)\b", re.IGNORECASE)),
+    ("chapter", re.compile(r"\b(?:chương|chapter)\s+([IVXLCDM]+|\d{1,3})\b", re.IGNORECASE)),
+    ("appendix", re.compile(r"\b(?:phụ\s*lục|appendix)\s+([IVXLCDM]+|\d{1,3})\b", re.IGNORECASE)),
+    ("table", re.compile(r"\b(?:bảng|table)\s+(\d+(?:\.\d+)*)\b", re.IGNORECASE)),
+)
+
+
+def extract_query_locators(query: str) -> list[tuple[str, str]]:
+    """Trích các locator tường minh từ câu hỏi (Slide N, Trang N, Điều N, Mục X, Bảng N...) theo thứ tự xuất hiện."""
+    out: list[tuple[str, str]] = []
+    seen: set[tuple[str, str]] = set()
+
+    def _add(kind: str, val: str) -> None:
+        item = (kind, val.lower())
+        if item not in seen:
+            seen.add(item)
+            out.append(item)
+
+    for m in _LOCATOR_PAGE_RE.finditer(query or ""):
+        span_txt = m.group(1)
+        # Khoảng liên tiếp nhỏ (vd. "4-8", "35-36", tối đa 6 trang/khoảng để tránh nổ pool)
+        for rm in re.finditer(r"(\d{1,3})\s*(?:[-–—]|to)\s*(\d{1,3})", span_txt, re.I):
+            a, b = int(rm.group(1)), int(rm.group(2))
+            if 1 <= a <= b and (b - a) <= 6:
+                for p in range(a, b + 1):
+                    _add("page", str(p))
+        # Các số liệt kê riêng lẻ
+        for nm in re.finditer(r"\d{1,3}", span_txt):
+            p = int(nm.group(0))
+            if 1 <= p <= 999:
+                _add("page", str(p))
+        if len(out) >= 12:
+            break
+
+    for kind, pat in _LOCATOR_STRUCT_PATS:
+        for m in pat.finditer(query or ""):
+            _add(kind, m.group(1))
+    return out[:12]
+
+
+def match_chunk_locators(chunk: SourceChunk, locators: list[tuple[str, str]]) -> list[tuple[str, str]]:
+    """Kiểm tra chunk có khớp các locator (qua provenance hoặc fallback trực tiếp trên text)."""
+    if not locators:
+        return []
+    prov = chunk.provenance or {}
+    prov_pages = {str(p) for p in (prov.get("page_numbers") or [])}
+    prov_tags = {str(t).lower() for t in (prov.get("locator_tags") or [])}
+    txt = chunk.text or ""
+    matched: list[tuple[str, str]] = []
+    for kind, val in locators:
+        tag = f"{kind}:{val}"
+        if tag in prov_tags or (kind == "page" and val in prov_pages):
+            matched.append((kind, val))
+            continue
+        if kind == "page":
+            if re.search(
+                rf"(?im)(?:^\[(?:Slide|Page|Trang)\s+{re.escape(val)}\]|^##\s*Trang\s+{re.escape(val)}\b|^\s*{re.escape(val)}\s*(?:\||$))",
+                txt,
+            ):
+                matched.append((kind, val))
+        elif kind == "article":
+            if re.search(rf"(?im)\b(?:điều|article)\s+{re.escape(val)}\b", txt):
+                matched.append((kind, val))
+        elif kind == "section":
+            if re.search(rf"(?im)\b(?:mục|section)\s+{re.escape(val)}\b", txt):
+                matched.append((kind, val))
+        elif kind == "chapter":
+            if re.search(rf"(?im)\b(?:chương|chapter)\s+{re.escape(val)}\b", txt):
+                matched.append((kind, val))
+        elif kind == "appendix":
+            if re.search(rf"(?im)\b(?:phụ\s*lục|appendix)\s+{re.escape(val)}\b", txt):
+                matched.append((kind, val))
+        elif kind == "table":
+            if re.search(rf"(?im)\b(?:bảng|table)\s+{re.escape(val)}\b", txt):
+                matched.append((kind, val))
+    return matched
 
 
 def bm25_scores(query: str, chunks: list[SourceChunk]) -> dict[str, float]:
@@ -123,6 +224,15 @@ def fuse(query: str, chunks: list[SourceChunk], vector_ranked: list[str], top_k:
     q_words = {t for t in tokens(query) if "_" not in t}
     listing = bool(_LIST_Q.search(fold(query)))
     bm_max = bm[bm_ranked[0]] if bm_ranked else 0.0
+    locators = extract_query_locators(query)
+    loc_hits: dict[str, list[tuple[str, str]]] = {}
+    if locators:
+        for cid, c in by_id.items():
+            hits = match_chunk_locators(c, locators)
+            if hits:
+                loc_hits[cid] = hits
+                if cid not in score:
+                    score[cid] = 0.0
     for cid in score:
         c = by_id[cid]
         bonus = HEADING_WEIGHT * heading_match(query, c)
@@ -132,6 +242,8 @@ def fuse(query: str, chunks: list[SourceChunk], vector_ranked: list[str], top_k:
             bonus += TITLE_WEIGHT * len(q_words & set(tokens(c.source_name))) / len(q_words)
         if listing and _LIST_H.search(fold(headings(c.text))):
             bonus += LIST_WEIGHT
+        if cid in loc_hits:
+            bonus += min(6.0, 3.0 * len(loc_hits[cid]))
         score[cid] += bonus / RRF_K
     ranked = sorted(score, key=lambda cid: (-score[cid], cid))[:top_k]
     # BUG-B104-01: cân bằng đa tài liệu khi truy vấn trên >= 2 nguồn (không để 1 nguồn chiếm trọn top_k)
@@ -154,14 +266,47 @@ def fuse(query: str, chunks: list[SourceChunk], vector_ranked: list[str], top_k:
         if len(balanced) < top_k:
             balanced.extend(overflow[: top_k - len(balanced)])
         ranked = balanced
+    # Ghim đại diện cho các locator tường minh (vd. Slide 6, Slide 36, Điều 14) để không bị rơi ngoài top_k
+    pinned_ids: list[str] = []
+    if loc_hits:
+        pin_cap = max(2, top_k // 2)
+        for loc in locators:
+            if len(pinned_ids) >= pin_cap:
+                break
+            loc_cands = [cid for cid, hits in loc_hits.items() if loc in hits and cid not in pinned_ids]
+            if loc_cands:
+                best_cid = max(loc_cands, key=lambda cid: (score.get(cid, 0.0), -by_id[cid].index))
+                pinned_ids.append(best_cid)
+        pinned_set = set(pinned_ids)
+        ranked_set = set(ranked)
+        missing_pins = [cid for cid in pinned_ids if cid not in ranked_set]
+        if missing_pins:
+            kept = [cid for cid in ranked if cid in pinned_set]
+            others = [cid for cid in ranked if cid not in pinned_set]
+            keep_n = max(0, top_k - len(kept) - len(missing_pins))
+            ranked = kept + missing_pins + others[:keep_n]
+            ranked = sorted(ranked[:top_k], key=lambda cid: (-score[cid], cid))
     # Đoạn khớp từ khóa rất mạnh nhưng vector bỏ qua thì RRF xếp dưới đoạn "vừa vừa" ở cả hai danh sách (bỏ sót Nội quy
     # "gửi đơn trước 03 ngày", 21/11): giữ chắc tối đa STRONG_BM25 đoạn có điểm >= STRONG_RATIO * điểm BM25 cao nhất.
     if bm_ranked:
+        pinned_set = set(pinned_ids)
         strong = [cid for cid in bm_ranked[:STRONG_BM25] if bm[cid] >= STRONG_RATIO * bm[bm_ranked[0]] and cid not in ranked]
-        for cid in strong:
-            ranked = ranked[:top_k - 1] + [cid] if len(ranked) >= top_k else ranked + [cid]
-        ranked = sorted(ranked, key=lambda cid: (-score[cid], cid))
+        if strong:
+            slots = min(len(strong), max(1, top_k // 2))
+            chosen_strong = strong[:slots]
+            if len(ranked) < top_k:
+                need = min(len(chosen_strong), top_k - len(ranked))
+                ranked.extend(chosen_strong[:need])
+                chosen_strong = chosen_strong[need:]
+            for cid in chosen_strong:
+                replace_idx = next((idx for idx in range(len(ranked) - 1, -1, -1) if ranked[idx] not in pinned_set), None)
+                if replace_idx is not None:
+                    ranked[replace_idx] = cid
+                    pinned_set.add(cid)
+            ranked = sorted(ranked, key=lambda cid: (-score[cid], cid))
     trace = {"version": HYBRID_VERSION, "vector_candidates": len(vec), "bm25_candidates": len(bm_ranked),
+             "bm25_max": round(bm_max, 4),
+             "locator_pinned": pinned_ids,
              "from_bm25_only": [cid for cid in ranked if cid not in vec]}
     return [SourceChunk(**{**by_id[cid].__dict__, "score": round(score[cid], 6)}) for cid in ranked], trace
 
@@ -189,9 +334,13 @@ def continue_articles(found: list[SourceChunk], chunks: list[SourceChunk]) -> li
             and tail_stripped[-1].isalnum()
             and "|" not in tail_stripped.splitlines()[-1]
         )
+        cur_pages = set((c.provenance or {}).get("page_numbers") or ())
+        nxt_pages = set((nxt.provenance or {}).get("page_numbers") or ()) if nxt else set()
+        same_page_cont = bool(cur_pages and nxt_pages and (cur_pages & nxt_pages))
         if nxt and nxt.chunk_id not in have and (
             (heads and len(c.text) - heads[-1].start() <= ARTICLE_TAIL)
             or mid_sentence_cut
+            or same_page_cont
             or (len(tail_stripped) >= 500 and len(nxt.text) <= 300)
         ):
             out.append(SourceChunk(**{**nxt.__dict__, "score": c.score}))

@@ -1,4 +1,5 @@
 // Phần dùng chung của các trang phân tích (truy vết, gói thiết kế, rà soát bảo mật, đánh giá).
+import { takePendingReport } from '../../utils/pendingReport';
 import React, { useEffect, useState } from 'react';
 import { getChunk, getDocuments, listReports, SavedReport } from '../../services/api';
 import { Check, FileText, FolderOpen } from 'lucide-react';
@@ -73,6 +74,7 @@ export function DocPicker({ docs, selected, onChange, exclude, disabled, legend 
 }
 
 export function SavedReportsSelect({ saved, onLoad, disabled }: { saved: SavedReport[]; onLoad: (id: string) => void; disabled?: boolean }) {
+  useEffect(() => { const id = takePendingReport(saved.map(s => s.report_id)); if (id) onLoad(id); }, [saved]);
   if (saved.length === 0) return null;
   return (
     <label className="tv-saved"><span className="sr">Báo cáo đã lưu</span>

@@ -166,8 +166,17 @@ def quality_report(chunks, other_chunks) -> dict:
     bad = text.count("�") + len(re.findall(r"[ÃÂÆ][\x80-\xbf]", text))
     if bad:
         issues.append({"level": "high", "code": "encoding", "message": f"Có {bad} ký tự lỗi mã hóa (ví dụ “�”); nên lưu lại tệp dạng UTF-8 rồi nạp lại."})
+    source_name = (getattr(chunks[0], "source_name", "") if chunks else "") or ""
+    is_tabular = (
+        source_name.lower().endswith((".xlsx", ".csv", ".tsv"))
+        or sum(1 for ln in text.splitlines() if ln.count("|") >= 2) >= 3
+    )
     letters = sum(ch.isalpha() for ch in text)
-    if text and letters / len(text) < 0.5:
+    alnum = sum(ch.isalnum() for ch in text)
+    if text and (
+        (is_tabular and alnum / len(text) < 0.35)
+        or (not is_tabular and letters / len(text) < 0.5)
+    ):
         issues.append({"level": "medium", "code": "low_text", "message": "Tỷ lệ chữ thấp (nhiều ký hiệu, số hoặc bảng); có thể là bản scan hoặc dữ liệu thô."})
     sigs = Counter(" ".join(_tokens(c.text)) for c in chunks)
     dup = sum(n - 1 for s, n in sigs.items() if s and n > 1)

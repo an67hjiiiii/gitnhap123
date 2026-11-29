@@ -30,8 +30,9 @@ SUPPORTED_DOCUMENT_EXTENSIONS = {
     ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
     ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
 }
-# Word/Excel là tệp zip chứa XML: chặn tệp nén bom bằng giới hạn dung lượng sau giải nén.
+# Word/Excel là tệp zip chứa XML: chặn tệp nén bom bằng giới hạn số lượng mục và tổng byte giải nén thực tế.
 MAX_OFFICE_UNZIPPED_BYTES = 40_000_000
+MAX_OFFICE_ZIP_ENTRIES = 2000
 
 
 class DocumentTypeError(ValueError):
@@ -78,7 +79,7 @@ def extract_document(
             raise TypeError("PDF document data must be bytes")
         byte_size = len(data)
         _assert_size(byte_size)
-        raw_text, page_count = _extract_pdf_text(data)
+        raw_text, page_count, page_unit = _extract_pdf_text(data)
     elif suffix in (".docx", ".xlsx"):
         if not isinstance(data, bytes):
             raise TypeError("Office document data must be bytes")
@@ -130,7 +131,7 @@ def extract_document(
     if isinstance(content_type, str) and content_type.strip():
         provenance["declared_content_type"] = content_type.strip().lower()
     if suffix == ".pdf":
-        provenance.update({"page_count": page_count, "parser": "pypdf-text-v1"})
+        provenance.update({"page_count": page_count, "page_unit": page_unit, "parser": "pypdf-text-v1"})
     elif suffix in (".docx", ".xlsx"):
         provenance["parser"] = f"stdlib-ooxml-{suffix.lstrip('.')}-v1"
     elif suffix == ".csv":
@@ -160,7 +161,7 @@ def _clean_glued_bullets(text: str) -> str:
     return _GLUED_BULLET_RE.sub("\n- ", text)
 
 
-def _extract_pdf_text(data: bytes) -> tuple[str, int]:
+def _extract_pdf_text(data: bytes) -> tuple[str, int, str]:
     try:
         from pypdf import PdfReader
     except ImportError as exc:  # pragma: no cover - environment-specific
@@ -168,16 +169,39 @@ def _extract_pdf_text(data: bytes) -> tuple[str, int]:
 
     try:
         reader = PdfReader(BytesIO(data), strict=False)
-        pages = [_clean_glued_bullets(page.extract_text() or "") for page in reader.pages]
+        raw_pages: list[tuple[str, bool]] = []
+        for page in reader.pages:
+            txt = _clean_glued_bullets(page.extract_text() or "").strip()
+            is_landscape = False
+            try:
+                mb = page.mediabox
+                is_landscape = float(mb.width) > float(mb.height)
+            except Exception:
+                is_landscape = False
+            raw_pages.append((txt, is_landscape))
     except Exception as exc:
         raise DocumentTypeError("PDF text extraction failed") from exc
 
-    text = "\n\n".join(page for page in pages if page.strip()).strip()
+    landscape_count = sum(1 for txt, ls in raw_pages if txt and ls)
+    non_empty_count = sum(1 for txt, _ in raw_pages if txt)
+    page_unit = "slide" if non_empty_count and landscape_count * 2 >= non_empty_count else "page"
+    label = "Slide" if page_unit == "slide" else "Page"
+
+    pages: list[str] = []
+    for idx, (pg, _) in enumerate(raw_pages, start=1):
+        if not pg:
+            continue
+        first_line = pg.splitlines()[0].strip()
+        if not re.match(rf"^\[(?:Slide|Page|Trang)\s+{idx}\]$", first_line, re.I):
+            pg = f"[{label} {idx}]\n{pg}"
+        pages.append(pg)
+
+    text = "\n\n".join(pages).strip()
     if not text:
         raise DocumentTypeError(
             "PDF contains no extractable text; scanned-image OCR is not supported"
         )
-    return text, len(reader.pages)
+    return text, len(reader.pages), page_unit
 
 
 _W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
@@ -185,13 +209,38 @@ _S = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
 _R = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"
 
 
-def _office_xml(archive: zipfile.ZipFile, name: str) -> ElementTree.Element | None:
+def _read_zip_member(
+    archive: zipfile.ZipFile,
+    info: zipfile.ZipInfo,
+    budget: list[int],
+    kind: str,
+) -> bytes:
+    """Đọc từng khối từ ZIP và giới hạn theo số byte giải nén THỰC TẾ (tránh giả mạo header file_size)."""
+    out = bytearray()
+    with archive.open(info, "r") as stream:
+        while chunk := stream.read(65536):
+            budget[0] -= len(chunk)
+            if budget[0] < 0:
+                raise DocumentTypeError(f"{kind} file is too large after decompression")
+            out.extend(chunk)
+    return bytes(out)
+
+
+def _office_xml(
+    archive: zipfile.ZipFile,
+    name: str,
+    *,
+    budget: list[int] | None = None,
+    kind: str = "Office",
+) -> ElementTree.Element | None:
     try:
         info = archive.getinfo(name)
     except KeyError:
         return None
+    if budget is None:
+        budget = [MAX_OFFICE_UNZIPPED_BYTES]
     # expat >= 2.4 chặn mở rộng thực thể lồng (billion laughs); ElementTree không tải thực thể ngoài
-    return ElementTree.fromstring(archive.read(info))
+    return ElementTree.fromstring(_read_zip_member(archive, info, budget, kind))
 
 
 def _open_office(data: bytes, kind: str) -> zipfile.ZipFile:
@@ -199,7 +248,12 @@ def _open_office(data: bytes, kind: str) -> zipfile.ZipFile:
         archive = zipfile.ZipFile(BytesIO(data))
     except zipfile.BadZipFile as exc:
         raise DocumentTypeError(f"{kind} file is damaged or not a real {kind} file") from exc
-    if sum(info.file_size for info in archive.infolist()) > MAX_OFFICE_UNZIPPED_BYTES:
+    infos = archive.infolist()
+    if len(infos) > MAX_OFFICE_ZIP_ENTRIES:
+        archive.close()
+        raise DocumentTypeError(f"{kind} file contains too many ZIP entries")
+    if sum(info.file_size for info in infos) > MAX_OFFICE_UNZIPPED_BYTES:
+        archive.close()
         raise DocumentTypeError(f"{kind} file is too large after decompression")
     return archive
 
@@ -208,7 +262,8 @@ def _extract_docx_text(data: bytes) -> str:
     """Đoạn văn theo thứ tự; giữ ngắt dòng mềm (<w:br/>), danh sách (<w:numPr>), tiêu đề '#'; bảng thành dòng 'ô | ô'."""
     with _open_office(data, "DOCX") as archive:
         try:
-            root = _office_xml(archive, "word/document.xml")
+            budget = [MAX_OFFICE_UNZIPPED_BYTES]
+            root = _office_xml(archive, "word/document.xml", budget=budget, kind="DOCX")
         except ElementTree.ParseError as exc:
             raise DocumentTypeError("DOCX text extraction failed") from exc
     body = root.find(f"{_W}body") if root is not None else None
@@ -288,16 +343,17 @@ def xlsx_sheets(data: bytes) -> list[tuple[str, list[list[str]]]]:
     out: list[tuple[str, list[list[str]]]] = []
     with _open_office(data, "XLSX") as archive:
         try:
-            shared_root = _office_xml(archive, "xl/sharedStrings.xml")
-            workbook = _office_xml(archive, "xl/workbook.xml")
-            rels = _office_xml(archive, "xl/_rels/workbook.xml.rels")
+            budget = [MAX_OFFICE_UNZIPPED_BYTES]
+            shared_root = _office_xml(archive, "xl/sharedStrings.xml", budget=budget, kind="XLSX")
+            workbook = _office_xml(archive, "xl/workbook.xml", budget=budget, kind="XLSX")
+            rels = _office_xml(archive, "xl/_rels/workbook.xml.rels", budget=budget, kind="XLSX")
             shared = ["".join(t.text or "" for t in si.iter(f"{_S}t")) for si in shared_root.findall(f"{_S}si")] if shared_root is not None else []
             targets = {r.get("Id"): r.get("Target") for r in (rels if rels is not None else [])}
             sheets = workbook.find(f"{_S}sheets") if workbook is not None else None
             for sheet in (list(sheets) if sheets is not None else []):
                 target = targets.get(sheet.get(f"{_R}id")) or ""
                 path = target.lstrip("/") if target.startswith("/") else posixpath.normpath(posixpath.join("xl", target))
-                sheet_root = _office_xml(archive, path)
+                sheet_root = _office_xml(archive, path, budget=budget, kind="XLSX")
                 if sheet_root is None:
                     continue
                 rows: list[list[str]] = []

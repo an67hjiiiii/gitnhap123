@@ -4,7 +4,7 @@ import type { NavigationTab } from '../types';
 
 export const NAV_ORDER: NavigationTab[] = [
   // Nhóm 1: Làm việc
-  'orchestration', 'toolkit', 'office',
+  'orchestration', 'composer', 'toolkit', 'office',
   // Nhóm 2: Tri thức & Quản lý
   'library', 'documents', 'consistency', 'compare', 'results', 'tasks', 'overview', 'organization',
   // Nhóm 3: Nghiên cứu (Phòng thí nghiệm)

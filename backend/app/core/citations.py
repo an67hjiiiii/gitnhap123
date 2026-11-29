@@ -156,11 +156,22 @@ def resolve_citations(
                     break
 
         combined = [*valid, *extras]
-        # Grounded Citation Pruning: nếu đã có chunk hỗ trợ trực tiếp (khớp số liệu hoặc >=3 cụm 2 tiếng),
-        # loại bỏ các chunk bị mô hình 4B cite nhầm (0 số khớp và <=1 cụm từ chung như tên công ty).
+        # Grounded Citation Pruning: loại bỏ các chunk bị mô hình 4B cite thừa (0 số khớp và không khớp cụm 2 tiếng đặc trưng),
+        # đồng thời bỏ qua các cụm tên tệp/tên tổ chức lặp lại ở mọi đoạn để không giữ oan cả 5/5 đoạn.
         if len(combined) > 1:
-            supports = {cid: _chunk_support(by_id[cid]) for cid in combined if cid in by_id}
-            has_strong = any(nh >= 1 or bh >= 3 for nh, bh in supports.values())
+            doc_freq: dict[str, int] = {}
+            for c in available:
+                for bg in {t for t in _content_tokens(c.text) if "_" in t}:
+                    doc_freq[bg] = doc_freq.get(bg, 0) + 1
+            generic_bgs = {bg for bg, cnt in doc_freq.items() if len(available) >= 3 and cnt >= max(3, len(available) - 1)}
+
+            def _distinct_support(ch: SourceChunk) -> tuple[int, int]:
+                c_nums = _significant_numbers(ch.text)
+                c_bgs = {t for t in _content_tokens(ch.text) if "_" in t} - generic_bgs
+                return len(ans_nums & c_nums), len((ans_bigrams - generic_bgs) & c_bgs)
+
+            supports = {cid: _distinct_support(by_id[cid]) for cid in combined if cid in by_id}
+            has_strong = any(nh >= 1 or bh >= 2 for nh, bh in supports.values())
             if has_strong:
                 pruned = [cid for cid in combined if supports.get(cid, (0, 0))[0] >= 1 or supports.get(cid, (0, 0))[1] >= 2]
                 if pruned:
@@ -168,20 +179,26 @@ def resolve_citations(
         return combined, invalid
 
     # Grounded fallback khi mô hình quên điền toàn bộ citations:
+    # Bỏ qua bigram chung xuất hiện ở hầu hết các đoạn (như tên công ty/tên sổ tay) để tránh gắn nhầm cả kho!
+    fb_df: dict[str, int] = {}
+    for c in available:
+        for bg in {t for t in _content_tokens(c.text) if "_" in t}:
+            fb_df[bg] = fb_df.get(bg, 0) + 1
+    fb_generic = {bg for bg, cnt in fb_df.items() if len(available) >= 3 and cnt >= max(3, len(available) - 1)}
     scored: list[tuple[float, str]] = []
     for c in available:
         c_nums = _significant_numbers(c.text)
         c_toks = _content_tokens(c.text)
-        c_bigrams = {t for t in c_toks if "_" in t}
+        c_bigrams = {t for t in c_toks if "_" in t} - fb_generic
         num_hits = len(ans_nums & c_nums)
-        bi_hits = len(ans_bigrams & c_bigrams)
+        bi_hits = len((ans_bigrams - fb_generic) & c_bigrams)
         word_hits = len((ans_toks - ans_bigrams) & (c_toks - c_bigrams))
-        score = num_hits * 2.5 + bi_hits * 1.4 + word_hits * 0.35
-        if num_hits >= 1 or bi_hits >= 2 or word_hits >= 5:
+        score = num_hits * 2.5 + bi_hits * 1.5 + word_hits * 0.35
+        if num_hits >= 1 or bi_hits >= 3 or word_hits >= 6:
             scored.append((score, c.chunk_id))
     if not scored:
         return valid, invalid
     scored.sort(key=lambda x: (-x[0], x[1]))
     top_score = scored[0][0]
-    recovered = [cid for sc, cid in scored[:3] if sc >= max(2.2, top_score * 0.65)]
+    recovered = [cid for sc, cid in scored[:3] if sc >= max(2.5, top_score * 0.7)]
     return recovered, []

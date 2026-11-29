@@ -5,6 +5,7 @@ import {
   ArrowLeft, ArrowRight, BookOpenText, Calculator, FileSignature, FileText, FolderCheck, GraduationCap, ListChecks, ListOrdered,
   MessageCircleQuestion, PencilRuler, Scale, SpellCheck, Users, Search, CheckCircle2, GitCompareArrows,
 } from 'lucide-react';
+import { CompareView } from './CompareView';
 import { ChecklistView, ChecklistMode } from './ChecklistView';
 import { ConditionCheckView, ProcedureView } from './CaseworkViews';
 import { ReqQualityView } from './ReqQualityView';
@@ -19,6 +20,7 @@ import { ContractReview } from './tools/ContractReview';
 import { DossierChecklist } from './tools/DossierChecklist';
 import { DocumentValidity } from './tools/DocumentValidity';
 import { Doc } from './analysis/shared';
+import { pendingKind } from '../utils/pendingReport';
 import './casework.css';
 
 type Props = { docs: Doc[]; workspaceId: number | string };
@@ -28,7 +30,7 @@ const SOFTWARE_SOURCES: { mode: ChecklistMode; label: string }[] = [
   { mode: 'traceability', label: 'Yêu cầu có mã (FR-, NFR-…)' }, { mode: 'security', label: 'Bảo mật (OWASP ASVS)' }, { mode: 'criteria', label: 'Danh mục tự nhập' },
 ];
 const SoftwareCriteria: React.FC<Props> = ({ docs, workspaceId }) => {
-  const [source, setSource] = useState<ChecklistMode>('traceability');
+  const [source, setSource] = useState<ChecklistMode>(pendingKind() === 'security_review' ? 'security' : 'traceability');
   return <>
     <div className="tk-sources" role="radiogroup" aria-label="Nguồn tiêu chí"><span>Nguồn tiêu chí:</span>
       {SOFTWARE_SOURCES.map(s => <button key={s.mode} role="radio" aria-checked={source === s.mode} className={`chip${source === s.mode ? ' is-on' : ''}`} onClick={() => setSource(s.mode)}>{s.label}</button>)}</div>
@@ -52,6 +54,7 @@ const TOOLS: Record<string, { tagline: string; tools: Tool[] }> = {
   legal_admin: { tagline: 'Dành cho pháp chế, văn thư, bộ phận một cửa', tools: [
     { id: 'contract', title: 'Rà soát hợp đồng', Icon: FileText, what: 'Kiểm nội dung chủ yếu theo Điều 398 BLDS 2015, chỉ ra điều khoản rủi ro.', when: 'Trước khi ký hoặc trình duyệt hợp đồng.', render: p => <ContractReview docs={p.docs} /> },
     { id: 'dossier', title: 'Hồ sơ thủ tục', Icon: FolderCheck, what: 'Danh mục giấy tờ cần nộp, đánh dấu đã có, các bước, thời hạn, lệ phí.', when: 'Chuẩn bị hoặc tiếp nhận hồ sơ.', render: p => <DossierChecklist docs={p.docs} /> },
+    { id: 'compare', title: 'So sánh phiên bản', Icon: GitCompareArrows, what: 'Bản mới khác bản cũ ở Chương, Điều, Khoản nào: thêm, sửa, bỏ, giữ, di chuyển.', when: 'Có quy chế, quy định, hợp đồng bản mới thay bản cũ.', render: p => <CompareView key={`cmp-${p.workspaceId}`} docs={p.docs} workspaceId={p.workspaceId} /> },
     { id: 'validity', title: 'Hiệu lực văn bản', Icon: Scale, what: 'Số hiệu, ngày hiệu lực, văn bản đã bị thay thế trong kho.', when: 'Trước khi viện dẫn một văn bản.', render: p => <DocumentValidity docs={p.docs} /> },
   ] },
   software: { tagline: 'Dành cho phân tích nghiệp vụ, kiến trúc, kiểm thử phần mềm', tools: [
@@ -66,69 +69,95 @@ const TOOLS: Record<string, { tagline: string; tools: Tool[] }> = {
   ] },
 };
 
-// Danh mục kỹ năng (Đợt 5): một danh mục chung lọc theo ngành, thay cho trang "Bộ công cụ <ngành>".
-const CATEGORY: Record<string, string> = { education: 'Giáo dục', business_hr: 'Công ty', legal_admin: 'Văn phòng', software: 'Kỹ thuật', general: 'Chung' };
-// kỹ năng gọi được ngay trong ô chat Tự động (bộ định tuyến chọn hoặc gõ "/")
-const IN_CHAT: Record<string, string> = { procedure: 'procedure', conditions: 'conditions', quiz: 'quiz', validity: 'validity', contract: 'contract_review', compare: 'compare' };
-// kỹ năng đã kiểm chứng trực tiếp trên giao diện (mô hình cục bộ qwen3:4b)
-const RAN = new Set(['quiz', 'procedure', 'conditions', 'validity', 'compare']);
+// Danh mục kỹ năng theo nhóm nghiệp vụ (29/11, checklist Skills V1.1 mục 1): 6 nhóm + 2 tiện ích thay cho lọc theo ngành.
+// Khóa "<bộ>:<id>" giữ nguyên id và deep link cũ (oq-open-tool { pack, id }).
+const GROUPS: { id: string; label: string; desc: string }[] = [
+  { id: 'G01', label: 'Tra cứu tri thức', desc: 'Tìm đúng Điều, Khoản và trả lời có căn cứ' },
+  { id: 'G02', label: 'Xét duyệt hồ sơ', desc: 'Một hồ sơ, cả danh sách hoặc theo bộ tiêu chí' },
+  { id: 'G03', label: 'Quy trình và thủ tục', desc: 'Các bước, giấy tờ, cấp duyệt' },
+  { id: 'G04', label: 'So sánh văn bản', desc: 'Phiên bản mới khác gì, văn bản còn hiệu lực không' },
+  { id: 'G05', label: 'Rà soát hợp đồng', desc: 'Nội dung chủ yếu và điều khoản rủi ro' },
+  { id: 'G06', label: 'Phân tích phần mềm', desc: 'Yêu cầu, truy vết, thiết kế' },
+  { id: 'T01', label: 'Tính toán', desc: 'Tiện ích: phép năm, tiền làm thêm' },
+  { id: 'T02', label: 'Tạo câu hỏi ôn tập', desc: 'Tiện ích: câu hỏi trắc nghiệm từ tài liệu' },
+];
+// nhóm, tài liệu cần, phần do mã tính / do AI (để người dùng biết kết quả nào kiểm lại được bằng tay)
+const META: Record<string, { group: string; needs: string; how: string }> = {
+  'education:lookup': { group: 'G01', needs: 'Quy chế, quy định có "Điều N"', how: 'Mã tìm Điều, AI tóm câu trả lời' },
+  'general:conditions': { group: 'G02', needs: 'Quy định + mô tả trường hợp', how: 'AI trích điều kiện, mã so con số' },
+  'education:roster': { group: 'G02', needs: 'Quy chế + bảng Excel danh sách', how: 'AI trích ngưỡng, mã chấm từng dòng' },
+  'general:criteria': { group: 'G02', needs: 'Tài liệu + danh mục tiêu chí', how: 'AI đối chiếu từng tiêu chí, có trích dẫn' },
+  'general:procedure': { group: 'G03', needs: 'Quy định có mô tả quy trình', how: 'AI trích bước, mã kiểm căn cứ' },
+  'business_hr:approval': { group: 'G03', needs: 'Nội quy có cấp duyệt', how: 'AI đọc, mã chọn cấp duyệt theo ngưỡng' },
+  'legal_admin:dossier': { group: 'G03', needs: 'Văn bản hướng dẫn thủ tục', how: 'AI trích giấy tờ, bước, lệ phí' },
+  'legal_admin:compare': { group: 'G04', needs: 'Hai phiên bản của một văn bản', how: 'Mã tính toàn bộ' },
+  'legal_admin:validity': { group: 'G04', needs: 'Văn bản quy phạm có số hiệu', how: 'Mã tính toàn bộ' },
+  'legal_admin:contract': { group: 'G05', needs: 'Hợp đồng', how: 'Luật cố định + AI nhận định rủi ro' },
+  'software:criteria': { group: 'G06', needs: 'Đặc tả có mã yêu cầu, thiết kế', how: 'AI đối chiếu, mã kiểm mã yêu cầu' },
+  'software:req_quality': { group: 'G06', needs: 'Đặc tả yêu cầu', how: 'Luật ISO 29148 + AI gợi ý viết lại' },
+  'software:design': { group: 'G06', needs: 'Một yêu cầu + tài liệu kỹ thuật', how: 'AI viết bản nháp thiết kế' },
+  'business_hr:pay': { group: 'T01', needs: 'Nội quy có hệ số phép, làm thêm', how: 'AI trích hệ số, mã tính tiền và ngày' },
+  'education:quiz': { group: 'T02', needs: 'Bài giảng, giáo trình', how: 'AI viết câu hỏi, mã kiểm đáp án có trong tài liệu' },
+  'business_hr:faq': { group: 'G01', needs: 'Nội quy, chính sách', how: 'AI viết, mã chặn số liệu bịa' },
+};
+const TITLE_OVERRIDE: Record<string, string> = { 'software:criteria': 'Truy vết yêu cầu và bảo mật', 'general:criteria': 'Rà soát theo tiêu chí' };
+// kỹ năng gọi được ngay trong ô chat (bộ định tuyến chọn hoặc gõ "/")
+const IN_CHAT: Record<string, string> = { procedure: 'procedure', conditions: 'conditions', quiz: 'quiz', validity: 'validity', contract: 'contract_review', compare: 'compare', approval: 'approver', lookup: 'lookup', faq: 'faq' };
 const fold = (v: string) => v.normalize('NFD').replace(/\p{M}/gu, '').replace(/đ/gi, 'd').toLowerCase();
 
 export const ToolkitView: React.FC<{ pack?: string | null; initialTool?: { pack: string; id: string } | null } & Props> = ({ pack, docs, workspaceId, initialTool }) => {
-  const [cat, setCat] = useState<string>('all');
   const [q, setQ] = useState('');
   const [open, setOpen] = useState<{ pack: string; id: string } | null>(initialTool ?? null);
   React.useEffect(() => { if (initialTool) setOpen(initialTool); }, [initialTool?.pack, initialTool?.id]);
-  const baseTools = Object.entries(TOOLS).flatMap(([k, kit]) => kit.tools.map(t => ({ ...t, pack: k, externalTab: undefined as string | undefined })))
-    .filter((t, i, arr) => arr.findIndex(x => x.id === t.id) === i);  // "Rà soát theo tiêu chí" có ở hai ngành: hiện một lần
-  const all = [
-    ...baseTools,
-    {
-      id: 'compare',
-      pack: 'legal_admin',
-      title: 'So sánh phiên bản',
-      Icon: GitCompareArrows,
-      what: 'Bản mới khác bản cũ ở Chương, Điều, Khoản nào: thêm, sửa, bỏ, giữ, di chuyển.',
-      when: 'Có quy chế, quy định, hợp đồng bản mới thay bản cũ.',
-      render: () => null,
-      externalTab: 'compare',
-    },
-  ];
-  const kit = open ? TOOLS[open.pack] : null;
-  const tool = kit?.tools.find(t => t.id === open!.id);
+  // hai bản "Rà soát theo tiêu chí" (dùng chung / phần mềm) là hai kỹ năng khác nhau: giữ cả hai, khóa theo bộ:id
+  const baseTools = Object.entries(TOOLS).flatMap(([k, kit]) => kit.tools.map(t => ({ ...t, title: TITLE_OVERRIDE[`${k}:${t.id}`] ?? t.title, pack: k })));
+  const groupOf = (t: { pack: string; id: string }) => META[`${t.pack}:${t.id}`]?.group ?? 'T01';
+  const tool = open ? baseTools.find(t => t.pack === open.pack && t.id === open.id) : undefined;
+  const siblings = tool ? baseTools.filter(t => groupOf(t) === groupOf(tool)) : [];
 
   if (tool && open) return (
     <div className={`tk is-${open.pack}`}>
       <div className="tk-crumb">
         <button className="btn btn-ghost is-sm" onClick={() => setOpen(null)}><ArrowLeft size={15} />Danh mục kỹ năng</button>
-        <nav className="tk-switch" aria-label="Chuyển kỹ năng cùng ngành">{kit!.tools.map(t => <button key={t.id} className={t.id === tool.id ? 'is-on' : ''} aria-current={t.id === tool.id ? 'page' : undefined} onClick={() => setOpen({ pack: open.pack, id: t.id })}><t.Icon size={15} />{t.title}</button>)}</nav>
+        {siblings.length > 1 && <nav className="tk-switch" aria-label="Chuyển kỹ năng cùng nhóm">{siblings.map(t => { const on = t.pack === tool.pack && t.id === tool.id;
+          return <button key={`${t.pack}-${t.id}`} className={on ? 'is-on' : ''} aria-current={on ? 'page' : undefined} onClick={() => setOpen({ pack: t.pack, id: t.id })}><t.Icon size={15} />{t.title}</button>; })}</nav>}
       </div>
       {tool.render({ docs, workspaceId })}
     </div>
   );
 
   const k = fold(q.trim());
-  const shown = all.filter(t => (cat === 'all' || t.pack === cat) && (!k || fold(`${t.title} ${t.what} ${t.when}`).includes(k)));
-  const count = (c: string) => all.filter(t => c === 'all' || t.pack === c).length;
+  // gõ tên kỹ năng cũ thì thẻ nhóm còn đúng kỹ năng đó, bấm là mở thẳng
+  const cards = GROUPS.map(g => {
+    const tools = baseTools.filter(t => groupOf(t) === g.id);
+    const hit = !k || fold(`${g.label} ${g.desc}`).includes(k) ? tools
+      : tools.filter(t => fold(`${t.title} ${t.what} ${t.when} ${META[`${t.pack}:${t.id}`]?.needs ?? ''}`).includes(k));
+    return { ...g, tools: hit };
+  }).filter(g => g.tools.length);
+  const section = (title: string, list: typeof cards) => list.length > 0 && <section className="tk-sec" aria-label={title}>
+    <h2 className="tk-sec-h">{title}</h2>
+    <div className="tk-grid">{list.map((g, i) => { const first = g.tools[0]; return (
+      <article key={g.id} className={`tk-card tk-card2 is-${first.pack}`} style={{ animationDelay: `${i * 30}ms` }}>
+        <span className="tk-top"><span className="tk-ico"><first.Icon size={20} /></span>
+          {g.tools.some(t => IN_CHAT[t.id]) && <i className="tk-chat" title="Gọi được ngay trong ô chat hoặc gõ /"><MessageCircleQuestion size={12} />Trong chat</i>}</span>
+        <b>{g.label}</b><span className="tk-what">{g.desc}</span>
+        <ul className="tk-ways">{g.tools.map(t => <li key={`${t.pack}-${t.id}`}>
+          <button type="button" onClick={() => setOpen({ pack: t.pack, id: t.id })} title={`${t.what} Cần: ${META[`${t.pack}:${t.id}`]?.needs}. Cách làm: ${META[`${t.pack}:${t.id}`]?.how}.`}>
+            <t.Icon size={15} /><span>{t.title}</span><ArrowRight size={14} /></button></li>)}</ul>
+      </article>); })}</div>
+  </section>;
   return (
     <main className="pg tk tk-home tk-catalog">
       <div className="pg-col">
-        <header className="tk-hero"><p className="tk-kicker">Danh mục kỹ năng</p><h1>Kỹ năng theo ngành</h1>
-          <p>{all.length} kỹ năng chuyên môn dùng chung một kho tài liệu. Nhãn “Trong chat” gọi được ngay tại khung hỏi đáp hoặc bằng lệnh “/”.</p>
+        <header className="tk-hero"><p className="tk-kicker">Danh mục kỹ năng</p><h1>Kỹ năng theo nghiệp vụ</h1>
+          <p>6 nhóm nghiệp vụ và 2 tiện ích, dùng chung một kho tài liệu. Chọn việc cần làm trong từng nhóm. Nhóm có nhãn “Trong chat” gọi được ngay tại khung hỏi đáp hoặc bằng lệnh “/”.</p>
           <div className="tk-filter">
-            <nav className="tk-packs" aria-label="Lọc theo ngành">{['all', ...Object.keys(CATEGORY)].map(c => <button key={c} type="button" className={c === cat ? 'is-on' : ''} aria-pressed={c === cat} onClick={() => setCat(c)}>
-              {c === 'all' ? 'Tất cả' : CATEGORY[c]} <em>{count(c)}</em></button>)}</nav>
-            <label className="lib-find tk-find"><Search size={15} /><input value={q} onChange={e => setQ(e.target.value)} placeholder="Tìm kỹ năng…" aria-label="Tìm kỹ năng" /></label>
+            <label className="lib-find tk-find"><Search size={15} /><input value={q} onChange={e => setQ(e.target.value)} placeholder="Tìm việc cần làm…" aria-label="Tìm kỹ năng" /></label>
           </div></header>
-        {shown.length === 0 ? <p className="tk-note">Không có kỹ năng nào khớp “{q}”.</p> : <div className="tk-grid">{shown.map((t, i) => (
-          <button key={t.id} className={`tk-card tk-card2 is-${t.pack}`} onClick={() => t.externalTab ? window.dispatchEvent(new CustomEvent('oq-go', { detail: t.externalTab })) : setOpen({ pack: t.pack, id: t.id })} title={`Dùng khi: ${t.when}`} style={{ animationDelay: `${i * 30}ms` }}>
-            <span className="tk-top"><span className="tk-ico"><t.Icon size={20} /></span><i className="tk-cat">{CATEGORY[t.pack]}</i></span>
-            <b>{t.title}</b><span className="tk-what">{t.what}</span>
-            <span className="tk-foot"><span className="tk-go">Mở <ArrowRight size={14} /></span>
-              {IN_CHAT[t.id] && <i className="tk-chat" title="Gọi được ngay trong ô chat hoặc gõ /"><MessageCircleQuestion size={12} />Trong chat</i>}
-              {RAN.has(t.id) && <i className="tk-ran" title="Đã kiểm chứng trực tiếp trên giao diện"><CheckCircle2 size={12} />Đã kiểm chứng</i>}</span>
-          </button>))}</div>}
-        <p className="tk-note">Kết quả của các kỹ năng kèm trích dẫn đoạn tài liệu gốc; phép so sánh, tính toán và kết luận cuối do luật cố định thực hiện, mô hình chỉ đọc và trích thông tin.</p>
+        {cards.length === 0 && <p className="tk-note">Không có kỹ năng nào khớp “{q}”.</p>}
+        {section('Nhóm nghiệp vụ', cards.filter(g => g.id[0] === 'G'))}
+        {section('Tiện ích', cards.filter(g => g.id[0] === 'T'))}
+        <p className="tk-note">Di chuột vào từng việc để xem cần tài liệu gì, phần nào do mã tính, phần nào do AI. Kết quả kèm trích dẫn đoạn tài liệu gốc để đối chiếu; đây là hỗ trợ, người có thẩm quyền quyết định cuối cùng.</p>
       </div>
     </main>
   );

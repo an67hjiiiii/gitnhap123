@@ -4,7 +4,7 @@
    mỗi trang, màu nhấn chỉ trên dữ liệu và hành động chính, chuyển động trả lời thao tác của người dùng. */
 
 .st-app{
-  --ink:#0f1b2b;--text:#3f4f63;--muted:#66758a;--faint:#6a7889; /* chữ phụ đạt 4,5:1 trên nền trắng (đo 19/11: màu cũ #94a1b2 chỉ 2,4:1) */
+  --ink:#0f1b2b;--text:#3f4f63;--muted:#56657a;--faint:#6a7889; /* muted 29/11: 4,3:1 trên nền trang → trên 4,5:1. chữ phụ đạt 4,5:1 trên nền trắng (đo 19/11: màu cũ #94a1b2 chỉ 2,4:1) */
   --ground:#f3f6f9;--side:rgba(255,255,255,.55);--main:transparent;
   --line:rgba(15,27,43,.08);--hover:rgba(255,255,255,.7);
   --accent:#1d66c9;--accent-2:#38b6e8;--cyan:#7fd3ff;--night:#07111c;--display:'Inter Tight Variable','Be Vietnam Pro',system-ui,sans-serif;--accent-soft:rgba(29,102,201,.08);

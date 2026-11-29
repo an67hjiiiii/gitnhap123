@@ -321,6 +321,184 @@ function createV12TwoToneArmTexture(accentHex: string): THREE.CanvasTexture {
  * 5. thinking: Mắt 1 lớn 1 nhỏ nheo liếc lên + 3 chấm suy nghĩ (đang phân rã / chờ LLM)
  * 6. alert: Mắt nhíu cảnh báo + miệng zig-zag + chấm than vàng ! (Reviewer trả bài / lỗi QC)
  */
+function drawV12OledFaceToCtx(
+  ctx: CanvasRenderingContext2D,
+  eyeHex: string,
+  mood: V12Mood,
+  blink: boolean,
+  lookX: number,
+): void {
+  ctx.fillStyle = '#030508';
+  ctx.fillRect(0, 0, 512, 512);
+
+  const ox = lookX * 14;
+  ctx.save();
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+
+  if (mood === 'sleep') {
+    ctx.strokeStyle = '#94b8d8';
+    ctx.fillStyle = '#94b8d8';
+    ctx.shadowColor = '#60a5fa';
+    ctx.shadowBlur = 5;
+    ctx.lineWidth = 14;
+    ctx.beginPath();
+    ctx.arc(164, 248, 54, 0.14 * Math.PI, 0.86 * Math.PI, false);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(348, 248, 54, 0.14 * Math.PI, 0.86 * Math.PI, false);
+    ctx.stroke();
+    ctx.lineWidth = 9;
+    ctx.beginPath();
+    ctx.ellipse(256, 326, 13, 11, 0, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.font = '800 40px "Segoe UI", sans-serif';
+    ctx.fillText('z', 372, 184);
+    ctx.font = '800 26px "Segoe UI", sans-serif';
+    ctx.fillText('z', 402, 156);
+  } else if (blink) {
+    // Nhịp chớp mắt tự nhiên (~160ms)
+    ctx.strokeStyle = mood === 'cat' ? '#cfe4f7' : eyeHex;
+    ctx.shadowColor = eyeHex;
+    ctx.shadowBlur = 6;
+    ctx.lineWidth = 14;
+    ctx.beginPath();
+    ctx.moveTo(106 + ox, 256);
+    ctx.quadraticCurveTo(164 + ox, 272, 222 + ox, 256);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(290 + ox, 256);
+    ctx.quadraticCurveTo(348 + ox, 272, 406 + ox, 256);
+    ctx.stroke();
+  } else if (mood === 'cat') {
+    ctx.fillStyle = '#cfe4f7';
+    ctx.shadowColor = '#93c5fd';
+    ctx.shadowBlur = 6;
+    ctx.beginPath();
+    ctx.ellipse(163 + ox, 244, 67, 67, 0, 0, Math.PI * 2);
+    ctx.ellipse(349 + ox, 244, 67, 67, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.shadowBlur = 0;
+    ctx.strokeStyle = '#030508';
+    ctx.lineWidth = 8;
+    ctx.beginPath();
+    ctx.moveTo(94 + ox, 222);
+    ctx.lineTo(233 + ox, 267);
+    ctx.moveTo(418 + ox, 222);
+    ctx.lineTo(279 + ox, 267);
+    ctx.stroke();
+    ctx.strokeStyle = '#cfe4f7';
+    ctx.shadowBlur = 5;
+    ctx.lineWidth = 11;
+    ctx.beginPath();
+    ctx.arc(233 + ox, 318, 22, 0.12 * Math.PI, 0.9 * Math.PI, false);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(279 + ox, 318, 22, 0.1 * Math.PI, 0.88 * Math.PI, false);
+    ctx.stroke();
+  } else if (mood === 'focused') {
+    ctx.fillStyle = eyeHex;
+    ctx.shadowColor = eyeHex;
+    ctx.shadowBlur = 7;
+    const drawEye = (side: -1 | 1) => {
+      ctx.save();
+      ctx.translate(256 + ox + side * 95, 260);
+      ctx.beginPath();
+      ctx.moveTo(side * 82, -56);
+      ctx.quadraticCurveTo(side * 20, -15, -side * 67, -10);
+      ctx.quadraticCurveTo(-side * 81, 53, -side * 8, 67);
+      ctx.quadraticCurveTo(side * 81, 71, side * 82, -56);
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+    };
+    drawEye(-1);
+    drawEye(1);
+  } else if (mood === 'squint') {
+    ctx.fillStyle = eyeHex;
+    ctx.shadowColor = eyeHex;
+    ctx.shadowBlur = 7;
+    const drawHalf = (cx: number, cy: number, tilt: number) => {
+      ctx.save();
+      ctx.translate(cx, cy);
+      ctx.rotate(tilt);
+      ctx.beginPath();
+      ctx.ellipse(0, 8, 76, 50, 0, Math.PI, Math.PI * 2, false);
+      ctx.quadraticCurveTo(76, 21, 0, 13);
+      ctx.quadraticCurveTo(-76, 21, -76, 8);
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+    };
+    drawHalf(159 + ox, 261, -0.09);
+    drawHalf(353 + ox, 261, 0.09);
+  } else if (mood === 'thinking') {
+    ctx.fillStyle = '#7dd3fc';
+    ctx.strokeStyle = '#7dd3fc';
+    ctx.shadowColor = '#38bdf8';
+    ctx.shadowBlur = 6;
+    ctx.beginPath();
+    ctx.ellipse(171 + ox, 231, 61, 64, -0.06, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.ellipse(353 + ox, 240, 59, 46, 0.08, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.shadowBlur = 0;
+    ctx.fillStyle = '#030508';
+    ctx.fillRect(287 + ox, 188, 132, 26);
+    ctx.strokeStyle = '#7dd3fc';
+    ctx.shadowBlur = 5;
+    ctx.lineWidth = 11;
+    ctx.beginPath();
+    ctx.moveTo(229 + ox, 326);
+    ctx.quadraticCurveTo(258 + ox, 314, 287 + ox, 326);
+    ctx.stroke();
+    ctx.fillStyle = '#bae6fd';
+    [346, 371, 396].forEach((cx, i) => {
+      ctx.beginPath();
+      ctx.arc(cx + ox * 0.5, 168 - i * 4, 6.5 + i, 0, Math.PI * 2);
+      ctx.fill();
+    });
+  } else if (mood === 'alert') {
+    ctx.fillStyle = '#fb7185';
+    ctx.strokeStyle = '#fb7185';
+    ctx.shadowColor = '#f43f5e';
+    ctx.shadowBlur = 8;
+    const drawAlertEye = (side: -1 | 1) => {
+      ctx.save();
+      ctx.translate(256 + ox + side * 94, 252);
+      ctx.beginPath();
+      ctx.moveTo(side * 75, -49);
+      ctx.quadraticCurveTo(side * 12, -22, -side * 62, -5);
+      ctx.quadraticCurveTo(-side * 70, 44, -side * 6, 56);
+      ctx.quadraticCurveTo(side * 72, 57, side * 75, -49);
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+    };
+    drawAlertEye(-1);
+    drawAlertEye(1);
+    ctx.lineWidth = 11;
+    ctx.beginPath();
+    ctx.moveTo(209 + ox, 334);
+    ctx.lineTo(232 + ox, 321);
+    ctx.lineTo(256 + ox, 334);
+    ctx.lineTo(280 + ox, 321);
+    ctx.lineTo(303 + ox, 334);
+    ctx.stroke();
+    ctx.fillStyle = '#fbbf24';
+    ctx.shadowColor = '#f59e0b';
+    ctx.beginPath();
+    ctx.roundRect(248, 133, 16, 46, 8);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.arc(256, 196, 9, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  ctx.restore();
+}
+
 function createV12OledFace(eyeHex: string): {
   texture: THREE.CanvasTexture;
   draw: (mood: V12Mood, blink: boolean, lookX: number) => void;
@@ -334,180 +512,107 @@ function createV12OledFace(eyeHex: string): {
   texture.anisotropy = 4;
 
   const draw = (mood: V12Mood, blink: boolean, lookX: number) => {
-    ctx.fillStyle = '#030508';
-    ctx.fillRect(0, 0, 512, 512);
-
-    const ox = lookX * 14;
-    ctx.save();
-    ctx.lineCap = 'round';
-    ctx.lineJoin = 'round';
-
-    if (mood === 'sleep') {
-      ctx.strokeStyle = '#94b8d8';
-      ctx.fillStyle = '#94b8d8';
-      ctx.shadowColor = '#60a5fa';
-      ctx.shadowBlur = 5;
-      ctx.lineWidth = 14;
-      ctx.beginPath();
-      ctx.arc(164, 248, 54, 0.14 * Math.PI, 0.86 * Math.PI, false);
-      ctx.stroke();
-      ctx.beginPath();
-      ctx.arc(348, 248, 54, 0.14 * Math.PI, 0.86 * Math.PI, false);
-      ctx.stroke();
-      ctx.lineWidth = 9;
-      ctx.beginPath();
-      ctx.ellipse(256, 326, 13, 11, 0, 0, Math.PI * 2);
-      ctx.stroke();
-      ctx.font = '800 40px "Segoe UI", sans-serif';
-      ctx.fillText('z', 372, 184);
-      ctx.font = '800 26px "Segoe UI", sans-serif';
-      ctx.fillText('z', 402, 156);
-    } else if (blink) {
-      // Nhịp chớp mắt tự nhiên (~160ms)
-      ctx.strokeStyle = mood === 'cat' ? '#cfe4f7' : eyeHex;
-      ctx.shadowColor = eyeHex;
-      ctx.shadowBlur = 6;
-      ctx.lineWidth = 14;
-      ctx.beginPath();
-      ctx.moveTo(106 + ox, 256);
-      ctx.quadraticCurveTo(164 + ox, 272, 222 + ox, 256);
-      ctx.stroke();
-      ctx.beginPath();
-      ctx.moveTo(290 + ox, 256);
-      ctx.quadraticCurveTo(348 + ox, 272, 406 + ox, 256);
-      ctx.stroke();
-    } else if (mood === 'cat') {
-      ctx.fillStyle = '#cfe4f7';
-      ctx.shadowColor = '#93c5fd';
-      ctx.shadowBlur = 6;
-      ctx.beginPath();
-      ctx.ellipse(163 + ox, 244, 67, 67, 0, 0, Math.PI * 2);
-      ctx.ellipse(349 + ox, 244, 67, 67, 0, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.shadowBlur = 0;
-      ctx.strokeStyle = '#030508';
-      ctx.lineWidth = 8;
-      ctx.beginPath();
-      ctx.moveTo(94 + ox, 222);
-      ctx.lineTo(233 + ox, 267);
-      ctx.moveTo(418 + ox, 222);
-      ctx.lineTo(279 + ox, 267);
-      ctx.stroke();
-      ctx.strokeStyle = '#cfe4f7';
-      ctx.shadowBlur = 5;
-      ctx.lineWidth = 11;
-      ctx.beginPath();
-      ctx.arc(233 + ox, 318, 22, 0.12 * Math.PI, 0.9 * Math.PI, false);
-      ctx.stroke();
-      ctx.beginPath();
-      ctx.arc(279 + ox, 318, 22, 0.1 * Math.PI, 0.88 * Math.PI, false);
-      ctx.stroke();
-    } else if (mood === 'focused') {
-      ctx.fillStyle = eyeHex;
-      ctx.shadowColor = eyeHex;
-      ctx.shadowBlur = 7;
-      const drawEye = (side: -1 | 1) => {
-        ctx.save();
-        ctx.translate(256 + ox + side * 95, 260);
-        ctx.beginPath();
-        ctx.moveTo(side * 82, -56);
-        ctx.quadraticCurveTo(side * 20, -15, -side * 67, -10);
-        ctx.quadraticCurveTo(-side * 81, 53, -side * 8, 67);
-        ctx.quadraticCurveTo(side * 81, 71, side * 82, -56);
-        ctx.closePath();
-        ctx.fill();
-        ctx.restore();
-      };
-      drawEye(-1);
-      drawEye(1);
-    } else if (mood === 'squint') {
-      ctx.fillStyle = eyeHex;
-      ctx.shadowColor = eyeHex;
-      ctx.shadowBlur = 7;
-      const drawHalf = (cx: number, cy: number, tilt: number) => {
-        ctx.save();
-        ctx.translate(cx, cy);
-        ctx.rotate(tilt);
-        ctx.beginPath();
-        ctx.ellipse(0, 8, 76, 50, 0, Math.PI, Math.PI * 2, false);
-        ctx.quadraticCurveTo(76, 21, 0, 13);
-        ctx.quadraticCurveTo(-76, 21, -76, 8);
-        ctx.closePath();
-        ctx.fill();
-        ctx.restore();
-      };
-      drawHalf(159 + ox, 261, -0.09);
-      drawHalf(353 + ox, 261, 0.09);
-    } else if (mood === 'thinking') {
-      ctx.fillStyle = '#7dd3fc';
-      ctx.strokeStyle = '#7dd3fc';
-      ctx.shadowColor = '#38bdf8';
-      ctx.shadowBlur = 6;
-      ctx.beginPath();
-      ctx.ellipse(171 + ox, 231, 61, 64, -0.06, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.beginPath();
-      ctx.ellipse(353 + ox, 240, 59, 46, 0.08, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.shadowBlur = 0;
-      ctx.fillStyle = '#030508';
-      ctx.fillRect(287 + ox, 188, 132, 26);
-      ctx.strokeStyle = '#7dd3fc';
-      ctx.shadowBlur = 5;
-      ctx.lineWidth = 11;
-      ctx.beginPath();
-      ctx.moveTo(229 + ox, 326);
-      ctx.quadraticCurveTo(258 + ox, 314, 287 + ox, 326);
-      ctx.stroke();
-      ctx.fillStyle = '#bae6fd';
-      [346, 371, 396].forEach((cx, i) => {
-        ctx.beginPath();
-        ctx.arc(cx + ox * 0.5, 168 - i * 4, 6.5 + i, 0, Math.PI * 2);
-        ctx.fill();
-      });
-    } else if (mood === 'alert') {
-      ctx.fillStyle = '#fb7185';
-      ctx.strokeStyle = '#fb7185';
-      ctx.shadowColor = '#f43f5e';
-      ctx.shadowBlur = 8;
-      const drawAlertEye = (side: -1 | 1) => {
-        ctx.save();
-        ctx.translate(256 + ox + side * 94, 252);
-        ctx.beginPath();
-        ctx.moveTo(side * 75, -49);
-        ctx.quadraticCurveTo(side * 12, -22, -side * 62, -5);
-        ctx.quadraticCurveTo(-side * 70, 44, -side * 6, 56);
-        ctx.quadraticCurveTo(side * 72, 57, side * 75, -49);
-        ctx.closePath();
-        ctx.fill();
-        ctx.restore();
-      };
-      drawAlertEye(-1);
-      drawAlertEye(1);
-      ctx.lineWidth = 11;
-      ctx.beginPath();
-      ctx.moveTo(209 + ox, 334);
-      ctx.lineTo(232 + ox, 321);
-      ctx.lineTo(256 + ox, 334);
-      ctx.lineTo(280 + ox, 321);
-      ctx.lineTo(303 + ox, 334);
-      ctx.stroke();
-      ctx.fillStyle = '#fbbf24';
-      ctx.shadowColor = '#f59e0b';
-      ctx.beginPath();
-      ctx.roundRect(248, 133, 16, 46, 8);
-      ctx.fill();
-      ctx.beginPath();
-      ctx.arc(256, 196, 9, 0, Math.PI * 2);
-      ctx.fill();
-    }
-
-    ctx.restore();
+    drawV12OledFaceToCtx(ctx, eyeHex, mood, blink, lookX);
     texture.needsUpdate = true;
   };
 
-  draw('sleep', false, 0);
   return { texture, draw };
+}
+
+export interface SharedRobotAssets {
+  torsoGeo: THREE.LatheGeometry;
+  visorGeo: THREE.BufferGeometry;
+  leftArmGeo: THREE.BufferGeometry;
+  rightArmGeo: THREE.BufferGeometry;
+  earLeft: { outer: THREE.BufferGeometry; inner: THREE.BufferGeometry };
+  earRight: { outer: THREE.BufferGeometry; inner: THREE.BufferGeometry };
+  craniumGeo: THREE.SphereGeometry;
+  crownCapGeo: THREE.SphereGeometry;
+  neckGeo: THREE.CylinderGeometry;
+  shadowPlaneGeo: THREE.PlaneGeometry;
+  floorRingGeo: THREE.RingGeometry;
+  outerRingGeo: THREE.RingGeometry;
+  colliderGeo: THREE.CylinderGeometry;
+  folderBottomGeo: THREE.BoxGeometry;
+  paperMidGeo: THREE.BoxGeometry;
+  folderTopGeo: THREE.BoxGeometry;
+  earInnerMat: THREE.MeshStandardMaterial;
+  neckMat: THREE.MeshStandardMaterial;
+  paperWhiteMat: THREE.MeshStandardMaterial;
+  folderTopMat: THREE.MeshStandardMaterial;
+  sharedSleepFaceTex: THREE.CanvasTexture;
+  dispose: () => void;
+}
+
+/** Tạo bộ geometry, material và texture mặt ngủ dùng chung cho cả 11 Robot V12 (giảm 11× cấp phát & upload GPU). */
+export function createSharedRobotAssets(): SharedRobotAssets {
+  const torsoGeo = createV12TorsoGeo();
+  const visorGeo = createV12VisorGeo();
+  const leftArmGeo = createV12WingArmGeo(-1);
+  const rightArmGeo = createV12WingArmGeo(1);
+  const earLeft = createV12EarGeo(-1);
+  const earRight = createV12EarGeo(1);
+  const craniumGeo = new THREE.SphereGeometry(HEAD_R, 42, 32);
+  const crownCapGeo = new THREE.SphereGeometry(HEAD_R + 0.0022, 32, 14, 0, Math.PI * 2, 0, 0.35);
+  const neckGeo = new THREE.CylinderGeometry(0.114, 0.126, 0.032, 24);
+  const shadowPlaneGeo = new THREE.PlaneGeometry(0.84, 0.84);
+  const floorRingGeo = new THREE.RingGeometry(0.36, 0.49, 36);
+  const outerRingGeo = new THREE.RingGeometry(0.52, 0.62, 36);
+  const colliderGeo = new THREE.CylinderGeometry(0.42, 0.42, 1.38, 10);
+  const folderBottomGeo = new THREE.BoxGeometry(0.28, 0.044, 0.2);
+  const paperMidGeo = new THREE.BoxGeometry(0.24, 0.038, 0.17);
+  const folderTopGeo = new THREE.BoxGeometry(0.26, 0.034, 0.18);
+
+  const earInnerMat = new THREE.MeshStandardMaterial({ color: 0x1e2422, roughness: 0.85, metalness: 0.0 });
+  const neckMat = new THREE.MeshStandardMaterial({ color: 0x22252b, roughness: 0.78, metalness: 0.08 });
+  const paperWhiteMat = new THREE.MeshStandardMaterial({ color: 0xfcfbf8, roughness: 0.85 });
+  const folderTopMat = new THREE.MeshStandardMaterial({ color: 0xe07a00, roughness: 0.48 });
+
+  const sleepC = document.createElement('canvas');
+  sleepC.width = 512;
+  sleepC.height = 512;
+  drawV12OledFaceToCtx(sleepC.getContext('2d')!, '#94b8d8', 'sleep', false, 0);
+  const sharedSleepFaceTex = new THREE.CanvasTexture(sleepC);
+  sharedSleepFaceTex.colorSpace = THREE.SRGBColorSpace;
+  sharedSleepFaceTex.anisotropy = 4;
+
+  const allGeos: THREE.BufferGeometry[] = [
+    torsoGeo, visorGeo, leftArmGeo, rightArmGeo,
+    earLeft.outer, earLeft.inner, earRight.outer, earRight.inner,
+    craniumGeo, crownCapGeo, neckGeo, shadowPlaneGeo,
+    floorRingGeo, outerRingGeo, colliderGeo,
+    folderBottomGeo, paperMidGeo, folderTopGeo,
+  ];
+  const allMats: THREE.Material[] = [earInnerMat, neckMat, paperWhiteMat, folderTopMat];
+
+  return {
+    torsoGeo,
+    visorGeo,
+    leftArmGeo,
+    rightArmGeo,
+    earLeft,
+    earRight,
+    craniumGeo,
+    crownCapGeo,
+    neckGeo,
+    shadowPlaneGeo,
+    floorRingGeo,
+    outerRingGeo,
+    colliderGeo,
+    folderBottomGeo,
+    paperMidGeo,
+    folderTopGeo,
+    earInnerMat,
+    neckMat,
+    paperWhiteMat,
+    folderTopMat,
+    sharedSleepFaceTex,
+    dispose: () => {
+      sharedSleepFaceTex.dispose();
+      allGeos.forEach((g) => g.dispose());
+      allMats.forEach((m) => m.dispose());
+    },
+  };
 }
 
 /**
@@ -520,8 +625,11 @@ function createV12OledFace(eyeHex: string): {
 export function buildBeanRobotCharacter(
   id: AgentId,
   materials: StudioMaterialLibrary,
+  sharedAssets?: SharedRobotAssets,
 ): BeanRobotInstance {
   const profile = AGENT_PROFILES[id];
+  const ownShared = sharedAssets ? null : createSharedRobotAssets();
+  const shared = sharedAssets ?? ownShared!;
   const geometries: THREE.BufferGeometry[] = [];
   const extraMats: THREE.Material[] = [];
   const extraTex: THREE.Texture[] = [];
@@ -543,20 +651,8 @@ export function buildBeanRobotCharacter(
       metalness: 0.0,
     }),
   );
-  const earInnerMat = trackMat(
-    new THREE.MeshStandardMaterial({
-      color: 0x1e2422,
-      roughness: 0.85,
-      metalness: 0.0,
-    }),
-  );
-  const neckMat = trackMat(
-    new THREE.MeshStandardMaterial({
-      color: 0x22252b,
-      roughness: 0.78,
-      metalness: 0.08,
-    }),
-  );
+  const earInnerMat = shared.earInnerMat;
+  const neckMat = shared.neckMat;
 
   const torsoTex = createV12TorsoTexture(profile.accentHex, profile.code);
   extraTex.push(torsoTex);
@@ -579,14 +675,14 @@ export function buildBeanRobotCharacter(
   );
 
   const eyeHex = OLED_EYE_COLOR[id] ?? '#38bdf8';
-  const oledFace = createV12OledFace(eyeHex);
-  extraTex.push(oledFace.texture);
+  // Lazy OLED texture: dùng chung sharedSleepFaceTex khi ngủ, chỉ cấp phát canvas 512×512 riêng khi robot thức lần đầu!
+  let oledFace: { texture: THREE.CanvasTexture; draw: (mood: V12Mood, blink: boolean, lookX: number) => void } | null = null;
   const visorMat = trackMat(
     new THREE.MeshPhysicalMaterial({
-      map: oledFace.texture,
-      emissiveMap: oledFace.texture,
+      map: shared.sharedSleepFaceTex,
+      emissiveMap: shared.sharedSleepFaceTex,
       emissive: new THREE.Color(0xffffff),
-      emissiveIntensity: 0.92,
+      emissiveIntensity: 0.68,
       roughness: 0.06,
       metalness: 0.04,
       clearcoat: 1.0,
@@ -603,27 +699,25 @@ export function buildBeanRobotCharacter(
   root.scale.setScalar(1.12);
 
   // Bóng tiếp đất mềm dưới chân
-  const shadow = new THREE.Mesh(
-    trackGeo(new THREE.PlaneGeometry(0.84, 0.84)),
-    materials.contactShadow,
-  );
+  const shadow = new THREE.Mesh(shared.shadowPlaneGeo, materials.contactShadow);
   shadow.rotation.x = -Math.PI / 2;
   shadow.position.y = 0.014;
   root.add(shadow);
 
-  // Vòng radar vai trò dưới sàn (2 vòng đồng tâm khi đang hoạt động/dẫn dắt!)
+  // Vòng radar vai trò dưới sàn (ẩn hoàn toàn khi opacity === 0 để tiết kiệm 44 draw calls mỗi khung!)
   const ringMat = trackMat(
     new THREE.MeshBasicMaterial({
       color: profile.accentNumber,
       transparent: true,
       opacity: 0,
-      side: THREE.DoubleSide,
+      side: THREE.FrontSide,
       depthWrite: false,
     }),
   );
-  const floorRing = new THREE.Mesh(trackGeo(new THREE.RingGeometry(0.36, 0.49, 36)), ringMat);
+  const floorRing = new THREE.Mesh(shared.floorRingGeo, ringMat);
   floorRing.rotation.x = -Math.PI / 2;
   floorRing.position.y = 0.022;
+  floorRing.visible = false;
   root.add(floorRing);
 
   const outerRingMat = trackMat(
@@ -631,13 +725,14 @@ export function buildBeanRobotCharacter(
       color: profile.accentNumber,
       transparent: true,
       opacity: 0,
-      side: THREE.DoubleSide,
+      side: THREE.FrontSide,
       depthWrite: false,
     }),
   );
-  const outerRing = new THREE.Mesh(trackGeo(new THREE.RingGeometry(0.52, 0.62, 36)), outerRingMat);
+  const outerRing = new THREE.Mesh(shared.outerRingGeo, outerRingMat);
   outerRing.rotation.x = -Math.PI / 2;
   outerRing.position.y = 0.02;
+  outerRing.visible = false;
   root.add(outerRing);
 
   // =========================================================================
@@ -650,12 +745,12 @@ export function buildBeanRobotCharacter(
   const torsoPivot = new THREE.Group();
   bodyPivot.add(torsoPivot);
 
-  const torsoMesh = new THREE.Mesh(trackGeo(createV12TorsoGeo()), torsoMat);
+  const torsoMesh = new THREE.Mesh(shared.torsoGeo, torsoMat);
   torsoMesh.castShadow = true;
   torsoMesh.receiveShadow = true;
   torsoPivot.add(torsoMesh);
 
-  const neck = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.114, 0.126, 0.032, 24)), neckMat);
+  const neck = new THREE.Mesh(shared.neckGeo, neckMat);
   neck.position.y = 0.534;
   torsoPivot.add(neck);
 
@@ -664,7 +759,7 @@ export function buildBeanRobotCharacter(
   // =========================================================================
   const leftArm = new THREE.Group();
   leftArm.position.set(-0.205, 0.432, 0.008);
-  const leftArmMesh = new THREE.Mesh(trackGeo(createV12WingArmGeo(-1)), armMat);
+  const leftArmMesh = new THREE.Mesh(shared.leftArmGeo, armMat);
   leftArmMesh.castShadow = true;
   leftArmMesh.receiveShadow = true;
   leftArm.add(leftArmMesh);
@@ -672,7 +767,7 @@ export function buildBeanRobotCharacter(
 
   const rightArm = new THREE.Group();
   rightArm.position.set(0.205, 0.432, 0.008);
-  const rightArmMesh = new THREE.Mesh(trackGeo(createV12WingArmGeo(1)), armMat);
+  const rightArmMesh = new THREE.Mesh(shared.rightArmGeo, armMat);
   rightArmMesh.castShadow = true;
   rightArmMesh.receiveShadow = true;
   rightArm.add(rightArmMesh);
@@ -694,9 +789,7 @@ export function buildBeanRobotCharacter(
       metalness: 0.2,
     }),
   );
-  const paperWhiteMat = trackMat(
-    new THREE.MeshStandardMaterial({ color: 0xfcfbf8, roughness: 0.85 }),
-  );
+  const paperWhiteMat = shared.paperWhiteMat;
 
   if (id === 'orchestrator') {
     const baton = new THREE.Mesh(
@@ -734,33 +827,30 @@ export function buildBeanRobotCharacter(
   headPivot.position.y = 0.822;
   torsoPivot.add(headPivot);
 
-  const cranium = new THREE.Mesh(trackGeo(new THREE.SphereGeometry(HEAD_R, 42, 32)), shellMat);
+  const cranium = new THREE.Mesh(shared.craniumGeo, shellMat);
   cranium.scale.set(...HEAD_SCALE);
   cranium.castShadow = true;
   cranium.receiveShadow = true;
   headPivot.add(cranium);
 
-  const crownCap = new THREE.Mesh(
-    trackGeo(new THREE.SphereGeometry(HEAD_R + 0.0022, 32, 14, 0, Math.PI * 2, 0, 0.35)),
-    accentMat,
-  );
+  const crownCap = new THREE.Mesh(shared.crownCapGeo, accentMat);
   crownCap.scale.set(...HEAD_SCALE);
   headPivot.add(crownCap);
 
   ([-1, 1] as const).forEach((side) => {
-    const earGeos = createV12EarGeo(side);
+    const earGeos = side === -1 ? shared.earLeft : shared.earRight;
     const earGroup = new THREE.Group();
     earGroup.position.set(side * (HEAD_R * HEAD_SCALE[0] - 0.01), -0.004, -0.014);
-    const outerMesh = new THREE.Mesh(trackGeo(earGeos.outer), shellMat);
+    const outerMesh = new THREE.Mesh(earGeos.outer, shellMat);
     outerMesh.castShadow = true;
     earGroup.add(outerMesh);
-    const innerMesh = new THREE.Mesh(trackGeo(earGeos.inner), earInnerMat);
+    const innerMesh = new THREE.Mesh(earGeos.inner, earInnerMat);
     innerMesh.position.set(-side * 0.004, 0, 0.009);
     earGroup.add(innerMesh);
     headPivot.add(earGroup);
   });
 
-  const visor = new THREE.Mesh(trackGeo(createV12VisorGeo()), visorMat);
+  const visor = new THREE.Mesh(shared.visorGeo, visorMat);
   visor.scale.set(...HEAD_SCALE);
   headPivot.add(visor);
 
@@ -773,16 +863,13 @@ export function buildBeanRobotCharacter(
   const carryMat = trackMat(
     new THREE.MeshStandardMaterial({ color: 0x009e73, roughness: 0.45, metalness: 0.05 }),
   );
-  const folderBottom = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.28, 0.044, 0.2)), carryMat);
+  const folderBottom = new THREE.Mesh(shared.folderBottomGeo, carryMat);
   folderBottom.castShadow = true;
   carryGroup.add(folderBottom);
-  const paperMid = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.24, 0.038, 0.17)), paperWhiteMat);
+  const paperMid = new THREE.Mesh(shared.paperMidGeo, paperWhiteMat);
   paperMid.position.y = 0.032;
   carryGroup.add(paperMid);
-  const folderTop = new THREE.Mesh(
-    trackGeo(new THREE.BoxGeometry(0.26, 0.034, 0.18)),
-    trackMat(new THREE.MeshStandardMaterial({ color: 0xe07a00, roughness: 0.48 })),
-  );
+  const folderTop = new THREE.Mesh(shared.folderTopGeo, shared.folderTopMat);
   folderTop.position.set(0.02, 0.064, -0.01);
   folderTop.rotation.y = 0.14;
   carryGroup.add(folderTop);
@@ -804,7 +891,7 @@ export function buildBeanRobotCharacter(
 
   // Layer-1 Click Collider
   const collider = new THREE.Mesh(
-    trackGeo(new THREE.CylinderGeometry(0.42, 0.42, 1.38, 10)),
+    shared.colliderGeo,
     trackMat(new THREE.MeshBasicMaterial({ visible: false })),
   );
   collider.position.y = 0.69;
@@ -824,7 +911,7 @@ export function buildBeanRobotCharacter(
   let hovered = false;
   let selected = false;
   let isLeadFlag = false;
-  let lastFaceKey = '';
+  let lastFaceKey = 'sleep_0_0';
   let faceTimer = 0;
   const phaseSeed = (parseInt(profile.code, 10) || 1) * 1.37;
 
@@ -896,13 +983,26 @@ export function buildBeanRobotCharacter(
       return out.set(root.position.x, topY, root.position.z);
     },
     update: (dt, elapsed) => {
-      root.position.x = THREE.MathUtils.damp(root.position.x, targetX, 11, dt);
-      root.position.z = THREE.MathUtils.damp(root.position.z, targetZ, 11, dt);
+      if (Math.abs(root.position.x - targetX) > 1e-4 || Math.abs(root.position.z - targetZ) > 1e-4) {
+        root.position.x = THREE.MathUtils.damp(root.position.x, targetX, 11, dt);
+        root.position.z = THREE.MathUtils.damp(root.position.z, targetZ, 11, dt);
+      } else {
+        root.position.x = targetX;
+        root.position.z = targetZ;
+      }
       const floorY = getOfficeFloorY(root.position.z);
-      root.position.y = THREE.MathUtils.damp(root.position.y, floorY, 12, dt);
+      if (Math.abs(root.position.y - floorY) > 1e-4) {
+        root.position.y = THREE.MathUtils.damp(root.position.y, floorY, 12, dt);
+      } else {
+        root.position.y = floorY;
+      }
 
       const yawDelta = shortestAngleDelta(root.rotation.y, targetYaw);
-      root.rotation.y += yawDelta * (1 - Math.exp(-9 * dt));
+      if (Math.abs(yawDelta) > 1e-4) {
+        root.rotation.y += yawDelta * (1 - Math.exp(-9 * dt));
+      } else {
+        root.rotation.y = targetYaw;
+      }
 
       if (lookAtRemaining > 0) {
         lookAtRemaining = Math.max(0, lookAtRemaining - dt);
@@ -1068,7 +1168,7 @@ export function buildBeanRobotCharacter(
       headPivot.rotation.x = THREE.MathUtils.damp(headPivot.rotation.x, headX, 9, dt);
       headPivot.rotation.z = THREE.MathUtils.damp(headPivot.rotation.z, headZ, 9, dt);
 
-      // Cập nhật biểu cảm V12 (~12fps) + chớp mắt tự nhiên
+      // Cập nhật biểu cảm V12 (~12fps) + chớp mắt tự nhiên (chỉ cấp phát canvas OLED riêng khi thức lần đầu)
       faceTimer += dt;
       if (faceTimer >= 0.085) {
         faceTimer = 0;
@@ -1078,8 +1178,18 @@ export function buildBeanRobotCharacter(
         const key = `${mood}_${blink ? 1 : 0}_${lookStep}`;
         if (key !== lastFaceKey) {
           lastFaceKey = key;
-          oledFace.draw(mood, blink, lookStep);
-          visorMat.emissiveIntensity = mood === 'sleep' ? 0.68 : 0.94;
+          if (mood === 'sleep' && !oledFace) {
+            visorMat.emissiveIntensity = 0.68;
+          } else {
+            if (!oledFace) {
+              oledFace = createV12OledFace(eyeHex);
+              extraTex.push(oledFace.texture);
+              visorMat.map = oledFace.texture;
+              visorMat.emissiveMap = oledFace.texture;
+            }
+            oledFace.draw(mood, blink, lookStep);
+            visorMat.emissiveIntensity = mood === 'sleep' ? 0.68 : 0.94;
+          }
         }
       }
 
@@ -1098,31 +1208,39 @@ export function buildBeanRobotCharacter(
         });
       }
 
-      // V10: Vòng radar sàn CHỈ sáng cho Agent đang thực sự làm việc (xong việc/ngủ tắt sạch, tránh nhấp nháy thừa!)
+      // V10: Vòng radar sàn CHỈ sáng cho Agent đang thực sự làm việc (ẩn hẳn visible=false khi tắt để cắt 44 draw calls vô hình!)
       const glideGlow = isMovingFlag ? 0.72 : 0;
       const leadPulse = isLeadFlag && isActive ? 0.76 + Math.sin(elapsed * 3.6) * 0.14 : 0;
       const targetRing = Math.max(
         glideGlow,
         isLeadFlag && isActive ? leadPulse : selected ? 0.85 : isActive ? 0.46 : hovered ? 0.36 : 0,
       );
-      ringMat.opacity = THREE.MathUtils.damp(ringMat.opacity, targetRing, 9, dt);
-      outerRingMat.opacity = THREE.MathUtils.damp(
-        outerRingMat.opacity,
-        isActive ? targetRing * 0.3 : 0,
-        8,
-        dt,
-      );
-      const ringScale = isMovingFlag
-        ? 0.96 + Math.sin(elapsed * 10) * 0.05
-        : isLeadFlag && isActive
-          ? 1.04 + Math.sin(elapsed * 3.6) * 0.05
-          : 1.0;
-      floorRing.scale.setScalar(THREE.MathUtils.damp(floorRing.scale.x, ringScale, 8, dt));
-      outerRing.scale.setScalar(
-        THREE.MathUtils.damp(outerRing.scale.x, isActive ? 1.02 + Math.sin(elapsed * 3.0 + phaseSeed) * 0.05 : 1.0, 7, dt),
-      );
+      if (targetRing > 0 || ringMat.opacity > 0.004 || outerRingMat.opacity > 0.004) {
+        ringMat.opacity = targetRing === 0 && ringMat.opacity < 0.01 ? 0 : THREE.MathUtils.damp(ringMat.opacity, targetRing, 9, dt);
+        const targetOuter = isActive ? targetRing * 0.3 : 0;
+        outerRingMat.opacity = targetOuter === 0 && outerRingMat.opacity < 0.01 ? 0 : THREE.MathUtils.damp(outerRingMat.opacity, targetOuter, 8, dt);
+        floorRing.visible = ringMat.opacity > 0.004;
+        outerRing.visible = outerRingMat.opacity > 0.004;
+        if (floorRing.visible) {
+          const ringScale = isMovingFlag
+            ? 0.96 + Math.sin(elapsed * 10) * 0.05
+            : isLeadFlag && isActive
+              ? 1.04 + Math.sin(elapsed * 3.6) * 0.05
+              : 1.0;
+          floorRing.scale.setScalar(THREE.MathUtils.damp(floorRing.scale.x, ringScale, 8, dt));
+        }
+        if (outerRing.visible) {
+          outerRing.scale.setScalar(
+            THREE.MathUtils.damp(outerRing.scale.x, isActive ? 1.02 + Math.sin(elapsed * 3.0 + phaseSeed) * 0.05 : 1.0, 7, dt),
+          );
+        }
+      } else {
+        floorRing.visible = false;
+        outerRing.visible = false;
+      }
     },
     dispose: () => {
+      ownShared?.dispose();
       extraTex.forEach((t) => t.dispose());
       geometries.forEach((g) => g.dispose());
       extraMats.forEach((m) => m.dispose());

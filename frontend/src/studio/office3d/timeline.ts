@@ -15,7 +15,7 @@ export interface TimelineGroup {
 
 const WHO: Partial<Record<AgentId, string>> = {
   orchestrator: 'Điều phối', rag: 'RAG', reviewer: 'Reviewer', integrator: 'Tổng hợp', analyst: 'Data Analyst',
-  software: 'Phần mềm', business: 'Kinh doanh', marketing: 'Marketing', hr: 'Nhân sự', finance: 'Tài chính', education: 'Giáo dục',
+  software: 'Phần mềm', business: 'Kinh doanh & Pháp chế', marketing: 'Marketing', hr: 'Nhân sự', finance: 'Tài chính', education: 'Giáo dục',
 };
 const NOOP: LiveController = { resetToSleep() {}, wakeAgents() {}, putAgentsToSleep() {}, setAgentAction() {}, setLiveScene() {} };
 // sự kiện báo BẮT ĐẦU một bước; các sự kiện khác báo bước đã XONG (pipeline ghi sau khi làm xong)
@@ -75,7 +75,8 @@ export function buildTimeline(all: Array<LiveEvent & { ts?: string }>): Timeline
       if (s.state === 'fail' || (s.state === 'now' && last.state === 'done')) last.state = s.state;
     } else {
       // 'now': lượt còn đang chạy (dòng thời gian của câu đang trả lời)
-      groups.push({ actor: s.actor, who: WHO[s.actor] ?? s.actor, steps: [s.label], ms: v, state: s.state, eventIndex: firstAt.get(s.key) ?? 0 });
+      // 'verify' là kiểm kế hoạch bằng mã (rất nhanh), khác Reviewer soát câu trả lời: ghi rõ để không tưởng đã có người duyệt
+      groups.push({ actor: s.actor, who: s.key === 'verify' ? 'Kiểm kế hoạch' : WHO[s.actor] ?? s.actor, steps: [s.label], ms: v, state: s.state, eventIndex: firstAt.get(s.key) ?? 0 });
     }
   }
   return groups;

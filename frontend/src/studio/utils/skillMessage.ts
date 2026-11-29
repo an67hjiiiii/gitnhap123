@@ -25,6 +25,8 @@ export function summarizeSkill(skill: string, label: string, data: any): string 
     case 'validity': return head + (data.documents || []).map((d: any) => `${d.number || d.source_name}: ${d.status}`).join('; ') + '.';
     case 'quiz': return head + (data.items?.length ? `${data.items.length} câu: ${data.items.map((q: any) => q.question).join(' | ').slice(0, 400)}` : 'chưa tạo được câu hỏi có căn cứ') + '.';
     case 'compare': { const c = data.counts || {}; return head + `${data.old?.source_name} → ${data.new?.source_name}: thêm ${c.ADDED ?? 0}, sửa ${(c.MODIFIED ?? 0) + (c.MOVED_MODIFIED ?? 0)}, bỏ ${c.REMOVED ?? 0}, giữ ${c.UNCHANGED ?? 0} mục.`; }
+    case 'lookup': return head + (data.answer ? `${data.answer}` : 'không thấy Điều trả lời câu hỏi') + (data.articles?.length ? ` (Điều ${data.articles.slice(0, 3).map((a: any) => a.number).join(', ')})` : '') + '.';
+    case 'faq': return head + (data.items?.length ? `${data.items.length} câu hỏi: ${data.items.map((q: any) => q.question).join(' | ').slice(0, 400)}` : 'chưa tạo được câu hỏi có căn cứ') + '.';
     default: return head.trim();
   }
 }

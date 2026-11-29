@@ -1,6 +1,7 @@
 import { motionAllowed } from './utils/motion';
 import { flushSync } from 'react-dom';
 import { percent } from './utils/measurement';
+import { safeNext, searchForTab, tabFromSearch } from './utils/tabUrl';
 import './styles/studio-2026.css';
 import '@fontsource-variable/inter-tight';
 import './styles/studio-glass.css';
@@ -10,38 +11,55 @@ import { Command, CommandPalette } from './components/CommandPalette';
 import { armIntro, shouldPlayIntro, StudioIntro } from './components/StudioIntro';
 import { PageGuide } from './components/PageGuide';
 import gsap from 'gsap';
-import { Bell, BookOpen, Bot, FolderOpen, Inbox, Users, BarChart3, ClipboardCheck, Shield, EyeOff, FileSearch, FlaskConical, GitCompareArrows, MessageSquarePlus, MessagesSquare, Sparkles } from 'lucide-react';
+import { Bell, BookOpen, Bot, Brain, FilePenLine, FolderOpen, Inbox, Users, BarChart3, ClipboardCheck, Shield, EyeOff, FileSearch, FlaskConical, GitCompareArrows, MessageSquarePlus, MessagesSquare, Sparkles } from 'lucide-react';
 import React, { useState, useEffect, useRef, lazy, Suspense } from 'react';
-import { Routes, Route, Navigate, Link } from 'react-router-dom';
+import { Routes, Route, Navigate, Link, useLocation, useNavigate } from 'react-router-dom';
 import { Wrench } from 'lucide-react';
+import { PageBoundary } from '../PageBoundary';
+import { REPORT_TOOL, setPendingReport } from './utils/pendingReport';
 import { Topbar } from './components/Topbar';
 import { Header } from './components/Header';
 import { LeftPanel } from './components/LeftPanel';
 import { Workspace as WorkspaceView } from './components/Workspace';
 import { ConversationHistory } from './components/ConversationHistory';
-import { BenchmarkLab } from './components/BenchmarkLab';
-import { DatabaseExplorer } from './components/DatabaseExplorer';
+import './components/profile/tools.css';
 import { DocumentChunksModal } from './components/DocumentChunksModal';
 import { RetrievalPlaygroundModal } from './components/RetrievalPlaygroundModal';
-import { ToolkitView } from './components/ToolkitView';
-import { EvaluationView } from './components/EvaluationView';
-import { BlindRatingView } from './components/BlindRatingView';
-import { UsersAdminView } from './components/UsersAdminView';
+import './components/profile/profile.css';
+import './components/casework.css';
 import { AdminPortal } from './components/admin/AdminPortal';
-import { ConsistencyView } from './components/ConsistencyView';
-import { DocumentProfileView } from './components/DocumentProfileView';
-import { OverviewView } from './components/OverviewView';
+import './styles/pages-2b.css';
 import { OrgView } from './components/OrgView';
-import { LibraryView } from './components/LibraryView';
-import { SavedResultsView } from './components/SavedResultsView';
-import { TasksView } from './components/TasksView';
-import { SettingsView } from './components/SettingsView';
-import { CompareView } from './components/CompareView';
-import { NotificationsView } from './components/NotificationsView';
+import './styles/composer.css';
+import './styles/results-hub.css';
+import './styles/avatar.css';
+import { MemoryModal } from './components/MemoryModal';
+import './styles/compare.css';
+import './styles/org.css';
+import './styles/studio-shell.css';
+import './components/brand-logo.css';
+import './styles/admin-portal.css';
 import { ResultsHub, HubTab } from './components/ResultsHub';
-import { QuickGuideView } from './components/QuickGuideView';
 import { OverviewActions } from './components/OverviewActions';
 import { orgNoteText } from './components/Header';
+// mỗi trang một gói mã, chỉ tải khi mở (AUD-09). CSS vẫn nạp sẵn ở trên theo thứ tự cũ để không đổi lớp đè kiểu dáng.
+const BenchmarkLab = lazy(() => import('./components/BenchmarkLab').then(m => ({ default: m.BenchmarkLab })));
+const DatabaseExplorer = lazy(() => import('./components/DatabaseExplorer').then(m => ({ default: m.DatabaseExplorer })));
+const ToolkitView = lazy(() => import('./components/ToolkitView').then(m => ({ default: m.ToolkitView })));
+const EvaluationView = lazy(() => import('./components/EvaluationView').then(m => ({ default: m.EvaluationView })));
+const BlindRatingView = lazy(() => import('./components/BlindRatingView').then(m => ({ default: m.BlindRatingView })));
+const UsersAdminView = lazy(() => import('./components/UsersAdminView').then(m => ({ default: m.UsersAdminView })));
+const ConsistencyView = lazy(() => import('./components/ConsistencyView').then(m => ({ default: m.ConsistencyView })));
+const DocumentProfileView = lazy(() => import('./components/DocumentProfileView').then(m => ({ default: m.DocumentProfileView })));
+const OverviewView = lazy(() => import('./components/OverviewView').then(m => ({ default: m.OverviewView })));
+const LibraryView = lazy(() => import('./components/LibraryView').then(m => ({ default: m.LibraryView })));
+const ComposerView = lazy(() => import('./components/ComposerView').then(m => ({ default: m.ComposerView })));
+const SavedResultsView = lazy(() => import('./components/SavedResultsView').then(m => ({ default: m.SavedResultsView })));
+const TasksView = lazy(() => import('./components/TasksView').then(m => ({ default: m.TasksView })));
+const SettingsView = lazy(() => import('./components/SettingsView').then(m => ({ default: m.SettingsView })));
+const CompareView = lazy(() => import('./components/CompareView').then(m => ({ default: m.CompareView })));
+const NotificationsView = lazy(() => import('./components/NotificationsView').then(m => ({ default: m.NotificationsView })));
+const QuickGuideView = lazy(() => import('./components/QuickGuideView').then(m => ({ default: m.QuickGuideView })));
 const LandingPage = lazy(() => import('./pages/LandingPage').then(module => ({default: module.LandingPage}))); 
 // Văn phòng 3D (three.js) nằm ở gói riêng, chỉ tải khi mở trang này
 const loadOffice = () => import('./office3d/OfficeView');
@@ -62,6 +80,7 @@ import {
   getReport,
   getDocuments, 
   uploadDocument, 
+  importRemoteDocument,
   seedSampleDocs, 
   SAMPLE_PACKS,
   clearDocuments, 
@@ -110,7 +129,14 @@ function DashboardWorkspace({
   const [documents, setDocuments] = useState<DocumentInfo[]>([]);
   const [telemetryLogs, setTelemetryLogs] = useState<TelemetryRecord[]>([]);
   const [mode, setMode] = useState<ExecutionMode>('proposed_adaptive');
-  const [activeTab, setActiveTab] = useState<NavigationTab>('orchestration');
+  // trang đang mở nằm trong URL (?tab=): tải lại, Back/Forward và gửi liên kết giữ đúng trang
+  const { search } = useLocation();
+  const navigate = useNavigate();
+  const activeTab = tabFromSearch(search);
+  const setActiveTab = React.useCallback((tab: NavigationTab) => {
+    const next = searchForTab(window.location.search, tab);
+    if (next !== window.location.search) navigate({ pathname: '/studio', search: next });
+  }, [navigate]);
   // Văn phòng 3D: dựng một lần rồi giữ lại khi sang trang khác (ẩn đi, tự dừng vẽ), vào lại không phải dựng lại cảnh
   const [officeMounted, setOfficeMounted] = useState(false);
   useEffect(() => { if (activeTab === 'office') setOfficeMounted(true); }, [activeTab]);
@@ -129,18 +155,22 @@ function DashboardWorkspace({
   const [historyOpen, setHistoryOpen] = useState(false);
   // thẻ So sánh trong chat → trang So sánh phiên bản với đúng cặp tài liệu
   const [comparePair, setComparePair] = useState<{ old: string; new: string } | null>(null);
+  const [composerReportId, setComposerReportId] = useState<string | null>(null);
   const [hubTab, setHubTab] = useState<HubTab>('saved');
   const [toolTarget, setToolTarget] = useState<{ pack: string; id: string } | null>(null);
   useEffect(() => { if (activeTab !== 'toolkit') setToolTarget(null); }, [activeTab]);
+  const [memoryOpen, setMemoryOpen] = useState(false);
+  const [memoryRev, setMemoryRev] = useState(0);
   useEffect(() => {
     const on = (e: Event) => { const d = (e as CustomEvent).detail; if (d?.old && d?.new) { setComparePair({ old: d.old, new: d.new }); setActiveTab('compare'); } };
     window.addEventListener('oq-open-compare', on);
     // lối đi chung từ thẻ kỹ năng / lệnh "/" sang một trang hoặc một kỹ năng trong danh mục
     const go = (e: Event) => { const d = (e as CustomEvent).detail; if (typeof d === 'string') setActiveTab(d as NavigationTab); };
     const tool = (e: Event) => { const d = (e as CustomEvent).detail; if (d?.pack && d?.id) { setToolTarget({ pack: d.pack, id: d.id }); setActiveTab('toolkit'); } };
-    window.addEventListener('oq-go', go); window.addEventListener('oq-open-tool', tool);
-    return () => { window.removeEventListener('oq-open-compare', on); window.removeEventListener('oq-go', go); window.removeEventListener('oq-open-tool', tool); };
-  }, []);
+    const openMem = () => { if (user) setMemoryOpen(true); };
+    window.addEventListener('oq-go', go); window.addEventListener('oq-open-tool', tool); window.addEventListener('oq-open-memory', openMem);
+    return () => { window.removeEventListener('oq-open-compare', on); window.removeEventListener('oq-go', go); window.removeEventListener('oq-open-tool', tool); window.removeEventListener('oq-open-memory', openMem); };
+  }, [user]);
   const [toast, setToast] = useState<{ text: string; tone: 'error' | 'ok' | 'warn' } | null>(null);
   const [freshDoc, setFreshDoc] = useState<{ id: string; name: string } | null>(null);
   useEffect(() => {
@@ -211,14 +241,14 @@ function DashboardWorkspace({
     refreshConversations();
     setSelectedDocForInspection(null); setIsChunksModalOpen(false); setIsPlaygroundModalOpen(false);
     refreshState();
-    const interval = setInterval(refreshState, 15000);
+    const interval = setInterval(() => { if (!document.hidden) void refreshState(); }, 15000);
     return () => { clearInterval(interval); refreshSequence.current++; };
   }, [currentWorkspaceId]);
 
   useEffect(() => {
     const token = new URLSearchParams(window.location.search).get('join');
     if (!token) return;
-    window.history.replaceState(null, '', window.location.pathname);
+    navigate({ pathname: '/studio', search: '' }, { replace: true });
     joinSpace(token).then(r => { setToast({ text: `Đã gửi yêu cầu vào "${r.space_name}". Bạn vào được sau khi được duyệt.`, tone: 'ok' }); setActiveTab('organization'); })
       .catch(e => setToast({ text: e.message, tone: 'error' }));
   }, []);
@@ -307,6 +337,28 @@ function DashboardWorkspace({
       setRobotState('error');
       robotSpeak(`Lỗi tải tệp: ${err.message}`);
       throw err; // để nơi gọi hiện lỗi, không báo "Đã thêm" khi máy chủ từ chối
+    } finally {
+      setIsUploading(false);
+    }
+  };
+
+  const handleImportRemote = async (payload: { url: string; title?: string; classification?: Classification; department_id?: string | null }) => {
+    setIsUploading(true);
+    setRobotState('searching');
+    robotSpeak('Đang kiểm tra an toàn liên kết, tải và lập chỉ mục tài liệu về kho cục bộ…');
+    try {
+      const up = await importRemoteDocument(payload, currentWorkspaceId);
+      await refreshState();
+      setRobotState('happy');
+      robotSpeak(`Đã nạp thành công "${up.filename}" (${up.chunks_created} đoạn) vào kho cục bộ!`);
+      setToast({ text: `Đã nạp “${up.filename}” (${up.chunks_created} đoạn) vào kho cục bộ.`, tone: 'ok' });
+      if (up.source_id) {
+        setFreshDoc({ id: up.source_id, name: up.filename });
+      }
+    } catch (err: any) {
+      setRobotState('error');
+      robotSpeak(`Không nạp được liên kết: ${err.message}`);
+      throw err;
     } finally {
       setIsUploading(false);
     }
@@ -468,12 +520,13 @@ function DashboardWorkspace({
   };
 
   return (
-    <div className="st-app" data-theme={theme} data-motion={motionAllowed() ? 'full' : 'reduced'}>
+    <div className="st-app" data-theme={theme} data-tab={activeTab} data-motion={motionAllowed() ? 'full' : 'reduced'}>
       {activeTab !== 'office' && <StudioBackdrop />}
       {intro && user && <StudioIntro name={shortName(user.full_name)} onDone={endIntro} />}
       <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} commands={[
         ...([
           ['orchestration', 'Không gian làm việc', MessagesSquare],
+          ['composer', 'Soạn thảo AI', FilePenLine],
           ['toolkit', 'Kỹ năng', Sparkles],
           ['office', 'Văn phòng Agent', Bot],
           ['library', 'Tài liệu', FolderOpen],
@@ -492,6 +545,7 @@ function DashboardWorkspace({
         ] as [NavigationTab, string, Command['Icon']][]).map(([id, label, Icon]) => ({ id: `go-${id}`, label, group: 'Đi đến', Icon, run: () => setActiveTab(id) })),
         ...(user?.role === 'admin' ? [{ id: 'go-admin-portal', label: 'Mở Cổng quản trị hệ thống (AdminPortal)', group: 'Quản trị', Icon: Shield, run: () => switchPortal('admin') }] : []),
         { id: 'new-chat', label: 'Cuộc trò chuyện mới', group: 'Thao tác', Icon: MessageSquarePlus, run: () => { setActiveConversationId(null); setActiveTab('orchestration'); } },
+        ...(user ? [{ id: 'open-memory', label: 'Quản lý bộ nhớ dài hạn', group: 'Thao tác', Icon: Brain, run: () => setMemoryOpen(true) }] : []),
         ...Object.entries(SAMPLE_PACKS).map(([k, p]) => ({ id: `seed-${k}`, label: `Nạp bộ tài liệu mẫu: ${p.label}`, group: 'Thao tác', Icon: Sparkles, run: () => { void handleSeedDocs(k); } })),
         ...conversations.slice(0, 12).map(c => ({ id: `conv-${c.conversation_id}`, label: c.title || 'Không tên', group: 'Cuộc trò chuyện gần đây', Icon: MessagesSquare,
           run: () => { setActiveConversationId(c.conversation_id); setActiveTab('orchestration'); } })),
@@ -529,11 +583,23 @@ function DashboardWorkspace({
           docCount={documents.length} chunkCount={totalChunks} modelOk={health?.ollama_status === 'CONNECTED'}
           workspaceName={workspaces.find(w => w.id === currentWorkspaceId)?.name} recent={conversations}
           onSeed={handleSeedDocs} onUploadFile={handleUpload} docs={documents} prefill={prefill} freshDoc={freshDoc} onOpenToolkit={() => setActiveTab('toolkit')} />}
+        <PageBoundary key={activeTab}><Suspense fallback={<div className="page-loading" role="status">Đang mở trang…</div>}>
+        {activeTab === 'composer' && <ComposerView key={`cmp-ai-${currentWorkspaceId}`} docs={documents} workspaceId={currentWorkspaceId}
+          initialReportId={composerReportId} onClearInitialReport={() => setComposerReportId(null)}
+          onUploadFile={async f => { await handleUpload(f); }}
+          onImportRemote={handleImportRemote}
+          onRefreshDocs={refreshState}
+          remoteImportEnabled={health?.remote_import_enabled !== false}
+          inOrg={inOrg} orgLevel={inOrg ? currentWs?.level : undefined} terms={inOrg ? orgTerms(currentWs) : undefined} />}
         {activeTab === 'organization' && <OrgView workspaceId={currentWorkspaceId} docs={documents} onOpenSpace={id => { void openSpace(id); }} onChanged={refreshState} onAsk={() => setActiveTab('orchestration')} />}
         {activeTab === 'overview' && <OverviewView health={health} userName={user?.full_name} actions={overviewActions} />}
         {activeTab === 'documents' && <DocumentProfileView key={`doc-${currentWorkspaceId}-${profileSource}`} docs={documents} initialSourceId={profileSource || undefined}
           onAsk={(q, sourceId, sourceName) => { setActiveConversationId(null); setPrefill({ text: q, key: Date.now(), sourceId, sourceName }); setActiveTab('orchestration'); }} />}
-        {activeTab === 'library' && <LibraryView docs={documents} onUploadFile={async f => { await handleUpload(f); }}
+        {activeTab === 'library' && <LibraryView docs={documents} loading={health === null} workspaceId={currentWorkspaceId} onUploadFile={async f => { await handleUpload(f); }}
+          onImportRemote={handleImportRemote}
+          onRefreshDocs={refreshState}
+          remoteImportEnabled={health?.remote_import_enabled !== false}
+          inOrg={inOrg} orgLevel={inOrg ? currentWs?.level : undefined} terms={inOrg ? orgTerms(currentWs) : undefined}
           onOpenProfile={id => { setProfileSource(id); setActiveTab('documents'); }} onOpenConsistency={() => setActiveTab('consistency')}
           onOpenCompare={() => setActiveTab('compare')}
           onAsk={(sourceId, name) => { setActiveConversationId(null); setPrefill({ text: `Nội dung chính của tài liệu ${name} là gì?`, key: Date.now(), sourceId, sourceName: name }); setActiveTab('orchestration'); }} />}
@@ -541,20 +607,26 @@ function DashboardWorkspace({
           onTab={t => { setHubTab(t); setActiveTab('results'); }} spaceId={inOrg ? String(currentWorkspaceId) : undefined} onGo={setActiveTab}
           noteText={n => orgNoteText(n, orgTerms(workspaces.find(w => w.id === n.space_id) ?? currentWs))}
           saved={<SavedResultsView onOpen={(tab, r) => {
-            // hồ sơ, sơ đồ tư duy: tên báo cáo là tên tệp → mở đúng tài liệu đó; so sánh: mở lại đúng cặp; công cụ khác tự nạp bản đã lưu
+            // hồ sơ, sơ đồ tư duy: tên báo cáo là tên tệp → mở đúng tài liệu đó; so sánh: mở lại đúng cặp; soạn thảo AI: mở lại bản nháp
             const doc = (r.kind === 'doc_profile' || r.kind === 'mindmap') ? documents.find(d => d.source_file === r.title) : undefined;
             if (doc) setProfileSource(String(doc.id));
+            if (r.kind === 'composer') setComposerReportId(r.report_id);
             if (r.kind === 'compare') getReport(r.report_id).then(x => { if (x.payload?.old?.source_id) setComparePair({ old: x.payload.old.source_id, new: x.payload.new.source_id }); }).catch(() => undefined);
+            setPendingReport(r.report_id, r.kind);
+            if (REPORT_TOOL[r.kind]) setToolTarget({ ...REPORT_TOOL[r.kind] });
             setActiveTab(tab);
           }} onGo={setActiveTab} />}
           requests={currentWs?.kind === 'org' ? <TasksView spaceId={String(currentWorkspaceId)} spaceName={currentWs.name}
             noteText={n => orgNoteText(n, orgTerms(currentWs))} onOpenOrg={() => setActiveTab('organization')}
             docIds={documents.map(d => String(d.id))} levelName={{ MANAGER: orgTerms(currentWs).level.MANAGER, EXECUTIVE: orgTerms(currentWs).level.EXECUTIVE }} /> : undefined} />}
         {activeTab === 'settings' && user && <SettingsView user={user} theme={theme} onThemeChange={t => changeTheme(t)}
-          onChangeAvatar={() => window.dispatchEvent(new Event('oq-open-avatar'))} onUserChange={onUserChange} onOpenLibrary={() => setActiveTab('library')} onChanged={refreshState} health={health} docCount={documents.length} />}
+          onChangeAvatar={() => window.dispatchEvent(new Event('oq-open-avatar'))} onOpenMemory={() => setMemoryOpen(true)} memoryRev={memoryRev}
+          onUserChange={onUserChange} onOpenLibrary={() => setActiveTab('library')} onChanged={refreshState} health={health} docCount={documents.length} />}
         {activeTab === 'guide' && <QuickGuideView docCount={documents.length} onGo={setActiveTab}
           onTryQuestion={q => { setActiveConversationId(null); setPrefill({ text: q, key: Date.now() }); setActiveTab('orchestration'); }} />}
-        {officeMounted && <div className="office3d-keep" hidden={activeTab !== 'office'}><Suspense fallback={<div className="office3d-page office3d-loading">Đang dựng văn phòng…</div>}><OfficeView docs={documents} workspaceName={currentWs?.name} domainPack={currentWs?.domain_pack} /></Suspense></div>}
+        </Suspense></PageBoundary>
+        {officeMounted && <div className="office3d-keep" hidden={activeTab !== 'office'}><PageBoundary><Suspense fallback={<div className="office3d-page office3d-loading">Đang dựng văn phòng…</div>}><OfficeView docs={documents} workspaceName={currentWs?.name} domainPack={currentWs?.domain_pack} /></Suspense></PageBoundary></div>}
+        <PageBoundary key={`b-${activeTab}`}><Suspense fallback={<div className="page-loading" role="status">Đang mở trang…</div>}>
         {activeTab === 'toolkit' && <ToolkitView key={`tk-${currentWorkspaceId}`} pack={currentWs?.domain_pack} workspaceId={currentWorkspaceId} docs={documents} initialTool={toolTarget} />}
         {activeTab === 'notifications' && user && <NotificationsView workspaces={workspaces} onGo={setActiveTab} onOrgChanged={() => { void refreshState(); }} />}
         {activeTab === 'compare' && <CompareView key={`cmp-${currentWorkspaceId}`} docs={documents} workspaceId={currentWorkspaceId} initial={comparePair} />}
@@ -564,6 +636,7 @@ function DashboardWorkspace({
         {activeTab === 'benchmarks' && <div className="st-legacy"><BenchmarkLab resultsMap={resultsMap} telemetryLogs={telemetryLogs} onRefreshTelemetry={refreshTelemetry} onRunAblation={handleRunAblation} isAblationRunning={isAblationRunning} /></div>}
         {activeTab === 'users' && user?.role === 'admin' && <UsersAdminView currentUserId={String(user.id)} />}
         {activeTab === 'db_explorer' && user?.role === 'admin' && <div className="st-legacy"><DatabaseExplorer /></div>}
+        </Suspense></PageBoundary>
       </div>
 
       {/* Phase 3 Modals: Chunks Inspection & Retrieval Playground */}
@@ -588,22 +661,31 @@ function DashboardWorkspace({
         initialQuery={playgroundInitialQuery}
         onSearchingState={handleSearchingState}
       />
+
+      {user && <MemoryModal open={memoryOpen} onClose={() => setMemoryOpen(false)} onChanged={() => setMemoryRev(v => v + 1)} />}
     </div>
   );
 }
 
 function AppContent() {
   const { setState: setRobotState, speak: robotSpeak } = useRobotAssistant();
+  const { pathname, search } = useLocation();
+  const needsSession = pathname.startsWith('/studio');
 
   const [user, setUser] = useState<User | null>(null);
-  const [sessionLoading, setSessionLoading] = useState(true);
+  const [sessionLoading, setSessionLoading] = useState(needsSession);
   useEffect(() => {
+    if (!needsSession || user) {
+      setSessionLoading(false);
+      return;
+    }
     let active = true;
+    setSessionLoading(true);
     getMe().then(value => { if (active) setUser(value); }).catch(() => {
       if (active) setUser(null);
     }).finally(() => { if (active) setSessionLoading(false); });
     return () => { active = false; };
-  }, []);
+  }, [needsSession]);
   // Cookie phiên dùng chung cho mọi tab: đăng nhập tài khoản khác ở tab khác thì tab này đang hiện người cũ
   // nhưng máy chủ đã trả dữ liệu của người mới. Quay lại tab mà phiên đã đổi thì tải lại để khớp đúng người.
   const userRef = useRef(user);
@@ -627,8 +709,11 @@ function AppContent() {
     robotSpeak(`Xin chào ${loggedUser.full_name}! Chạm vào khung bên dưới để bắt đầu nhé.`);
   };
 
-  const handleLogout = () => {
-    logout();
+  const handleLogout = async () => {
+    if (!(await logout())) {  // máy chủ chưa hủy phiên mà báo "đã đăng xuất" thì người dùng sau vào được tài khoản này
+      window.alert('Chưa đăng xuất được vì mất kết nối máy chủ. Phiên vẫn còn, hãy thử lại.');
+      return;
+    }
     setUser(null);
     setRobotState('idle');
     robotSpeak('Đã đăng xuất tài khoản. Bạn có thể đăng nhập lại bất kỳ lúc nào.');
@@ -637,11 +722,13 @@ function AppContent() {
   return (
     <Routes>
       <Route path="/" element={<Suspense fallback={<div className="page-loading" role="status">Đang mở không gian C27…</div>}><LandingPage /></Suspense>} />
-      <Route path="/studio" element={sessionLoading ? <div role="status" className="page-loading">Đang xác thực phiên làm việc…</div> : user ? <DashboardWorkspace key={user.id} user={user} onLogout={handleLogout} onUserChange={setUser} /> : <Navigate to="/login" replace />} />
+      <Route path="/studio" element={sessionLoading ? <div role="status" className="page-loading">Đang xác thực phiên làm việc…</div> : user ? <DashboardWorkspace key={user.id} user={user} onLogout={handleLogout} onUserChange={setUser} /> : <Navigate to={`/login?next=${encodeURIComponent(safeNext('/studio' + search))}`} replace />} />
       <Route path="/login" element={<LoginPage onLoginSuccess={handleLoginSuccess} />} />
       <Route path="/register" element={<RegisterPage onRegisterSuccess={handleLoginSuccess} />} />
       <Route path="/forgot-password" element={<ForgotPasswordPage />} />
-      <Route path="*" element={<Navigate to="/" replace />} />
+      <Route path="*" element={<main className="page-loading"><div style={{ textAlign: 'center', display: 'grid', gap: 12 }}>
+        <h1>Không tìm thấy trang</h1><p>Đường dẫn {pathname} không tồn tại.</p>
+        <p><Link to="/studio">Vào không gian làm việc</Link> · <Link to="/">Trang giới thiệu</Link></p></div></main>} />
     </Routes>
   );
 }

@@ -27,11 +27,14 @@ def run(coro):
     return asyncio.run(coro)
 
 
-def test_flag_is_off_by_default(monkeypatch):
+def test_flag_defaults_to_complex_requests_only(monkeypatch):
     monkeypatch.delenv("PRODUCT_REVIEWER", raising=False)
     assert reviewer_enabled() is False
+    assert reviewer_enabled(complex_request=True) is True
     monkeypatch.setenv("PRODUCT_REVIEWER", "On")
     assert reviewer_enabled() is True
+    monkeypatch.setenv("PRODUCT_REVIEWER", "off")
+    assert reviewer_enabled(complex_request=True) is False
 
 
 def test_unsupported_claims_are_listed_not_rewritten():

@@ -253,8 +253,8 @@ PACKS[OFFICE_PACK] = _pack("Văn phòng chuyên gia", {
         ["requirements", "architecture", "API", "database", "security", "source code"],
         ["business strategy", "salary and leave rules", "accounting"]),
     "business": _agent(
-        "Business & Strategy Analyst", "Running a business: business models, operating plans, sales, partners, commercial contracts, strategy",
-        ["business model", "operating plan", "sales", "partners", "commercial contracts", "strategy"],
+        "Business, Contracts & Legal Analyst", "Running a business and its legal side: business models, operating plans, sales, partners, commercial contracts, contract risk review (one-sided penalty, liability waiver, termination, auto-renewal, dispute venue, missing service levels)",
+        ["business model", "operating plan", "sales", "partners", "commercial contracts", "contract risk review", "strategy"],
         ["software design", "employee leave rules", "detailed arithmetic"]),
     "marketing": _agent(
         "Marketing Analyst", "Markets and customers: market research, campaigns, branding, communication, advertising results",

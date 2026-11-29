@@ -48,6 +48,7 @@ else {
 
 Step '4/5 Bật hệ thống'
 $compose = @('compose', '-p', $Project, '-f', (Join-Path $here 'docker-compose.server.yml')) + $(if ($OllamaInDocker) { @('--profile', 'ollama') } else { @() })
+if (-not $env:GIT_SHA) { try { $env:GIT_SHA = (& git -C $here rev-parse --short HEAD 2>$null) } catch { } }
 if ($DryRun) { Write-Host "(thử) docker $($compose -join ' ') up -d --build" }
 else { & docker @compose up -d --build; if ($LASTEXITCODE -ne 0) { throw 'docker compose up thất bại.' } }
 

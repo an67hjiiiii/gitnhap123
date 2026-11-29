@@ -3,6 +3,7 @@ import type { NavigationTab } from '../types';
 
 export const PAGE_META: Record<NavigationTab, { title: string; desc: string }> = {
   orchestration: { title: 'Không gian làm việc', desc: 'Hỏi về tài liệu, gọi kỹ năng hoặc chia việc cho nhiều tác tử.' },
+  composer: { title: 'Soạn thảo AI', desc: 'Tổng hợp và biên soạn văn bản dài từ nhiều tài liệu với 11 Agent, có trích dẫn và xuất Word/PDF.' },
   chat: { title: 'Trò chuyện', desc: 'Hỏi đáp trên kho tài liệu.' },
   library: { title: 'Tài liệu', desc: 'Tải lên, phân loại, mở hồ sơ và theo dõi bản cũ, bản mới.' },
   documents: { title: 'Hồ sơ tài liệu', desc: 'Mục lục, đoạn, tóm tắt và câu hỏi gợi ý của một tài liệu.' },

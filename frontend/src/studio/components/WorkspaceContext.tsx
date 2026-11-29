@@ -14,7 +14,7 @@ type Doc = { id?: number | string; source_file: string; chunks_count: number; do
 const AGENT_VI: Record<string, string> = {
   conditions: 'Điều kiện', procedure: 'Quy trình', terms: 'Điều khoản', figures: 'Số liệu', general: 'Tổng hợp',
   // bộ office (văn phòng 3D)
-  software: 'Phần mềm', business: 'Kinh doanh', marketing: 'Marketing', hr: 'Nhân sự', finance: 'Tài chính', education: 'Giáo dục – Nghiên cứu', analyst: 'Phân tích số liệu',
+  software: 'Phần mềm', business: 'Kinh doanh & Pháp chế', marketing: 'Marketing', hr: 'Nhân sự', finance: 'Tài chính', education: 'Giáo dục – Nghiên cứu', analyst: 'Phân tích số liệu',
   api_architecture: 'Kiến trúc API', database: 'Cơ sở dữ liệu', security: 'Bảo mật', frontend: 'Giao diện', backend: 'Máy chủ',
   requirements: 'Yêu cầu', testing: 'Kiểm thử', deployment: 'Triển khai', performance: 'Hiệu năng',
 };
@@ -127,12 +127,10 @@ interface Props {
   onTab: (t: CtxTab) => void;
   docs: Doc[];
   /** tài liệu được chọn để trả lời; rỗng = cả không gian */
-  picked: string[];
-  onPick: (ids: string[]) => void;
   chunk: { id: string; source?: string; sourceId?: string; text?: string; error?: string } | null;
   question?: string;
   onCloseChunk: () => void;
-  onOpenFull?: (sourceId: string, name?: string) => void;
+  onOpenFull?: (sourceId: string, name?: string, chunkId?: string) => void;
   run?: Parameters<typeof traceOf>[0];
   live?: { steps: string[]; elapsed: number } | null;
   draft: string;
@@ -147,7 +145,7 @@ interface Props {
   onCollapse: (v: boolean) => void;
 }
 
-export const WorkspaceContext: React.FC<Props> = ({ tab, onTab, docs, picked, onPick, chunk, question = '', onCloseChunk, onOpenFull, run, live, draft, onUseSkill, manage, mobileOpen, onMobileClose, cites = [], onCite, collapsed, onCollapse }) => {
+export const WorkspaceContext: React.FC<Props> = ({ tab, onTab, docs, chunk, question = '', onCloseChunk, onOpenFull, run, live, draft, onUseSkill, manage, mobileOpen, onMobileClose, cites = [], onCite, collapsed, onCollapse }) => {
   const ids = useMemo(() => docs.map(d => String(d.id ?? '')).filter(Boolean), [docs]);
   // nhãn bản cũ/mới: luật đọc số hiệu và "thay thế" trong văn bản (không gọi mô hình)
   const [validity, setValidity] = useState<Record<string, DocValidity>>({});
@@ -157,8 +155,7 @@ export const WorkspaceContext: React.FC<Props> = ({ tab, onTab, docs, picked, on
     documentValidity(ids.slice(0, 40)).then(r => alive && setValidity(Object.fromEntries(r.documents.map(d => [d.source_id, d])))).catch(() => alive && setValidity({}));
     return () => { alive = false; };
   }, [ids.join(',')]);
-  const all = picked.length === 0;
-  const scopeTypes = docs.filter(d => all || picked.includes(String(d.id))).map(d => d.doc_type);
+  const scopeTypes = docs.map(d => d.doc_type);
   const trace = traceOf(run);
   const terms = useMemo(() => keyTerms(question), [question]);
 
@@ -179,8 +176,22 @@ export const WorkspaceContext: React.FC<Props> = ({ tab, onTab, docs, picked, on
   // đoạn đang xem: bấm nguồn trong câu trả lời thì theo đó, không thì mở sẵn nguồn 1
   const [sel, setSel] = useState<string | null>(null);
   useEffect(() => { if (chunk?.id) setSel(chunk.id); }, [chunk?.id]);
-  const cur = sources.find(s => s.id === sel) ?? sources[0];
-  const at = cur ? sources.indexOf(cur) : -1;
+  const directChunk = useMemo(() => {
+    if (!chunk?.id) return undefined;
+    const m = chunk.id.match(/^(.*)_c(\d+)$/i);
+    const sid = chunk.sourceId || (m ? m[1] : chunk.id);
+    const doc = docs.find(d => String(d.id) === sid);
+    return {
+      n: 0,
+      id: chunk.id,
+      sid,
+      name: chunk.source ? docTitle(chunk.source) : doc ? docTitle(doc.source_file) : sid,
+      part: m ? `đoạn ${Number(m[2]) + 1}` : undefined,
+      type: doc?.doc_type ? DOC_TYPES[doc.doc_type] ?? doc.doc_type : undefined,
+    };
+  }, [chunk, docs]);
+  const cur = sources.find(s => s.id === sel) ?? (sel && directChunk?.id === sel ? directChunk : undefined) ?? sources[0];
+  const at = cur ? sources.findIndex(s => s.id === cur.id) : -1;
   const curText = cur ? (chunk?.id === cur.id && chunk.text != null ? chunk.text : texts[cur.id]) : undefined;
   const [copied, setCopied] = useState(false);
   const copyCite = () => { if (!cur || !curText) return; void navigator.clipboard?.writeText(`"${plain(curText)}"\n(${cur.name}${cur.part ? `, ${cur.part}` : ''})`).then(() => { setCopied(true); window.setTimeout(() => setCopied(false), 1600); }); };
@@ -272,6 +283,7 @@ export const WorkspaceContext: React.FC<Props> = ({ tab, onTab, docs, picked, on
             {cur && <Sect title="Trích dẫn liên quan">
               <div className="cx-pick">
                 <select value={cur.id} onChange={e => setSel(e.target.value)} aria-label="Chọn trích dẫn">
+                  {at < 0 && <option key={cur.id} value={cur.id}>{curText ? passageTitle(curText) : cur.name} ({cur.part ?? cur.name})</option>}
                   {sources.map(s => <option key={s.id} value={s.id}>{texts[s.id] ? passageTitle(texts[s.id]!) : s.name} ({s.part ?? s.name})</option>)}
                 </select>
                 <ChevronDown size={16} className="cx-pick-chev" aria-hidden="true" />
@@ -283,7 +295,7 @@ export const WorkspaceContext: React.FC<Props> = ({ tab, onTab, docs, picked, on
                     : <Passage text={curText} terms={terms} />}
                 </div>
                 <div className="cx-acts">
-                  {onOpenFull ? <button type="button" onClick={() => onOpenFull(cur.sid, cur.name)}><ExternalLink size={14} />Xem toàn văn</button> : <span />}
+                  {onOpenFull ? <button type="button" onClick={() => onOpenFull(cur.sid, cur.name, cur.id)}><ExternalLink size={14} />Xem toàn văn</button> : <span />}
                   {sources.length > 1 && <span className="cx-nav">
                     <button type="button" disabled={at <= 0} onClick={() => setSel(sources[at - 1].id)} aria-label="Trích dẫn trước"><ChevronLeft size={15} /></button>
                     <small>{at + 1}/{sources.length}</small>
@@ -318,6 +330,13 @@ export const WorkspaceContext: React.FC<Props> = ({ tab, onTab, docs, picked, on
               <div><dt><Cpu size={13} />Token</dt><dd>{live || trace!.tokens == null ? 'Chưa đo' : trace!.tokens.toLocaleString('vi-VN')}</dd></div>
               <div><dt><Users size={13} />Nhiệm vụ</dt><dd>{live ? '…' : trace!.tasks}</dd></div>
             </dl>}
+            {!live && run && ((run as any).mode_requested || (run as any).route_effective) && (
+              <div className="cx-mode-meta" style={{ fontSize: 12, color: 'var(--muted)', display: 'flex', flexWrap: 'wrap', gap: '6px 12px', padding: '0 2px 6px' }}>
+                {(run as any).mode_requested && <span>Chế độ: <b>{(run as any).mode_requested === 'quick' ? 'Hỏi nhanh' : 'Điều phối'}</b></span>}
+                {(run as any).route_effective && <span>Đường chạy: <code>{(run as any).route_effective}</code></span>}
+                {(run as any).effective_config?.effective_num_ctx && <span>num_ctx: <code>{(run as any).effective_config.effective_num_ctx}</code></span>}
+              </div>
+            )}
 
             {(live ? livePhases : phases).length > 0 && <Sect title={live ? 'Đang xử lý' : 'Lượt trả lời gần nhất'}>
               <div className="cx-card cx-pad" aria-live={live ? 'polite' : undefined}>

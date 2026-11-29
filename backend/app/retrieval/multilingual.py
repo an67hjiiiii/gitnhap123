@@ -48,11 +48,12 @@ def _fold(value: str) -> str:
 
 def detect_language(text: str) -> str:
     folded = _fold(text)
-    vi_markers = {"cua", "va", "theo", "trong", "nguoi", "du lieu", "khong", "cho", "co"}
-    vi = any(marker in folded.split() or marker in folded for marker in vi_markers) or any(
+    words = set(re.findall(r"[a-z0-9]+", folded))
+    vi_words = {"cua", "va", "theo", "trong", "nguoi", "khong", "cho", "co", "gi", "nao", "bao", "nhieu"}
+    vi = bool(words & vi_words) or bool(re.search(r"\bdu lieu\b", folded)) or any(
         c in text for c in "ăâđêôơưĂÂĐÊÔƠƯ"
     )
-    en = bool(re.search(r"\b(the|what|which|how|when|where|according|must|does|is|are)\b", folded))
+    en = bool(re.search(r"\b(the|what|which|who|whom|whose|how|when|where|why|according|must|does|do|is|are|was|were|their)\b", folded))
     return "mixed" if vi and en else "vi" if vi else "en"
 
 
@@ -78,4 +79,65 @@ def build_query_variants(query: str) -> list[RetrievalQueryVariant]:
     return variants
 
 
-__all__ = ["RetrievalQueryVariant", "detect_language", "build_query_variants"]
+# Từ điển mở rộng truy vấn song ngữ cho chế độ sản phẩm (không động vào build_query_variants của thực nghiệm A/B/C).
+_PRODUCT_BILINGUAL_CONCEPTS: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = (
+    (("giảng viên", "giáo viên", "thầy", "cô giáo"), ("instructor", "lecturer", "teacher", "professor", "faculty", "name", "email", "phone", "office")),
+    (("môn học", "học phần", "khóa học"), ("course", "subject", "class", "syllabus")),
+    (("bài giảng", "slide", "giáo trình", "đề cương"), ("lecture", "slide", "slides")),
+    (("tổng quan", "giới thiệu", "mở đầu"), ("overview", "introduction", "introductions", "agenda")),
+    (("mục tiêu",), ("objective", "objectives", "goal", "goals")),
+    (("họ tên",), ("name", "full name")),
+    (("địa chỉ", "văn phòng", "phòng làm việc"), ("address", "office", "room", "location", "floor")),
+    (("liên hệ", "thông tin liên hệ", "số điện thoại", "điện thoại", "email"), ("contact", "phone", "telephone", "email")),
+    (("lịch học", "thời khóa biểu", "lịch thi"), ("schedule", "timetable", "calendar", "exam")),
+    (("đánh giá", "chấm điểm", "điểm số", "bài thi", "kiểm tra"), ("grading", "assessment", "score", "exam", "test", "quiz")),
+    (("tín chỉ", "học kỳ", "tiên quyết"), ("credit", "credits", "semester", "prerequisite")),
+    (("đồ án", "bài tập", "thực hành"), ("project", "assignment", "homework", "lab")),
+    (("độ sẵn sàng", "tính sẵn sàng"), ("availability", "uptime")),
+    (("hiệu năng", "độ trễ", "thông lượng"), ("performance", "latency", "throughput")),
+    (("bảo mật", "xác thực", "phân quyền"), ("security", "authentication", "authorization")),
+    (("kiến trúc", "cấu trúc", "hệ thống"), ("architecture", "architectures", "structure", "structures", "system")),
+    (("kiểm thử", "chất lượng"), ("testing", "test", "quality")),
+    (("yêu cầu", "đặc tả"), ("requirement", "requirements", "specification")),
+    (("quy trình", "các bước", "thủ tục"), ("process", "workflow", "procedure", "steps")),
+    (("quy định", "chính sách", "nội quy", "điều kiện"), ("policy", "rule", "rules", "regulation", "condition")),
+    (("nghỉ phép", "phép năm"), ("leave", "annual leave", "pto")),
+    (("tiền lương", "tiền thưởng", "phụ cấp", "thu nhập"), ("salary", "bonus", "allowance", "compensation")),
+    (("hợp đồng", "điều khoản", "trách nhiệm"), ("contract", "clause", "responsibility")),
+    (("doanh thu", "lợi nhuận", "chi phí", "ngân sách"), ("revenue", "profit", "cost", "expense", "budget")),
+    (("bảo hành", "hoàn tiền", "đổi trả"), ("warranty", "refund", "return")),
+    (("bù trừ", "đối soát"), ("compensation", "compensating", "retroactively")),
+    (("nhất quán", "đồng bộ"), ("consistency", "consistent", "synchronization")),
+    (("đánh đổi",), ("tradeoff", "tradeoffs")),
+    (("dự phòng", "sao lưu"), ("redundancy", "redundant", "standby", "replica", "replicas")),
+    (("giờ hành chính", "thời gian vận hành"), ("operational hours", "9am", "24/7")),
+    (("doanh số", "bán hàng"), ("sales", "revenue")),
+    (("quá tải", "nút cổ chai"), ("overload", "overloaded", "bottleneck")),
+    (("đơn điệu",), ("monotonic",)),
+    (("lập lịch", "chu kỳ"), ("scheduling", "schedulability", "periodic", "harmonic")),
+    (("cân bằng tải",), ("load balancing", "load balancer", "traffic")),
+    (("mô hình hàng đợi", "hàng đợi"), ("queueing", "queue", "pull", "push")),
+)
+
+
+def build_product_bilingual_query(query: str, *, target_lang: str) -> str:
+    """Sinh chuỗi từ khóa mở rộng theo ngôn ngữ mục tiêu ('en' hoặc 'vi') cho hybrid retrieval ở product_mode."""
+    cleaned_q = re.sub(r"(?:;\s*(?:Nghĩa vụ|Mối quan tâm)\s*:[^;\n]*)", " ", query or "", flags=re.IGNORECASE)
+    folded = _fold(cleaned_q)
+    if not folded:
+        return ""
+    tokens_out: list[str] = []
+    for vi_terms, en_terms in _PRODUCT_BILINGUAL_CONCEPTS:
+        src_terms = vi_terms if target_lang == "en" else en_terms
+        dst_terms = en_terms if target_lang == "en" else vi_terms
+        if any(re.search(rf"(?<!\w){re.escape(_fold(term))}(?!\w)", folded) for term in src_terms):
+            tokens_out.extend(dst_terms)
+    # Giữ nguyên thực thể/định danh/số từ câu gốc
+    for tok in re.findall(r"[A-Za-z0-9_.:/@+-]{2,}", cleaned_q):
+        if re.search(r"[A-Z0-9_.:/@+-]", tok) and tok not in tokens_out:
+            tokens_out.append(tok)
+    dedup = list(dict.fromkeys(tokens_out))
+    return " ".join(dedup[:28])
+
+
+__all__ = ["RetrievalQueryVariant", "detect_language", "build_query_variants", "build_product_bilingual_query"]

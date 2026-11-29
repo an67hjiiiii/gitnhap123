@@ -38,13 +38,13 @@ const STEPS = [
   { Icon: FileCheck2, art: 3, title: 'Kiểm tra kế hoạch', body: 'Reviewer kiểm tra kế hoạch; sai thì sửa một lần, vẫn sai thì từ chối, không đoán bừa.' },
   { Icon: Filter, art: 2, title: 'Chuẩn hóa nhiệm vụ', body: 'Gộp nhiệm vụ trùng, kiểm tra mọi nghĩa vụ đều có nhiệm vụ phủ rồi mới bàn giao.' },
   { Icon: Layers, art: 5, title: 'Truy xuất và chia ngân sách', body: 'Mỗi nhiệm vụ truy xuất riêng; ngân sách token chia theo nhu cầu của từng chuyên gia.' },
-  { Icon: Cpu, art: 6, title: 'Thực thi chuyên môn', body: 'Các chuyên gia được đánh thức (Phần mềm, Kinh doanh, Marketing, Nhân sự, Tài chính, Giáo dục, Số liệu) xử lý phần việc của mình trên mô hình cục bộ.' },
+  { Icon: Cpu, art: 6, title: 'Thực thi chuyên môn', body: 'Tối đa ba chuyên gia liên quan (trong sáu ngành: Phần mềm, Kinh doanh, Marketing, Nhân sự, Tài chính, Giáo dục) được đánh thức, cùng Data Analyst khi cần tính toán, xử lý phần việc của mình trên mô hình cục bộ.' },
   { Icon: Users, art: 7, title: 'Kiểm định & Tổng hợp', body: 'Reviewer đối chiếu bằng chứng, Integrator ghép thành câu trả lời có trích dẫn và lưu lại vết lượt chạy.' },
 ];
 const METHODS = [
-  { key: 'A', v: 'V', name: 'Vanilla RAG', body: 'Một lượt truy xuất rồi trả lời ngay, không lập kế hoạch. Làm mốc đối chứng.' },
-  { key: 'B', v: 'M', name: 'Multi-Agent cơ bản', body: 'Có chia việc cho các tác tử, nhưng không kiểm tra kế hoạch, không chuẩn hóa và không tối ưu ngữ cảnh.' },
-  { key: 'C', v: 'A', name: 'Điều phối đầy đủ', body: 'Phương pháp đề xuất: lập kế hoạch có kiểm tra, định tuyến 11 Agent theo ngữ nghĩa, chuẩn hóa nhiệm vụ và chia ngân sách token thích ứng.' },
+  { key: 'A', v: 'V', name: 'Vanilla RAG', body: 'Một lượt truy xuất rồi trả lời ngay, không lập kế hoạch, không chia việc. Làm mốc đối chứng.' },
+  { key: 'B', v: 'M', name: 'Multi-Agent cơ bản', body: 'Có chia việc cho các tác tử chuyên môn, nhưng không lập kế hoạch dựa trên truy xuất, không chuẩn hóa nhiệm vụ và không phân bổ ngữ cảnh.' },
+  { key: 'C', v: 'A', name: 'Điều phối đầy đủ', body: 'Phương pháp đề xuất: B cộng ba cơ chế — lập kế hoạch dựa trên truy xuất (P), chuẩn hóa và gộp nhiệm vụ trùng (N), phân bổ ngữ cảnh theo ngân sách token (O). Ba biến thể C‑P, C‑N, C‑O bỏ lần lượt từng cơ chế để đo đóng góp của nó.' },
 ];
 const CASES = [
   { Icon: CreditCard, title: 'Hệ thống thanh toán & Bảo mật', q: 'Đánh giá kiến trúc API thanh toán chống lặp, phân quyền RBAC và chi phí hạ tầng.', tags: ['Software & IT', 'Data Analyst', 'Reviewer'], tone: 'blue', files: ['dac-ta-thanh-toan.md', 'luoc-do-giao-dich.sql'] },
@@ -58,8 +58,8 @@ const FAQS = [
   ['OrchestrIQ Studio dành cho ai?', 'Tổ chức, doanh nghiệp, trường đại học, kỹ sư và nhóm nghiên cứu cần phân tích tài liệu nội bộ liên phòng ban, và muốn đối chiếu rõ từng nguồn trích dẫn đứng sau câu trả lời.'],
   ['Dữ liệu của tôi có bị gửi ra ngoài không?', 'Luồng phân tích dùng Ollama, Qdrant và PostgreSQL chạy hoàn toàn trên máy chủ cục bộ của bạn, đi kèm cơ chế phân quyền tổ chức theo 5 mức mật tài liệu.'],
   ['11 Agent có phải 11 mô hình LLM riêng biệt không?', 'Không. Toàn bộ đội 11 Agent (5 lõi điều phối và 6 chuyên gia ngành) dùng chung mô hình cục bộ qwen3:4b; chỉ các chuyên gia liên quan tới câu hỏi mới được đánh thức với vai trò và ngữ cảnh tài liệu riêng.'],
-  ['Phương pháp mới đã được chứng minh tốt hơn chưa?', 'Hệ thống tích hợp sẵn Phòng đánh giá, Thực nghiệm A/B/C và Chấm mù để kiểm chứng khoa học trên dữ liệu thật — mọi chỉ số đều đo trực tiếp từ lượt chạy, không bịa số liệu.'],
-  ['Tôi cần gì để chạy Studio?', 'Một máy tính có Ollama với mô hình qwen3:4b và nomic-embed-text, PostgreSQL, cùng backend FastAPI và giao diện React của dự án. Hướng dẫn cài đặt và vận hành đi kèm sản phẩm.'],
+  ['Phương pháp mới đã được chứng minh tốt hơn chưa?', 'Chưa. Mức tiết kiệm token và thời gian đã được đo trên lượt chạy thật; còn chất lượng câu trả lời mới chỉ được chấm tự động và đang chờ người chấm độc lập qua Chấm mù. Phòng đánh giá và Thực nghiệm trong Studio ghi lại mọi lượt chạy, kể cả lượt lỗi.'],
+  ['Tôi cần gì để chạy Studio?', 'Một máy tính có Ollama với mô hình qwen3:4b và nomic-embed-text, PostgreSQL, cùng backend FastAPI và giao diện React của dự án. Có bộ cài bằng Docker và hướng dẫn vận hành, sao lưu đi kèm.'],
 ];
 const MARQUEE = ['Phân rã', 'Truy xuất', 'Phân bổ', 'Kiểm chứng', 'Tổng hợp'];
 
@@ -191,7 +191,7 @@ function CtaTitle({ onRipple }: { onRipple: (e: React.MouseEvent<HTMLElement>) =
 // Phần giới thiệu: một lượt chạy thu nhỏ. Tin nhắn câu hỏi → Robot C27 nhận và chia việc → ba thẻ tác tử bay ra,
 // đọc tài liệu → từng phần được đưa vào bản trả lời có nguồn. Nội dung là ví dụ theo kịch bản thanh toán.
 const SCENE_ROBOT: RobotState[] = ['idle', 'receiving', 'assigning', 'executing', 'synthesizing', 'completed'];
-const SCENE_STATUS = ['Đang chờ câu hỏi', 'Đã nhận câu hỏi', 'Đang chia việc', 'Ba tác tử đang đọc tài liệu', 'Đang tổng hợp', 'Hoàn tất, có nguồn'];
+const SCENE_STATUS = ['Đang chờ câu hỏi', 'Đã nhận câu hỏi', 'Đang chia việc', 'Các chuyên gia đang đọc tài liệu', 'Đang tổng hợp', 'Hoàn tất, có nguồn'];
 // Lời lẽ đời thường để người không chuyên cũng hiểu; mỗi tác tử một việc, một tài liệu, một ý trong câu trả lời.
 const SCENE_AGENTS = [
   { tone: 'db', task: 'Ghi nhận giao dịch', doc: 'Thiết kế dữ liệu', point: 'Mỗi lần thanh toán có một mã riêng, chỉ được ghi nhận một lần.' },
@@ -825,7 +825,7 @@ export function LandingPage() {
       <section className="lp-methods lp-wrap" id="phuong-phap">
         <div className="lp-sec-head">
           <div><p className="lp-eyebrow">Các điều kiện được so sánh</p><h2 className="lp-big lp-split">Cùng câu hỏi.<br/><span>Nhiều cách điều phối.</span></h2></div>
-          <p>Để biết điều phối đầy đủ có thật sự giúp ích hay không, chúng tôi so sánh nó với các cách làm khác trên cùng mô hình, cùng tài liệu. Ba điều kiện này cũng là ba cách trả lời bạn chọn được trong Studio.</p>
+          <p>Để biết điều phối đầy đủ có thật sự giúp ích hay không, chúng tôi so sánh nó với các cách làm khác trên cùng mô hình, cùng tài liệu, trong Phòng thực nghiệm dành cho nhà nghiên cứu. Ô chat hằng ngày dùng chế độ Tự động: câu đơn giản trả lời ngay, câu phức tạp mới giao cho đội tác tử.</p>
         </div>
         <MethodsBox motionOn={motionOn}/>
       </section>
@@ -833,7 +833,7 @@ export function LandingPage() {
       <section className="lp-caps lp-wrap" id="kha-nang">
         <div className="lp-sec-head">
           <div><p className="lp-eyebrow">Khả năng</p><h2 className="lp-big lp-split">Phân tích sâu.<br/><span>Chạy cục bộ.</span><br/>Đo được.</h2></div>
-          <p>Ba phần của Studio, cùng phục vụ một mục tiêu: hiểu một yêu cầu phần mềm từ nhiều góc nhìn mà không đánh đổi quyền kiểm soát dữ liệu.</p>
+          <p>Các phần của Studio cùng phục vụ một mục tiêu: hiểu một câu hỏi liên phòng ban từ nhiều góc nhìn chuyên môn mà không đánh đổi quyền kiểm soát dữ liệu.</p>
         </div>
         <div className="lp-caps-grid lp-bento lp-stagger">
           <article className="lp-cap">
@@ -842,7 +842,7 @@ export function LandingPage() {
               {[['dac-ta-thanh-toan.md', 'API', 'api'], ['luoc-do-giao-dich.sql', 'Dữ liệu', 'db'], ['chinh-sach-bao-mat.md', 'Bảo mật', 'sec']].map(([f, t, k]) => <div key={f} className="lp-doc-row"><FileText size={16}/><span>{f}</span><em className={`is-${k}`}>{t}</em></div>)}
             </div>
             <h3>Kho tri thức của bạn</h3>
-            <p>Nạp PDF, Markdown, SQL. Tài liệu được phân đoạn, gắn nhãn chuyên môn và lưu trong kho vector cục bộ.</p>
+            <p>Nạp PDF, Word, Excel, CSV, Markdown, SQL và ảnh chụp (đọc chữ bằng OCR), tối đa 20 MB mỗi tệp. Tài liệu được phân đoạn, gắn nhãn loại và lưu trong kho vector cục bộ.</p>
           </article>
           <article className="lp-cap">
             <div className="lp-cap-art lp-art-flow">
@@ -864,7 +864,7 @@ export function LandingPage() {
           <article className="lp-cap is-wide">
             <div className="lp-cap-art lp-art-stack">
               <span className="lp-stack-laptop"><Laptop size={20}/>Máy của bạn</span>
-              {[['Giao diện', 'React'], ['Điều phối', 'FastAPI'], ['Kho vector', 'Qdrant'], ['Mô hình', 'Ollama · Qwen3:4b']].map(([t, d], i) => <div key={t} className="lp-layer" style={{ '--i': i } as React.CSSProperties}><strong>{t}</strong><span>{d}</span></div>)}
+              {[['Giao diện', 'React'], ['Điều phối', 'FastAPI'], ['Dữ liệu', 'PostgreSQL · Qdrant'], ['Mô hình', 'Ollama · Qwen3:4b']].map(([t, d], i) => <div key={t} className="lp-layer" style={{ '--i': i } as React.CSSProperties}><strong>{t}</strong><span>{d}</span></div>)}
             </div>
             <h3>Chạy trọn trên một máy</h3>
             <p>Bốn lớp của hệ thống nằm trên máy của bạn. Luồng phân tích gọi mô hình qua Ollama cục bộ.</p>
@@ -910,7 +910,7 @@ export function LandingPage() {
         <div className="lp-orbit" aria-hidden="true">{AGENTS.map(({ Icon, tone, label }, i) => <span key={tone} className={`lp-orbit-item is-${tone}`} style={{ '--i': i, '--d': [1, 1.7, 0.8][i] } as React.CSSProperties}><Icon size={22}/><em>{label}</em></span>)}</div>
         <div className="lp-wrap lp-cta-inner">
           <CtaTitle onRipple={ctaRipple}/>
-          <p>Nạp tài liệu dự án, đặt một câu hỏi và xem ba tác tử phối hợp.</p>
+          <p>Nạp tài liệu của bạn, đặt một câu hỏi và xem các chuyên gia phối hợp.</p>
           <div className="lp-hero-actions"><Link to="/studio" onClick={armIntro} className="lp-btn lp-btn-lg lp-btn-light" onPointerMove={magnet} onPointerLeave={unmagnet}>Mở Studio <ArrowUpRight size={18}/></Link><Link to="/login" className="lp-link" onPointerMove={magnet} onPointerLeave={unmagnet}>Đăng nhập <ArrowRight size={16}/></Link></div>
         </div>
       </section>

@@ -65,14 +65,25 @@ def ollama_model_digest(model: str) -> str | None:
     return digest
 
 
-def build_provenance(*, provider_name: str, model: str, embedding_version: str | None, context_policy: str) -> dict:
+def build_provenance(
+    *,
+    provider_name: str,
+    model: str,
+    embedding_version: str | None,
+    context_policy: str,
+    num_ctx: int | None = None,
+) -> dict:
     from app.research.token_budget import tokenizer_identity
     return {
         "schema_version": 1,
         "code": code_manifest(),
         "environment": environment(),
-        "model": {"provider": provider_name, "name": model,
-                  "digest": ollama_model_digest(model) if provider_name == "ollama" else None},
+        "model": {
+            "provider": provider_name,
+            "name": model,
+            "digest": ollama_model_digest(model) if provider_name == "ollama" else None,
+            "num_ctx": num_ctx,
+        },
         "tokenizer": tokenizer_identity(),
         "embedding_version": embedding_version,
         "context_policy": context_policy,

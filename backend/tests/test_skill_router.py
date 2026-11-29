@@ -39,7 +39,7 @@ def test_plain_questions_stay_with_pipeline():
 
 def test_reason_is_returned_for_display():
     r = route_skill("Ai duyệt đơn nghỉ phép 3 ngày?", ALL)
-    assert r["label"] == "Ai duyệt" and "Ai duyệt" in r["reason"]
+    assert r["label"] == "Duyệt đơn từ" and "Duyệt đơn từ" in r["reason"]  # 29/11: tên thống nhất với trang Kỹ năng
 
 
 def test_route_endpoint_filters_sources_by_needed_type():

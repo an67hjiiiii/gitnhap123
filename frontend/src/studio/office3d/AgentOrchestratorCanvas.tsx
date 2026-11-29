@@ -39,6 +39,7 @@ export function AgentOrchestratorCanvas({
   const latestPos = useRef<ProjectedAgentAnchor[]>([]);  // vị trí mới nhất (máy dựng cảnh cập nhật mỗi khung)
   const latestBadgePos = useRef<ProjectedFlowBadge[]>([]);
   const [ready, setReady] = useState(false);
+  const [failed, setFailed] = useState(false);
 
   useEffect(() => {
     const el = containerRef.current;
@@ -51,7 +52,8 @@ export function AgentOrchestratorCanvas({
     rafId = requestAnimationFrame(() => {
       timerId = window.setTimeout(() => {
         if (cancelled) return;
-        const engine = new Office3DEngine(el, {
+        let engine: Office3DEngine;
+        try { engine = new Office3DEngine(el, {
           onTelemetry,
           onSelectAgent,
           onAnchorsUpdated: (next) => { latestPos.current = next; setAnchors(next); },
@@ -74,7 +76,7 @@ export function AgentOrchestratorCanvas({
             }
           },
           onFlowLogsUpdated,
-        });
+        }); } catch { setFailed(true); return; }  // máy không có WebGL: báo rõ, các trang khác vẫn dùng bình thường
         engineRef.current = engine;
         onEngineReady(engine);
       }, 0);
@@ -121,7 +123,13 @@ export function AgentOrchestratorCanvas({
     <div className="relative h-full w-full overflow-hidden bg-[#f3efe9]">
       <div ref={containerRef} className="h-full w-full" />
 
-      {!ready && (
+      {failed && (
+        <div className="o3d-loading" role="alert">
+          Máy hoặc trình duyệt này không hỗ trợ đồ họa 3D (WebGL). Các trang khác vẫn dùng bình thường.
+        </div>
+      )}
+
+      {!ready && !failed && (
         <div className="o3d-loading" role="status">
           <span className="o3d-loading-dot" aria-hidden />
           Đang dựng văn phòng…

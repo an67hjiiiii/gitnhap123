@@ -2,6 +2,7 @@ from __future__ import annotations
 import threading
 
 import hashlib
+import hmac
 import json
 import re
 import os
@@ -42,6 +43,7 @@ from app.storage.postgres.models import (
     ConversationRecord,
     KnowledgeChunkRecord,
     KnowledgeSourceRecord,
+    PasswordResetTokenRecord,
     RunRecord,
     SessionRecord,
     UserRecord,
@@ -136,6 +138,7 @@ class PostgresAuthStore:
         username: str | None = None,
         display_name: str | None = None,
         role: str | None = None,
+        trusted_role: bool = False,
     ) -> dict[str, Any]:
         email_value = _normalized_email(email)
         username_value = _normalized_username(username)
@@ -162,7 +165,8 @@ class PostgresAuthStore:
                 )))
                 if existing:
                     raise DuplicateUserError("email or username is already registered")
-                assigned_role = requested_role if not db.scalar(
+                # trusted_role: quản trị tạo tài khoản (29/11, WEB-ADM-03); đăng ký công khai vẫn chỉ USER sau người đầu tiên
+                assigned_role = requested_role if trusted_role or not db.scalar(
                     select(func.count()).select_from(UserRecord)
                 ) else "USER"
                 name = (display_name or username_value or email_value.split("@", 1)[0]).strip()
@@ -183,6 +187,19 @@ class PostgresAuthStore:
         except IntegrityError as exc:
             raise DuplicateUserError("email or username is already registered") from exc
         return result
+
+    def lookup_user_id(self, identifier: str) -> str | None:
+        """Tìm user_id nội bộ theo email/username để ghi nhật ký kiểm toán nội bộ (không lộ ra HTTP)."""
+        normalized = str(identifier or "").strip().lower()
+        if not normalized:
+            return None
+        with self.session_factory() as db:
+            uid = db.scalar(
+                select(UserRecord.user_id).where(
+                    or_(UserRecord.email == normalized, UserRecord.username == normalized)
+                )
+            )
+            return None if uid is None else str(uid)
 
     def authenticate(self, *, identifier: str, password: str) -> tuple[dict[str, Any], str, dict[str, Any]]:
         normalized = str(identifier or "").strip().lower()
@@ -214,14 +231,21 @@ class PostgresAuthStore:
             return _public_user(user), token, _public_session(record)
 
     def find_or_create_sso_user(self, *, email: str, display_name: str | None = None) -> dict[str, Any]:
-        """Đăng nhập tổ chức (OIDC, Đợt 10): email đã được nhà cung cấp xác minh. Có tài khoản cùng email thì dùng,
-        chưa có thì tạo tài khoản USER với mật khẩu ngẫu nhiên không ai biết (chỉ đăng nhập qua tổ chức)."""
+        """Đăng nhập tổ chức (OIDC, Đợt 10): email đã được nhà cung cấp xác minh. Có tài khoản cùng email thì dùng
+        (chặn tự liên kết với ADMIN trừ khi bật OIDC_ALLOW_ADMIN_LINK=true), chưa có thì tạo tài khoản USER với mật khẩu ngẫu nhiên."""
         normalized = _normalized_email(email)
         with self.session_factory() as db:
             user = db.scalar(select(UserRecord).where(UserRecord.email == normalized))
             if user is not None:
                 if user.status.upper() != "ACTIVE":
                     raise InvalidCredentialsError("user disabled")
+                if (
+                    user.role.upper() == "ADMIN"
+                    and os.getenv("OIDC_ALLOW_ADMIN_LINK", "").strip().lower() not in {"1", "true", "yes"}
+                ):
+                    raise PermissionError(
+                        "Tài khoản quản trị viên không hỗ trợ tự liên kết SSO; vui lòng đăng nhập trực tiếp bằng mật khẩu."
+                    )
                 return _public_user(user)
         return self.register(email=normalized, display_name=display_name, password=secrets.token_urlsafe(32))
 
@@ -521,6 +545,149 @@ class PostgresAuthStore:
             if db.get(UserRecord, user_id) is None:
                 raise KeyError(user_id)
             return self._revoke_all(db, user_id)
+
+    def request_password_reset(self, identifier: str) -> dict[str, Any] | None:
+        """Ghi nhận yêu cầu đặt lại mật khẩu cho tài khoản ACTIVE (US03); không lộ thông tin tài khoản ra ngoài."""
+        normalized = str(identifier or "").strip().lower()
+        if not normalized:
+            return None
+        now = _now()
+        with self.session_factory.begin() as db:
+            user = db.scalar(
+                select(UserRecord).where(
+                    or_(UserRecord.email == normalized, UserRecord.username == normalized)
+                ).with_for_update()
+            )
+            if user is None or user.status.upper() != "ACTIVE":
+                return None
+            # Còn yêu cầu đang chờ hoặc mã còn hạn thì giữ nguyên: ai cũng gọi được API này, không để người lạ hủy mã của chủ tài khoản
+            old_rows = db.scalars(
+                select(PasswordResetTokenRecord).where(
+                    PasswordResetTokenRecord.user_id == user.user_id,
+                    PasswordResetTokenRecord.status.in_(("PENDING", "ISSUED")),
+                )
+            ).all()
+            for r in old_rows:
+                exp = r.expires_at
+                if exp is None or (exp if exp.tzinfo is not None else exp.replace(tzinfo=timezone.utc)) > now:
+                    return {"request_id": r.request_id, "user_id": user.user_id, "status": r.status}
+                r.status = "EXPIRED"
+            req = PasswordResetTokenRecord(
+                request_id=f"rst_{secrets.token_urlsafe(12)}",
+                user_id=user.user_id,
+                token_hash=None,
+                status="PENDING",
+                created_at=now,
+            )
+            db.add(req)
+            db.flush()
+            return {"request_id": req.request_id, "user_id": user.user_id, "status": req.status}
+
+    def admin_list_reset_requests(self) -> list[dict[str, Any]]:
+        """Liệt kê yêu cầu khôi phục mật khẩu đang chờ hoặc đã cấp mã còn hạn (chỉ ADMIN)."""
+        now = _now()
+        with self.session_factory() as db:
+            rows = db.execute(
+                select(PasswordResetTokenRecord, UserRecord)
+                .join(UserRecord, UserRecord.user_id == PasswordResetTokenRecord.user_id)
+                .where(PasswordResetTokenRecord.status.in_(("PENDING", "ISSUED")))
+                .order_by(PasswordResetTokenRecord.created_at.desc())
+                .limit(200)
+            ).all()
+            out: list[dict[str, Any]] = []
+            for req, user in rows:
+                exp = req.expires_at
+                if exp is not None:
+                    exp_utc = exp if exp.tzinfo is not None else exp.replace(tzinfo=timezone.utc)
+                    if exp_utc <= now:
+                        continue
+                out.append({
+                    "request_id": req.request_id,
+                    "user_id": user.user_id,
+                    "email": user.email,
+                    "username": user.username,
+                    "display_name": user.display_name,
+                    "role": user.role.upper(),
+                    "status": req.status,
+                    "created_at": _iso(req.created_at),
+                    "expires_at": None if req.expires_at is None else _iso(req.expires_at),
+                })
+            return out
+
+    def admin_issue_reset_code(self, request_id: str, *, actor_id: str) -> tuple[dict[str, Any], str]:
+        """Quản trị viên cấp mã khôi phục 1 lần (hết hạn sau 30 phút) cho yêu cầu đã chọn."""
+        alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+        raw = "".join(secrets.choice(alphabet) for _ in range(10))
+        code = f"{raw[:5]}-{raw[5:]}"
+        now = _now()
+        expires = now + timedelta(minutes=30)
+        with self.session_factory.begin() as db:
+            req = db.get(PasswordResetTokenRecord, request_id)
+            if req is None:
+                raise KeyError(request_id)
+            if req.status not in ("PENDING", "ISSUED"):
+                raise ValueError("Yêu cầu khôi phục này đã được xử lý hoặc đã hủy.")
+            user = db.get(UserRecord, req.user_id)
+            if user is None or user.status.upper() != "ACTIVE":
+                raise ValueError("Tài khoản không còn hoạt động.")
+            req.token_hash = _token_hash(code)
+            req.status = "ISSUED"
+            req.issued_by = actor_id
+            req.expires_at = expires
+            db.flush()
+            return {
+                "request_id": req.request_id,
+                "user": _public_user(user),
+                "status": req.status,
+                "expires_at": _iso(expires),
+            }, code
+
+    def complete_password_reset(self, *, identifier: str, reset_code: str, new_password: str) -> dict[str, Any]:
+        """Xác thực mã khôi phục 1 lần, đổi mật khẩu mới và thu hồi toàn bộ phiên cũ."""
+        if not isinstance(new_password, str) or len(new_password) < PASSWORD_MIN_LENGTH:
+            raise ValueError(f"Mật khẩu mới phải có ít nhất {PASSWORD_MIN_LENGTH} ký tự.")
+        normalized = str(identifier or "").strip().lower()
+        code_norm = str(reset_code or "").strip().upper()
+        if not normalized or not code_norm:
+            raise InvalidCredentialsError("Mã khôi phục không đúng hoặc đã hết hạn.")
+        digest = _token_hash(code_norm)
+        now = _now()
+        with self.session_factory.begin() as db:
+            user = db.scalar(
+                select(UserRecord).where(
+                    or_(UserRecord.email == normalized, UserRecord.username == normalized)
+                ).with_for_update()  # hai yêu cầu cùng lúc không dùng chung một mã
+            )
+            if user is None or user.status.upper() != "ACTIVE":
+                raise InvalidCredentialsError("Mã khôi phục không đúng hoặc đã hết hạn.")
+            rows = db.scalars(
+                select(PasswordResetTokenRecord)
+                .where(
+                    PasswordResetTokenRecord.user_id == user.user_id,
+                    PasswordResetTokenRecord.status == "ISSUED",
+                )
+                .order_by(PasswordResetTokenRecord.created_at.desc())
+            ).all()
+            matched: PasswordResetTokenRecord | None = None
+            for r in rows:
+                exp = r.expires_at
+                if exp is not None:
+                    exp_utc = exp if exp.tzinfo is not None else exp.replace(tzinfo=timezone.utc)
+                    if exp_utc <= now:
+                        r.status = "EXPIRED"
+                        continue
+                if r.token_hash and hmac.compare_digest(r.token_hash, digest):
+                    matched = r
+                    break
+            if matched is None:
+                raise InvalidCredentialsError("Mã khôi phục không đúng hoặc đã hết hạn.")
+            matched.status = "USED"
+            matched.used_at = now
+            user.password_hash = _password_hash(new_password)
+            user.updated_at = now
+            self._revoke_all(db, user.user_id)
+            db.flush()
+            return _public_user(user)
 
 
 class PostgresSourceStore:

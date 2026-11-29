@@ -66,7 +66,7 @@ def build_router(*, current_user: Callable[[Request], dict]) -> APIRouter:
         temporary = None if body.password else secrets.token_urlsafe(12)
         try:
             user = store.register(email=body.email, username=body.username, display_name=body.display_name,
-                                  password=body.password or temporary, role=body.role)
+                                  password=body.password or temporary, role=body.role, trusted_role=True)
         except DuplicateUserError as exc:
             raise HTTPException(409, "Email hoặc tên đăng nhập đã có tài khoản.") from exc
         except ValueError as exc:
@@ -101,5 +101,26 @@ def build_router(*, current_user: Callable[[Request], dict]) -> APIRouter:
         _, store = admin(request)
         target(request, store, user_id)
         return {"revoked": store.admin_revoke_sessions(user_id)}
+
+    @router.get("/reset-requests")
+    def list_reset_requests(request: Request):
+        _, store = admin(request)
+        fn = getattr(store, "admin_list_reset_requests", None)
+        return {"requests": fn() if callable(fn) else []}
+
+    @router.post("/reset-requests/{request_id}/issue")
+    def issue_reset_code(request_id: str, request: Request):
+        actor, store = admin(request)
+        fn = getattr(store, "admin_issue_reset_code", None)
+        if not callable(fn):
+            raise HTTPException(501, "Chức năng cấp mã khôi phục cần chế độ lưu trữ PostgreSQL.")
+        try:
+            info, code = fn(request_id, actor_id=str(actor["user_id"]))
+        except KeyError as exc:
+            raise HTTPException(404, "Không tìm thấy yêu cầu khôi phục mật khẩu.") from exc
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        request.state.audit_target = label(info["user"])
+        return {**info, "reset_code": code}
 
     return router

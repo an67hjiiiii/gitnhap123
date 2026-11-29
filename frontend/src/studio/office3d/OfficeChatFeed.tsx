@@ -62,7 +62,7 @@ const SHORT_LABEL_VI: Record<AgentId, string> = {
   reviewer: 'Kiểm định',
   integrator: 'Tổng hợp',
   software: 'CNTT',
-  business: 'Kinh doanh',
+  business: 'Kinh doanh & Pháp chế',
   marketing: 'Marketing',
   hr: 'Nhân sự',
   finance: 'Tài chính',

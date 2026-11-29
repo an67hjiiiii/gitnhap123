@@ -267,7 +267,7 @@ export function createFlowGraph3D(): FlowGraph3DInstance {
       color: 0xf59e0b,
       transparent: true,
       opacity: 0,
-      side: THREE.DoubleSide,
+      side: THREE.FrontSide,
       depthWrite: false,
     });
     const ring = new THREE.Mesh(ringGeo, ringMat);

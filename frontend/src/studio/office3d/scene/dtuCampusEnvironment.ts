@@ -14,11 +14,41 @@ import {
   createWaterTankGeo,
 } from './dtuRealisticTextures';
 
+export interface CampusBuildControl {
+  isUrgent: () => boolean;
+  isDisposed: () => boolean;
+}
+
 export interface CampusEnvironmentInstance {
   group: THREE.Group;
   setNightGlow: (intensity: number) => void;
   update: (dt: number, elapsed: number, exteriorReveal: number, skipVehicles?: boolean) => void;
   dispose: () => void;
+}
+
+function setPlaneAtlasUv(
+  geo: THREE.PlaneGeometry,
+  col: number,
+  row: number,
+  cols: number,
+  rows: number,
+): THREE.PlaneGeometry {
+  const uv = geo.attributes.uv as THREE.BufferAttribute;
+  const padU = 0.002 / cols;
+  const padV = 0.002 / rows;
+  const u0 = col / cols + padU;
+  const u1 = (col + 1) / cols - padU;
+  const v1 = 1 - row / rows - padV;
+  const v0 = 1 - (row + 1) / rows + padV;
+  for (let i = 0; i < uv.count; i++) {
+    uv.setXY(i, u0 + uv.getX(i) * (u1 - u0), v0 + uv.getY(i) * (v1 - v0));
+  }
+  uv.needsUpdate = true;
+  return geo;
+}
+
+function yieldCampusSlice(): Promise<void> {
+  return new Promise((resolve) => requestAnimationFrame(() => resolve()));
 }
 
 /**
@@ -168,32 +198,37 @@ function createHeroBlackGlassTextures(maxAniso: number): {
   colorMap: THREE.CanvasTexture;
   emissiveMap: THREE.CanvasTexture;
 } {
-  const w = 1024;
-  const h = 1024;
+  const w = 512;
+  const h = 512;
   const cCol = document.createElement('canvas');
   cCol.width = w;
   cCol.height = h;
   const ctx = cCol.getContext('2d')!;
+  ctx.scale(0.5, 0.5);
 
   const cEm = document.createElement('canvas');
   cEm.width = w;
   cEm.height = h;
   const eCtx = cEm.getContext('2d')!;
+  eCtx.scale(0.5, 0.5);
+
+  const vw = 1024;
+  const vh = 1024;
 
   // Kính rèm obsidian phản chiếu bầu trời xanh-xám sâu sang trọng (đúng Ảnh 2, 3, 8, 12!)
-  const baseSky = ctx.createLinearGradient(0, 0, w * 0.4, h);
+  const baseSky = ctx.createLinearGradient(0, 0, vw * 0.4, vh);
   baseSky.addColorStop(0, '#16212e');
   baseSky.addColorStop(0.45, '#0e1620');
   baseSky.addColorStop(1, '#080d14');
   ctx.fillStyle = baseSky;
-  ctx.fillRect(0, 0, w, h);
+  ctx.fillRect(0, 0, vw, vh);
   eCtx.fillStyle = '#000000';
-  eCtx.fillRect(0, 0, w, h);
+  eCtx.fillRect(0, 0, vw, vh);
 
   const stories = 3;
   const cols = 10;
-  const storyH = h / stories;
-  const colW = w / cols;
+  const storyH = vh / stories;
+  const colW = vw / cols;
 
   let seed = 4127;
   const rand = () => {
@@ -205,7 +240,7 @@ function createHeroBlackGlassTextures(maxAniso: number): {
     const y0 = r * storyH;
     // Dải kính spandrel đen bóng che sàn bê tông giữa các tầng
     ctx.fillStyle = '#070b10';
-    ctx.fillRect(0, y0 + storyH * 0.78, w, storyH * 0.22);
+    ctx.fillRect(0, y0 + storyH * 0.78, vw, storyH * 0.22);
 
     // Tầng 1-2 sáng liền mạch theo dãy phòng học (không loang lổ bàn cờ)
     const floorLitBias = r === 0 ? 0.82 : r === 1 ? 0.68 : 0.3;
@@ -257,24 +292,25 @@ function createHeroBlackGlassTextures(maxAniso: number): {
 
     // Khung nhôm ngang mảnh sắc nét
     ctx.fillStyle = '#3b4654';
-    ctx.fillRect(0, y0, w, 4);
+    ctx.fillRect(0, y0, vw, 4);
     ctx.fillStyle = '#252e38';
-    ctx.fillRect(0, y0 + storyH * 0.78, w, 4);
+    ctx.fillRect(0, y0 + storyH * 0.78, vw, 4);
   }
 
   for (let c = 0; c <= cols; c++) {
     const x = c * colW;
     ctx.fillStyle = '#2d3744';
-    ctx.fillRect(x - 2, 0, 4, h);
+    ctx.fillRect(x - 2, 0, 4, vh);
   }
 
+  const aniso = Math.min(4, maxAniso);
   const colorMap = new THREE.CanvasTexture(cCol);
   colorMap.colorSpace = THREE.SRGBColorSpace;
-  colorMap.anisotropy = Math.min(8, maxAniso);
+  colorMap.anisotropy = aniso;
 
   const emissiveMap = new THREE.CanvasTexture(cEm);
   emissiveMap.colorSpace = THREE.SRGBColorSpace;
-  emissiveMap.anisotropy = Math.min(8, maxAniso);
+  emissiveMap.anisotropy = aniso;
 
   return { colorMap, emissiveMap };
 }
@@ -288,27 +324,32 @@ function createBlockFLouverTextures(maxAniso: number): {
   colorMap: THREE.CanvasTexture;
   emissiveMap: THREE.CanvasTexture;
 } {
-  const w = 1024;
-  const h = 1024;
+  const w = 512;
+  const h = 512;
   const cCol = document.createElement('canvas');
   cCol.width = w;
   cCol.height = h;
   const ctx = cCol.getContext('2d')!;
+  ctx.scale(0.5, 0.5);
 
   const cEm = document.createElement('canvas');
   cEm.width = w;
   cEm.height = h;
   const eCtx = cEm.getContext('2d')!;
+  eCtx.scale(0.5, 0.5);
+
+  const vw = 1024;
+  const vh = 1024;
 
   ctx.fillStyle = '#e5e7eb';
-  ctx.fillRect(0, 0, w, h);
+  ctx.fillRect(0, 0, vw, vh);
   eCtx.fillStyle = '#000000';
-  eCtx.fillRect(0, 0, w, h);
+  eCtx.fillRect(0, 0, vw, vh);
 
   const stories = 3; // 3 upper louver-wrapped stories above the 2-story glass atrium
   const bays = 8;
-  const storyH = h / stories;
-  const bayW = w / bays;
+  const storyH = vh / stories;
+  const bayW = vw / bays;
 
   let seed = 3091;
   const rand = () => {
@@ -321,7 +362,7 @@ function createBlockFLouverTextures(maxAniso: number): {
 
     // Dark recessed curtain-wall glass behind the louver frame
     ctx.fillStyle = '#1f2933';
-    ctx.fillRect(0, y0 + 26, w, storyH - 58);
+    ctx.fillRect(0, y0 + 26, vw, storyH - 58);
 
     for (let b = 0; b < bays; b++) {
       const x0 = b * bayW;
@@ -359,23 +400,24 @@ function createBlockFLouverTextures(maxAniso: number): {
 
     // Crisp horizontal white floor beam + ICONIC TERRACOTTA-ORANGE ACCENT STRIPE (Photo 2!)
     ctx.fillStyle = '#f3f4f6';
-    ctx.fillRect(0, y0, w, 20);
+    ctx.fillRect(0, y0, vw, 20);
     ctx.fillStyle = '#c85a32';
-    ctx.fillRect(0, y0 + 20, w, 7);
+    ctx.fillRect(0, y0 + 20, vw, 7);
 
     // Mask emissive on solid beams
     eCtx.fillStyle = '#000000';
-    eCtx.fillRect(0, y0, w, 30);
-    eCtx.fillRect(0, y0 + storyH - 36, w, 36);
+    eCtx.fillRect(0, y0, vw, 30);
+    eCtx.fillRect(0, y0 + storyH - 36, vw, 36);
   }
 
+  const aniso = Math.min(4, maxAniso);
   const colorMap = new THREE.CanvasTexture(cCol);
   colorMap.colorSpace = THREE.SRGBColorSpace;
-  colorMap.anisotropy = Math.min(8, maxAniso);
+  colorMap.anisotropy = aniso;
 
   const emissiveMap = new THREE.CanvasTexture(cEm);
   emissiveMap.colorSpace = THREE.SRGBColorSpace;
-  emissiveMap.anisotropy = Math.min(8, maxAniso);
+  emissiveMap.anisotropy = aniso;
 
   return { colorMap, emissiveMap };
 }
@@ -427,7 +469,7 @@ function createConcreteRoofTexture(maxAniso: number): THREE.CanvasTexture {
 
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = Math.min(8, maxAniso);
+  tex.anisotropy = Math.min(4, maxAniso);
   return tex;
 }
 
@@ -436,15 +478,17 @@ function createConcreteRoofTexture(maxAniso: number): THREE.CanvasTexture {
  *    Warm sand/cream stone paving with radial brick lines and crisp red curb edge.
  */
 function createCircularPlazaMedallionTexture(maxAniso: number): THREE.CanvasTexture {
-  const s = 1024;
+  const s = 512;
+  const vs = 1024;
   const c = document.createElement('canvas');
   c.width = s;
   c.height = s;
   const ctx = c.getContext('2d')!;
-  const cx = s / 2;
-  const cy = s / 2;
+  ctx.scale(0.5, 0.5);
+  const cx = vs / 2;
+  const cy = vs / 2;
 
-  ctx.clearRect(0, 0, s, s);
+  ctx.clearRect(0, 0, vs, vs);
 
   // Raised bright crimson-red curb rim
   ctx.fillStyle = '#cf242f';
@@ -485,7 +529,7 @@ function createCircularPlazaMedallionTexture(maxAniso: number): THREE.CanvasText
 
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = Math.min(8, maxAniso);
+  tex.anisotropy = Math.min(4, maxAniso);
   return tex;
 }
 
@@ -494,48 +538,50 @@ function createCircularPlazaMedallionTexture(maxAniso: number): THREE.CanvasText
  *    Glossy cream/tan granite square patio featuring the giant brown-gold & crimson DTU "Ấn chỉ" emblem!
  */
 function createCourtyardMosaicLogoTexture(maxAniso: number): THREE.CanvasTexture {
-  const s = 1024;
+  const s = 512;
+  const vs = 1024;
   const c = document.createElement('canvas');
   c.width = s;
   c.height = s;
   const ctx = c.getContext('2d')!;
+  ctx.scale(0.5, 0.5);
 
   // Glossy light-amber/tan granite background
   ctx.fillStyle = '#d8cbb5';
-  ctx.fillRect(0, 0, s, s);
+  ctx.fillRect(0, 0, vs, vs);
 
   // Tile grid joints
   ctx.strokeStyle = 'rgba(110, 96, 78, 0.25)';
   ctx.lineWidth = 3;
-  for (let i = 0; i <= s; i += 64) {
+  for (let i = 0; i <= vs; i += 64) {
     ctx.beginPath();
     ctx.moveTo(i, 0);
-    ctx.lineTo(i, s);
+    ctx.lineTo(i, vs);
     ctx.stroke();
     ctx.beginPath();
     ctx.moveTo(0, i);
-    ctx.lineTo(s, i);
+    ctx.lineTo(vs, i);
     ctx.stroke();
   }
 
   // Outer dark charcoal & terracotta-brown border frames (exact match to Photo 2 & 4!)
   ctx.strokeStyle = '#3d3732';
   ctx.lineWidth = 22;
-  ctx.strokeRect(44, 44, s - 88, s - 88);
+  ctx.strokeRect(44, 44, vs - 88, vs - 88);
 
   ctx.strokeStyle = '#8b4d38';
   ctx.lineWidth = 34;
-  ctx.strokeRect(98, 98, s - 196, s - 196);
+  ctx.strokeRect(98, 98, vs - 196, vs - 196);
 
   // Inner warm golden-sand square & giant DTU "Ấn chỉ" Mosaic Emblem!
   ctx.fillStyle = '#dec08e';
-  ctx.fillRect(156, 156, s - 312, s - 312);
+  ctx.fillRect(156, 156, vs - 312, vs - 312);
 
-  drawDtuSealEmblem(ctx, s / 2, s / 2, 540, '#7c3f2c');
+  drawDtuSealEmblem(ctx, vs / 2, vs / 2, 540, '#7c3f2c');
 
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = Math.min(8, maxAniso);
+  tex.anisotropy = Math.min(4, maxAniso);
   return tex;
 }
 
@@ -543,27 +589,32 @@ function createDtuAcademicWindowTextures(maxAniso: number): {
   colorMap: THREE.CanvasTexture;
   emissiveMap: THREE.CanvasTexture;
 } {
-  const w = 1024;
-  const h = 1024;
+  const w = 512;
+  const h = 512;
   const cCol = document.createElement('canvas');
   cCol.width = w;
   cCol.height = h;
   const ctx = cCol.getContext('2d')!;
+  ctx.scale(0.5, 0.5);
 
   const cEm = document.createElement('canvas');
   cEm.width = w;
   cEm.height = h;
   const eCtx = cEm.getContext('2d')!;
+  eCtx.scale(0.5, 0.5);
+
+  const vw = 1024;
+  const vh = 1024;
 
   ctx.fillStyle = '#eff1f2';
-  ctx.fillRect(0, 0, w, h);
+  ctx.fillRect(0, 0, vw, vh);
   eCtx.fillStyle = '#000000';
-  eCtx.fillRect(0, 0, w, h);
+  eCtx.fillRect(0, 0, vw, vh);
 
   const floors = 5;
   const cols = 10;
-  const flH = h / floors;
-  const colW = w / cols;
+  const flH = vh / floors;
+  const colW = vw / cols;
 
   let seed = 9183;
   const rand = () => {
@@ -576,10 +627,10 @@ function createDtuAcademicWindowTextures(maxAniso: number): {
     // Ground floor (f === 4 bottom in UV) has darker grey painted facade (exact match to Photo 4!)
     const isGround = f === 4;
     ctx.fillStyle = isGround ? '#7b8087' : '#e7eaec';
-    ctx.fillRect(0, y0, w, flH);
+    ctx.fillRect(0, y0, vw, flH);
 
     ctx.fillStyle = 'rgba(42, 48, 56, 0.28)';
-    ctx.fillRect(0, y0, w, 12);
+    ctx.fillRect(0, y0, vw, 12);
 
     for (let c = 0; c < cols; c++) {
       const x0 = c * colW;
@@ -608,43 +659,52 @@ function createDtuAcademicWindowTextures(maxAniso: number): {
     }
   }
 
+  const aniso = Math.min(4, maxAniso);
   const colorMap = new THREE.CanvasTexture(cCol);
   colorMap.colorSpace = THREE.SRGBColorSpace;
   colorMap.wrapS = THREE.RepeatWrapping;
   colorMap.wrapT = THREE.ClampToEdgeWrapping;
-  colorMap.anisotropy = Math.min(8, maxAniso);
+  colorMap.anisotropy = aniso;
 
   const emissiveMap = new THREE.CanvasTexture(cEm);
   emissiveMap.colorSpace = THREE.SRGBColorSpace;
   emissiveMap.wrapS = THREE.RepeatWrapping;
   emissiveMap.wrapT = THREE.ClampToEdgeWrapping;
-  emissiveMap.anisotropy = Math.min(8, maxAniso);
+  emissiveMap.anisotropy = aniso;
 
   return { colorMap, emissiveMap };
 }
 
-function createBlockLetterTexture(
-  letter: string,
-  color: string,
-  maxAniso: number,
-): THREE.CanvasTexture {
+function createBlockLetterAtlasTexture(maxAniso: number): THREE.CanvasTexture {
+  const letters: Array<[string, string]> = [
+    ['E', '#e6a817'],
+    ['D', '#d99a1e'],
+    ['C', '#0284c7'],
+  ];
+  const cell = 192;
   const c = document.createElement('canvas');
-  c.width = 256;
-  c.height = 256;
+  c.width = cell * 3;
+  c.height = cell;
   const ctx = c.getContext('2d')!;
-  ctx.clearRect(0, 0, 256, 256);
+  ctx.clearRect(0, 0, c.width, c.height);
 
-  ctx.font = '800 185px Inter, system-ui, sans-serif';
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.fillStyle = 'rgba(62, 34, 10, 0.35)';
-  ctx.fillText(letter, 133, 136);
-  ctx.fillStyle = color;
-  ctx.fillText(letter, 128, 130);
+  letters.forEach(([letter, color], idx) => {
+    ctx.save();
+    ctx.translate(idx * cell, 0);
+    ctx.scale(cell / 256, cell / 256);
+    ctx.font = '800 185px Inter, system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = 'rgba(62, 34, 10, 0.35)';
+    ctx.fillText(letter, 133, 136);
+    ctx.fillStyle = color;
+    ctx.fillText(letter, 128, 130);
+    ctx.restore();
+  });
 
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = Math.min(8, maxAniso);
+  tex.anisotropy = Math.min(4, maxAniso);
   return tex;
 }
 
@@ -653,9 +713,10 @@ function createBlockLetterTexture(
  */
 function createDtuOfficialGateSignTexture(maxAniso: number): THREE.CanvasTexture {
   const c = document.createElement('canvas');
-  c.width = 2048;
-  c.height = 512;
+  c.width = 1024;
+  c.height = 256;
   const ctx = c.getContext('2d')!;
+  ctx.scale(0.5, 0.5);
 
   // Nền đá hoa cương kem trắng sáng tương phản cao để nhìn từ trên cao vẫn sắc nét tuyệt đối
   const bgGrad = ctx.createLinearGradient(0, 0, 0, 512);
@@ -737,7 +798,7 @@ function createDtuOfficialGateSignTexture(maxAniso: number): THREE.CanvasTexture
 
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = Math.min(16, Math.max(4, maxAniso));
+  tex.anisotropy = Math.min(8, Math.max(4, maxAniso));
   return tex;
 }
 
@@ -747,9 +808,10 @@ function createDtuOfficialGateSignTexture(maxAniso: number): THREE.CanvasTexture
  */
 function createGdqpMonumentSignTexture(maxAniso: number): THREE.CanvasTexture {
   const c = document.createElement('canvas');
-  c.width = 2048;
-  c.height = 680;
+  c.width = 1024;
+  c.height = 340;
   const ctx = c.getContext('2d')!;
+  ctx.scale(0.5, 0.5);
 
   // Nền đá ốp granite kem sáng mịn vân tự nhiên
   const bg = ctx.createLinearGradient(0, 0, 0, 680);
@@ -819,22 +881,25 @@ function createGdqpMonumentSignTexture(maxAniso: number): THREE.CanvasTexture {
 
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = Math.min(16, Math.max(4, maxAniso));
+  tex.anisotropy = Math.min(8, Math.max(4, maxAniso));
   return tex;
 }
 
-function createSignboardTexture(
+function drawSignboardToCell(
+  ctx: CanvasRenderingContext2D,
+  col: number,
+  row: number,
+  cellW: number,
+  cellH: number,
   title: string,
   subtitle: string,
   bgColor: string,
   textColor: string,
   accentColor: string,
-  maxAniso: number,
-): THREE.CanvasTexture {
-  const c = document.createElement('canvas');
-  c.width = 1024;
-  c.height = 256;
-  const ctx = c.getContext('2d')!;
+): void {
+  ctx.save();
+  ctx.translate(col * cellW, row * cellH);
+  ctx.scale(cellW / 1024, cellH / 256);
 
   ctx.fillStyle = bgColor;
   ctx.fillRect(0, 0, 1024, 256);
@@ -852,11 +917,7 @@ function createSignboardTexture(
   ctx.fillStyle = accentColor;
   ctx.font = '800 34px Inter, system-ui, sans-serif';
   ctx.fillText(subtitle, 512, 178, 940);
-
-  const tex = new THREE.CanvasTexture(c);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = Math.min(16, Math.max(4, maxAniso));
-  return tex;
+  ctx.restore();
 }
 
 function createAsphaltTexture(maxAniso: number): THREE.CanvasTexture {
@@ -864,9 +925,9 @@ function createAsphaltTexture(maxAniso: number): THREE.CanvasTexture {
   c.width = 256;
   c.height = 256;
   const ctx = c.getContext('2d')!;
-
-  ctx.fillStyle = '#48505a';
-  ctx.fillRect(0, 0, 256, 256);
+  const img = ctx.createImageData(256, 256);
+  const buf = new Uint32Array(img.data.buffer);
+  buf.fill(0xff5a5048); // #48505a (ABGR)
 
   let seed = 1337;
   const rand = () => {
@@ -874,19 +935,25 @@ function createAsphaltTexture(maxAniso: number): THREE.CanvasTexture {
     return (seed - 1) / 2147483646;
   };
   for (let i = 0; i < 2400; i++) {
-    const x = rand() * 256;
-    const y = rand() * 256;
+    const px = Math.floor(rand() * 256);
+    const py = Math.floor(rand() * 256);
     const v = 58 + Math.floor(rand() * 34);
-    ctx.fillStyle = `rgb(${v},${v + 5},${v + 12})`;
-    ctx.fillRect(x, y, 2, 2);
+    const packed = 0xff000000 | ((v + 12) << 16) | ((v + 5) << 8) | v;
+    const xEnd = Math.min(256, px + 2);
+    const yEnd = Math.min(256, py + 2);
+    for (let y = py; y < yEnd; y++) {
+      const row = y * 256;
+      for (let x = px; x < xEnd; x++) buf[row + x] = packed;
+    }
   }
+  ctx.putImageData(img, 0, 0);
 
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
   tex.repeat.set(22, 22);
-  tex.anisotropy = Math.min(8, maxAniso);
+  tex.anisotropy = Math.min(4, maxAniso);
   return tex;
 }
 
@@ -919,15 +986,16 @@ function createSidewalkBrickTexture(maxAniso: number): THREE.CanvasTexture {
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
   tex.repeat.set(32, 2);
-  tex.anisotropy = Math.min(8, maxAniso);
+  tex.anisotropy = Math.min(4, maxAniso);
   return tex;
 }
 
 function createMiniFootballPitchTexture(maxAniso: number): THREE.CanvasTexture {
   const c = document.createElement('canvas');
-  c.width = 1024;
-  c.height = 512;
+  c.width = 512;
+  c.height = 256;
   const ctx = c.getContext('2d')!;
+  ctx.scale(0.5, 0.5);
 
   const stripes = 16;
   for (let i = 0; i < stripes; i++) {
@@ -955,7 +1023,7 @@ function createMiniFootballPitchTexture(maxAniso: number): THREE.CanvasTexture {
 
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = Math.min(8, maxAniso);
+  tex.anisotropy = Math.min(4, maxAniso);
   return tex;
 }
 
@@ -992,7 +1060,7 @@ function createMultiSportCourtTexture(maxAniso: number): THREE.CanvasTexture {
 
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = Math.min(8, maxAniso);
+  tex.anisotropy = Math.min(4, maxAniso);
   return tex;
 }
 
@@ -1035,15 +1103,16 @@ function createTennisComplexTexture(
 
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = Math.min(8, maxAniso);
+  tex.anisotropy = Math.min(4, maxAniso);
   return tex;
 }
 
 function createStadiumPitchTexture(maxAniso: number): THREE.CanvasTexture {
   const c = document.createElement('canvas');
-  c.width = 1024;
-  c.height = 512;
+  c.width = 512;
+  c.height = 256;
   const ctx = c.getContext('2d')!;
+  ctx.scale(0.5, 0.5);
 
   const stripes = 14;
   for (let i = 0; i < stripes; i++) {
@@ -1071,7 +1140,7 @@ function createStadiumPitchTexture(maxAniso: number): THREE.CanvasTexture {
 
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = Math.min(8, maxAniso);
+  tex.anisotropy = Math.min(4, maxAniso);
   return tex;
 }
 
@@ -1090,15 +1159,15 @@ function createTerrainGrassTexture(maxAniso: number): THREE.CanvasTexture {
     seed = (seed * 48271) % 2147483647;
     return (seed - 1) / 2147483646;
   };
-  for (let i = 0; i < 260; i++) {
+  for (let i = 0; i < 160; i++) {
     const x = rand() * 512;
     const y = rand() * 512;
-    const r = 14 + rand() * 48;
+    const r = 16 + rand() * 48;
     const g = ctx.createRadialGradient(x, y, 2, x, y, r);
     const roll = rand();
     const shade =
       roll > 0.72
-        ? 'rgba(150, 140, 108, 0.24)' // mảng đất cát vàng nhạt
+        ? 'rgba(150, 140, 108, 0.24)'
         : roll > 0.38
           ? 'rgba(72, 102, 52, 0.26)'
           : 'rgba(104, 126, 72, 0.24)';
@@ -1109,32 +1178,40 @@ function createTerrainGrassTexture(maxAniso: number): THREE.CanvasTexture {
     ctx.arc(x, y, r, 0, Math.PI * 2);
     ctx.fill();
   }
+  const b0: Array<[number, number]> = [];
+  const b1: Array<[number, number]> = [];
+  const b2: Array<[number, number]> = [];
   for (let i = 0; i < 2800; i++) {
     const x = rand() * 512;
     const y = rand() * 512;
-    ctx.fillStyle =
-      rand() > 0.6
-        ? 'rgba(56, 80, 40, 0.26)'
-        : rand() > 0.25
-          ? 'rgba(128, 146, 86, 0.22)'
-          : 'rgba(162, 148, 118, 0.22)';
-    ctx.fillRect(x, y, 2, 3);
+    const r = rand();
+    if (r > 0.6) b0.push([x, y]);
+    else if (r > 0.25) b1.push([x, y]);
+    else b2.push([x, y]);
   }
+  const drawPts = (col: string, pts: Array<[number, number]>) => {
+    ctx.fillStyle = col;
+    for (let i = 0; i < pts.length; i++) ctx.fillRect(pts[i][0], pts[i][1], 2, 3);
+  };
+  drawPts('rgba(56, 80, 40, 0.26)', b0);
+  drawPts('rgba(128, 146, 86, 0.22)', b1);
+  drawPts('rgba(162, 148, 118, 0.22)', b2);
 
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
   tex.repeat.set(28, 28);
-  tex.anisotropy = Math.min(8, maxAniso);
+  tex.anisotropy = Math.min(4, maxAniso);
   return tex;
 }
 
 function createConcreteDrillPlazaTexture(maxAniso: number): THREE.CanvasTexture {
   const c = document.createElement('canvas');
-  c.width = 1024;
-  c.height = 1024;
+  c.width = 512;
+  c.height = 512;
   const ctx = c.getContext('2d')!;
+  ctx.scale(0.5, 0.5);
 
   ctx.fillStyle = '#aeb3b8';
   ctx.fillRect(0, 0, 1024, 1024);
@@ -1144,7 +1221,7 @@ function createConcreteDrillPlazaTexture(maxAniso: number): THREE.CanvasTexture 
     seed = (seed * 48271) % 2147483647;
     return (seed - 1) / 2147483646;
   };
-  for (let i = 0; i < 180; i++) {
+  for (let i = 0; i < 120; i++) {
     const x = rand() * 1024;
     const y = rand() * 1024;
     const r = 20 + rand() * 68;
@@ -1191,34 +1268,38 @@ function createConcreteDrillPlazaTexture(maxAniso: number): THREE.CanvasTexture 
 
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = Math.min(8, maxAniso);
+  tex.anisotropy = Math.min(4, maxAniso);
   return tex;
 }
 
 function createDefenseBuildingTexture(maxAniso: number): THREE.CanvasTexture {
-  const w = 1024;
-  const h = 512;
+  const w = 512;
+  const h = 256;
   const c = document.createElement('canvas');
   c.width = w;
   c.height = h;
   const ctx = c.getContext('2d')!;
+  ctx.scale(0.5, 0.5);
+
+  const vw = 1024;
+  const vh = 512;
 
   ctx.fillStyle = '#ece9df';
-  ctx.fillRect(0, 0, w, h);
+  ctx.fillRect(0, 0, vw, vh);
 
   const stories = 2;
   const cols = 10;
-  const flH = h / stories;
-  const colW = w / cols;
+  const flH = vh / stories;
+  const colW = vw / cols;
 
   for (let f = 0; f < stories; f++) {
     const y0 = f * flH;
     // Recessed corridor overhang shadow
     ctx.fillStyle = 'rgba(48, 56, 52, 0.22)';
-    ctx.fillRect(0, y0, w, 24);
+    ctx.fillRect(0, y0, vw, 24);
     // Floor slab balcony trim
     ctx.fillStyle = '#d6d2c6';
-    ctx.fillRect(0, y0 + flH - 22, w, 22);
+    ctx.fillRect(0, y0 + flH - 22, vw, 22);
 
     for (let col = 0; col < cols; col++) {
       const x0 = col * colW;
@@ -1236,13 +1317,13 @@ function createDefenseBuildingTexture(maxAniso: number): THREE.CanvasTexture {
 
   // Military dark-green base wainscot
   ctx.fillStyle = '#2b593c';
-  ctx.fillRect(0, h - 48, w, 48);
+  ctx.fillRect(0, vh - 48, vw, 48);
 
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.ClampToEdgeWrapping;
-  tex.anisotropy = Math.min(8, maxAniso);
+  tex.anisotropy = Math.min(4, maxAniso);
   return tex;
 }
 
@@ -1324,7 +1405,11 @@ function createDaNangMountainRange(): {
 // MAIN CAMPUS BUILDER: ĐẠI HỌC DUY TÂN 120 HOÀNG MINH THẢO – BẢN ĐỒ THU NHỎ 3D
 // ============================================================================
 
-export function buildDtuCampusEnvironment(maxAniso: number, lowQuality = false): CampusEnvironmentInstance {
+export async function buildDtuCampusEnvironmentAsync(
+  maxAniso: number,
+  lowQuality = false,
+  ctrl?: CampusBuildControl,
+): Promise<CampusEnvironmentInstance | null> {
   const group = new THREE.Group();
   group.name = 'dtu_hoa_khanh_nam_campus';
 
@@ -1344,8 +1429,27 @@ export function buildDtuCampusEnvironment(maxAniso: number, lowQuality = false):
     textures.push(t);
     return t;
   };
+  const disposeAll = () => {
+    textures.forEach((t) => t.dispose());
+    geometries.forEach((g) => g.dispose());
+    materials.forEach((m) => m.dispose());
+  };
+  const maybeYield = async (): Promise<boolean> => {
+    if (ctrl?.isDisposed()) {
+      disposeAll();
+      return false;
+    }
+    if (ctrl && !ctrl.isUrgent()) {
+      await yieldCampusSlice();
+      if (ctrl.isDisposed()) {
+        disposeAll();
+        return false;
+      }
+    }
+    return true;
+  };
 
-  // Textures
+  // Textures (nhóm 1: công trình chính)
   const heroGlassTex = createHeroBlackGlassTextures(maxAniso);
   trackTex(heroGlassTex.colorMap);
   trackTex(heroGlassTex.emissiveMap);
@@ -1360,10 +1464,11 @@ export function buildDtuCampusEnvironment(maxAniso: number, lowQuality = false):
   const academicWinTex = createDtuAcademicWindowTextures(maxAniso);
   trackTex(academicWinTex.colorMap);
   trackTex(academicWinTex.emissiveMap);
+  const blockLetterAtlasTex = trackTex(createBlockLetterAtlasTexture(maxAniso));
 
-  const letterETex = trackTex(createBlockLetterTexture('E', '#e6a817', maxAniso));
-  const letterDTex = trackTex(createBlockLetterTexture('D', '#d99a1e', maxAniso));
-  const letterCTex = trackTex(createBlockLetterTexture('C', '#0284c7', maxAniso));
+  if (!(await maybeYield())) return null;
+
+  // Textures (nhóm 2: mặt đường, sân thể thao, cổng trường, atlas biển hiệu)
   const asphaltTex = trackTex(createAsphaltTexture(maxAniso));
   const sidewalkTex = trackTex(createSidewalkBrickTexture(maxAniso));
   const miniPitchTex = trackTex(createMiniFootballPitchTexture(maxAniso));
@@ -1375,6 +1480,11 @@ export function buildDtuCampusEnvironment(maxAniso: number, lowQuality = false):
   const drillPlazaTex = trackTex(createConcreteDrillPlazaTexture(maxAniso));
   const defenseWallTex = trackTex(createDefenseBuildingTexture(maxAniso));
   const dtuOfficialGateTex = trackTex(createDtuOfficialGateSignTexture(maxAniso));
+  const qpGateSignTex = trackTex(createGdqpMonumentSignTexture(maxAniso));
+
+  if (!(await maybeYield())) return null;
+
+  // Textures (nhóm 3: vật liệu thủ tục nhà dân, mái tôn, tán lá, atlas biển đường)
   const waterproofRoofTex = trackTex(createWaterproofRoofTexture(maxAniso, lowQuality));
   const asphaltBumpTex = trackTex(createAsphaltBumpTexture(maxAniso, lowQuality));
   const tubeHouseTex = createVietnameseTubeHouseTextures(maxAniso, lowQuality);
@@ -1389,10 +1499,20 @@ export function buildDtuCampusEnvironment(maxAniso: number, lowQuality = false):
   trackTex(foliageTex.bumpMap);
   const contactShadowTex = trackTex(createContactShadowTexture());
 
-  const qpGateSignTex = trackTex(createGdqpMonumentSignTexture(maxAniso));
-  const qpNoticeSignTex = trackTex(
-    createSignboardTexture('KHU QUÂN SỰ', 'CẤM VÀO', '#eab308', '#991b1b', '#991b1b', maxAniso),
-  );
+  // Atlas 3 biển: 2 biển tên đường + 1 biển KHU QUÂN SỰ CẤM VÀO (1×3)
+  const [streetAtlasC, streetAtlasCtx] = [document.createElement('canvas'), null as unknown as CanvasRenderingContext2D];
+  streetAtlasC.width = 512;
+  streetAtlasC.height = 384;
+  const sCtx = streetAtlasC.getContext('2d')!;
+  void streetAtlasCtx;
+  drawSignboardToCell(sCtx, 0, 0, 512, 128, 'Đ. HOÀNG MINH THẢO', 'P. HÒA KHÁNH NAM', '#1d4ed8', '#ffffff', '#93c5fd');
+  drawSignboardToCell(sCtx, 0, 1, 512, 128, 'Đ. LÊ HIẾN MAI', 'P. HÒA KHÁNH NAM', '#1d4ed8', '#ffffff', '#93c5fd');
+  drawSignboardToCell(sCtx, 0, 2, 512, 128, 'KHU QUÂN SỰ', 'CẤM VÀO', '#eab308', '#991b1b', '#991b1b');
+  const streetNoticeAtlasTex = trackTex(new THREE.CanvasTexture(streetAtlasC));
+  streetNoticeAtlasTex.colorSpace = THREE.SRGBColorSpace;
+  streetNoticeAtlasTex.anisotropy = Math.min(4, maxAniso);
+
+  if (!(await maybeYield())) return null;
 
   // Shared Materials (Realistic Architectural PBR palette — bỏ cảm giác nhựa Lego)
   const heroGlassMat = trackMat(
@@ -1533,7 +1653,7 @@ export function buildDtuCampusEnvironment(maxAniso: number, lowQuality = false):
     new THREE.MeshStandardMaterial({ color: 0x2f6b47, roughness: 0.78 }),
   );
   const glassPavilionMat = trackMat(
-    new THREE.MeshPhysicalMaterial({
+    new THREE.MeshStandardMaterial({
       color: 0x22303c,
       emissive: new THREE.Color(0xffc978),
       emissiveIntensity: 0.32,
@@ -1543,6 +1663,18 @@ export function buildDtuCampusEnvironment(maxAniso: number, lowQuality = false):
       opacity: 0.84,
     }),
   );
+  const streetNoticeAtlasMat = trackMat(
+    new THREE.MeshBasicMaterial({ map: streetNoticeAtlasTex }),
+  );
+  const blockLetterAtlasMat = trackMat(
+    new THREE.MeshBasicMaterial({
+      map: blockLetterAtlasTex,
+      transparent: true,
+      alphaTest: 0.05,
+    }),
+  );
+
+  if (!(await maybeYield())) return null;
 
   const unitBoxGeo = trackGeo(new THREE.BoxGeometry(1, 1, 1));
   const dummy = new THREE.Object3D();
@@ -1917,25 +2049,32 @@ export function buildDtuCampusEnvironment(maxAniso: number, lowQuality = false):
   group.add(seGateLawn);
 
   // Blue Da Nang Street Name Signposts at the Hoàng Minh Thảo × Lê Hiến Mai Corner!
-  const addStreetSign = (sx: number, sz: number, streetName: string, rotY: number) => {
+  const addStreetSign = (sx: number, sz: number, atlasRow: number, rotY: number) => {
     const pole = new THREE.Mesh(
       trackGeo(new THREE.CylinderGeometry(0.06, 0.07, 3.4, 6)),
       stoneGraniteMat,
     );
     pole.position.set(sx, CAMPUS_GROUND_Y + 1.7, sz);
-    const tex = trackTex(
-      createSignboardTexture(streetName, 'P. HÒA KHÁNH NAM', '#1d4ed8', '#ffffff', '#93c5fd', maxAniso),
+    const boardGroup = new THREE.Group();
+    boardGroup.position.set(sx, CAMPUS_GROUND_Y + 3.45, sz);
+    boardGroup.rotation.y = rotY;
+    const backing = new THREE.Mesh(
+      trackGeo(new THREE.BoxGeometry(2.8, 0.72, 0.08)),
+      blackAluminumMat,
     );
-    const board = new THREE.Mesh(
-      trackGeo(new THREE.BoxGeometry(2.8, 0.72, 0.1)),
-      trackMat(new THREE.MeshBasicMaterial({ map: tex })),
-    );
-    board.position.set(sx, CAMPUS_GROUND_Y + 3.45, sz);
-    board.rotation.y = rotY;
-    group.add(pole, board);
+    const faceGeo = trackGeo(setPlaneAtlasUv(new THREE.PlaneGeometry(2.76, 0.68), 0, atlasRow, 1, 3));
+    const front = new THREE.Mesh(faceGeo, streetNoticeAtlasMat);
+    front.position.z = 0.044;
+    const back = new THREE.Mesh(faceGeo, streetNoticeAtlasMat);
+    back.position.z = -0.044;
+    back.rotation.y = Math.PI;
+    boardGroup.add(backing, front, back);
+    group.add(pole, boardGroup);
   };
-  addStreetSign(-45.5, 36.5, 'Đ. HOÀNG MINH THẢO', 0.2);
-  addStreetSign(-47.5, 29.0, 'Đ. LÊ HIẾN MAI', Math.PI * 0.5);
+  addStreetSign(-45.5, 36.5, 0, 0.2);
+  addStreetSign(-47.5, 29.0, 1, Math.PI * 0.5);
+
+  if (!(await maybeYield())) return null;
 
   // =========================================================================
   // 2. NHÀ G — TÒA NHÀ KÍNH ĐEN (VIỆN ĐÀO TẠO QUỐC TẾ, Photo 1, 3, 5, 6!)
@@ -2026,6 +2165,7 @@ export function buildDtuCampusEnvironment(maxAniso: number, lowQuality = false):
     pillarsInst.setMatrixAt(i, dummy.matrix);
   });
   pillarsInst.instanceMatrix.needsUpdate = true;
+  pillarsInst.computeBoundingSphere();
   pillarsInst.castShadow = true;
   pillarsInst.receiveShadow = true;
   heroGroup.add(pillarsInst);
@@ -2070,10 +2210,7 @@ export function buildDtuCampusEnvironment(maxAniso: number, lowQuality = false):
   mullionsInst.computeBoundingSphere();
   heroGroup.add(mullionsInst);
 
-  // Subtle Warm Architectural Uplight PointLight under Nhà G's Courtyard Colonnade (illuminates stairs at night!)
-  const heroColonnadeLight = new THREE.PointLight(0xffb85c, 0.4, 24, 1.5);
-  heroColonnadeLight.position.set(-10.8, CAMPUS_GROUND_Y + 3.2, 0);
-  heroGroup.add(heroColonnadeLight);
+  // (Ánh sáng cột sảnh Nhà G dùng cặp PointLight cố định trên Office3DEngine để 0 recompile shader khi lăn chuột!)
 
   // =========================================================================
   // 3. TOP-FLOOR BLACK-GLASS SHELL & CONCRETE ROOFTOP (Reveals on Zoom-Out!)
@@ -2162,6 +2299,7 @@ export function buildDtuCampusEnvironment(maxAniso: number, lowQuality = false):
     topMullionsInst.setMatrixAt(i, dummy.matrix);
   });
   topMullionsInst.instanceMatrix.needsUpdate = true;
+  topMullionsInst.computeBoundingSphere();
   roofRevealGroup.add(topMullionsInst);
 
   const flatRoofSlab = new THREE.Mesh(
@@ -2434,7 +2572,7 @@ export function buildDtuCampusEnvironment(maxAniso: number, lowQuality = false):
 
     // Curved frosted glass entrance canopy projecting over the arch (Photo 2 & 4!)
     const canopyMat = trackMat(
-      new THREE.MeshPhysicalMaterial({
+      new THREE.MeshStandardMaterial({
         color: 0xcbe7f5,
         roughness: 0.18,
         metalness: 0.15,
@@ -2523,7 +2661,7 @@ export function buildDtuCampusEnvironment(maxAniso: number, lowQuality = false):
   );
   waterRim.position.set(0, 0.24, 0.6);
   const waterMat = trackMat(
-    new THREE.MeshPhysicalMaterial({
+    new THREE.MeshStandardMaterial({
       color: 0x5bbbe8,
       emissive: new THREE.Color(0x1f6b99),
       emissiveIntensity: 0.14,
@@ -2787,6 +2925,7 @@ export function buildDtuCampusEnvironment(maxAniso: number, lowQuality = false):
     fPostInst.setMatrixAt(i, dummy.matrix);
   });
   fPostInst.instanceMatrix.needsUpdate = true;
+  fPostInst.computeBoundingSphere();
 
   const fPicketGeo = trackGeo(new THREE.BoxGeometry(0.06, 1.18, 0.06));
   const fPicketInst = new THREE.InstancedMesh(fPicketGeo, blackAluminumMat, fencePicketSpecs.length);
@@ -2798,7 +2937,10 @@ export function buildDtuCampusEnvironment(maxAniso: number, lowQuality = false):
     fPicketInst.setMatrixAt(i, dummy.matrix);
   });
   fPicketInst.instanceMatrix.needsUpdate = true;
+  fPicketInst.computeBoundingSphere();
   group.add(fPostInst, fPicketInst);
+
+  if (!(await maybeYield())) return null;
 
   // =========================================================================
   // 5. NHÀ F (KHOA Y / MEDSIM — MẶT LƯỚI LAM BẠC + SẢNH KÍNH 2 TẦNG ĐÚNG ẢNH 2 & 4!)
@@ -2924,11 +3066,11 @@ export function buildDtuCampusEnvironment(maxAniso: number, lowQuality = false):
     w: number;
     h: number;
     d: number;
-    letterTex?: THREE.CanvasTexture;
+    letterCol?: 0 | 1 | 2;
     hasCourtyardPortal?: boolean;
     hasLatticeCanopies?: boolean;
   }) => {
-    const { x, z, w, h, d, letterTex, hasCourtyardPortal, hasLatticeCanopies } = opts;
+    const { x, z, w, h, d, letterCol, hasCourtyardPortal, hasLatticeCanopies } = opts;
     const b = new THREE.Group();
     b.position.set(x, CAMPUS_GROUND_Y, z);
 
@@ -3006,10 +3148,11 @@ export function buildDtuCampusEnvironment(maxAniso: number, lowQuality = false):
       colsInst.setMatrixAt(i, dummy.matrix);
     });
     colsInst.instanceMatrix.needsUpdate = true;
+    colsInst.computeBoundingSphere();
     colsInst.castShadow = true;
     b.add(colsInst);
 
-    if (letterTex) {
+    if (letterCol !== undefined) {
       const whiteCornerBay = new THREE.Mesh(
         trackGeo(new THREE.BoxGeometry(w * 0.34, h + 0.35, 0.46)),
         plasterWhiteMat,
@@ -3024,13 +3167,14 @@ export function buildDtuCampusEnvironment(maxAniso: number, lowQuality = false):
       brownShaft.position.set(w * 0.06, h * 0.5 + 0.2, d * 0.5 - 0.12);
       b.add(brownShaft);
 
-      const letterMat = trackMat(new THREE.MeshBasicMaterial({ map: letterTex, transparent: true }));
-      const letterPlane = new THREE.Mesh(trackGeo(new THREE.PlaneGeometry(2.3, 2.3)), letterMat);
+      const letterGeo = trackGeo(setPlaneAtlasUv(new THREE.PlaneGeometry(2.3, 2.3), letterCol, 0, 3, 1));
+      const letterPlane = new THREE.Mesh(letterGeo, blockLetterAtlasMat);
       letterPlane.position.set(w * 0.32, h - 1.55, d * 0.5 + 0.18);
       b.add(letterPlane);
 
       // Also show golden letter on upper-east courtyard wall (matches Photo 4 "D" visible from courtyard!)
-      const sideLetter = new THREE.Mesh(trackGeo(new THREE.PlaneGeometry(2.0, 2.0)), letterMat);
+      const sideLetterGeo = trackGeo(setPlaneAtlasUv(new THREE.PlaneGeometry(2.0, 2.0), letterCol, 0, 3, 1));
+      const sideLetter = new THREE.Mesh(sideLetterGeo, blockLetterAtlasMat);
       sideLetter.position.set(w * 0.5 + 0.22, h - 1.55, d * 0.34);
       sideLetter.rotation.y = Math.PI * 0.5;
       b.add(sideLetter);
@@ -3101,7 +3245,7 @@ export function buildDtuCampusEnvironment(maxAniso: number, lowQuality = false):
     w: 11.2,
     h: 15.4,
     d: 27.6,
-    letterTex: letterETex,
+    letterCol: 0,
     hasCourtyardPortal: true,
     hasLatticeCanopies: true,
   });
@@ -3112,7 +3256,7 @@ export function buildDtuCampusEnvironment(maxAniso: number, lowQuality = false):
     w: 11.2,
     h: 15.4,
     d: 25.0,
-    letterTex: letterDTex,
+    letterCol: 1,
     hasLatticeCanopies: true,
   });
 
@@ -3122,9 +3266,11 @@ export function buildDtuCampusEnvironment(maxAniso: number, lowQuality = false):
     w: 10.6,
     h: 14.8,
     d: 20.5,
-    letterTex: letterCTex,
+    letterCol: 2,
     hasLatticeCanopies: false,
   });
+
+  if (!(await maybeYield())) return null;
 
   // Ground-floor covered walkway linking Nhà E & Nhà D + South portico awning on Nhà E (image_d5a88cbd!)
   const edConnector = new THREE.Mesh(
@@ -3392,7 +3538,7 @@ export function buildDtuCampusEnvironment(maxAniso: number, lowQuality = false):
   // 6. NHÀ XE SINH VIÊN + CHỐT BẢO VỆ MÁI ĐỎ + BÃI XE ĐÔNG ĐÚC
   // =========================================================================
   const polyRoofMat = trackMat(
-    new THREE.MeshPhysicalMaterial({
+    new THREE.MeshStandardMaterial({
       color: 0x6ba69d,
       roughness: 0.28,
       metalness: 0.15,
@@ -3439,7 +3585,9 @@ export function buildDtuCampusEnvironment(maxAniso: number, lowQuality = false):
     });
   });
   shedPostsInst.instanceMatrix.needsUpdate = true;
+  shedPostsInst.computeBoundingSphere();
   group.add(shedPostsInst);
+  if (!(await maybeYield())) return null;
 
   const kiosk = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(5.2, 2.3, 2.4)), plasterWhiteMat);
   kiosk.position.set(-37.8, CAMPUS_GROUND_Y + 1.15, 28.2);
@@ -3713,17 +3861,17 @@ export function buildDtuCampusEnvironment(maxAniso: number, lowQuality = false):
   // 5) Biển báo nhỏ nền vàng chữ đỏ bên lề trái lối xe vào + 2 cột đèn cao 2 nhánh phía sau chốt bảo vệ (như ảnh thật!)
   const noticePole = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.05, 0.05, 2.1, 6)), qpPillarGreyMat);
   noticePole.position.set(gateX - 4.2, CAMPUS_GROUND_Y + 1.05, 3.6);
-  const noticeBoardMat = trackMat(new THREE.MeshBasicMaterial({ map: qpNoticeSignTex }));
-  const noticeBoard = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.08, 0.78, 1.05)), [
-    noticeBoardMat,
-    noticeBoardMat,
-    qpPillarGreyMat,
-    qpPillarGreyMat,
-    qpPillarGreyMat,
-    qpPillarGreyMat,
-  ]);
+  const noticeBoard = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.08, 0.78, 1.05)), qpPillarGreyMat);
   noticeBoard.position.set(gateX - 4.2, CAMPUS_GROUND_Y + 1.85, 3.6);
-  group.add(noticePole, noticeBoard);
+  const noticeFaceGeo = trackGeo(new THREE.PlaneGeometry(1.03, 0.76));
+  setPlaneAtlasUv(noticeFaceGeo, 0, 2, 1, 3);
+  const noticeFront = new THREE.Mesh(noticeFaceGeo, streetNoticeAtlasMat);
+  noticeFront.rotation.y = Math.PI * 0.5;
+  noticeFront.position.set(gateX - 4.2 + 0.044, CAMPUS_GROUND_Y + 1.85, 3.6);
+  const noticeBack = new THREE.Mesh(noticeFaceGeo, streetNoticeAtlasMat);
+  noticeBack.rotation.y = -Math.PI * 0.5;
+  noticeBack.position.set(gateX - 4.2 - 0.044, CAMPUS_GROUND_Y + 1.85, 3.6);
+  group.add(noticePole, noticeBoard, noticeFront, noticeBack);
 
   [signCenterZ + 2.8, signCenterZ - 3.2].forEach((lz) => {
     const tallPole = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.07, 0.11, 9.6, 8)), qpPillarGreyMat);
@@ -4234,6 +4382,39 @@ export function buildDtuCampusEnvironment(maxAniso: number, lowQuality = false):
     ),
   );
 
+  if (!(await maybeYield())) return null;
+  // Gom toàn bộ 6 biển hiệu hàng quán Hoàng Minh Thảo vào 1 atlas (2×3 ô, 1024×384) -> 1 draw call duy nhất!
+  const shopAtlasC = document.createElement('canvas');
+  shopAtlasC.width = 1024;
+  shopAtlasC.height = 384;
+  const shopAtlasCtx = shopAtlasC.getContext('2d')!;
+  streetShops.forEach((sp, spIdx) => {
+    drawSignboardToCell(
+      shopAtlasCtx,
+      spIdx % 2,
+      Math.floor(spIdx / 2),
+      512,
+      128,
+      sp.title,
+      sp.subtitle,
+      sp.signBg,
+      '#ffffff',
+      sp.signAccent,
+    );
+  });
+  const shopSignAtlasTex = trackTex(new THREE.CanvasTexture(shopAtlasC));
+  shopSignAtlasTex.colorSpace = THREE.SRGBColorSpace;
+  shopSignAtlasTex.anisotropy = Math.min(4, maxAniso);
+  const shopSignAtlasMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      map: shopSignAtlasTex,
+      emissive: new THREE.Color(0xffffff),
+      emissiveMap: shopSignAtlasTex,
+      emissiveIntensity: 0.32,
+      roughness: 0.4,
+    }),
+  );
+
   streetShops.forEach((sp, spIdx) => {
     const sg = new THREE.Group();
     sg.position.set(sp.x, CAMPUS_GROUND_Y, sp.z);
@@ -4271,23 +4452,16 @@ export function buildDtuCampusEnvironment(maxAniso: number, lowQuality = false):
       sg.add(balcSlab, balcRail);
     }
 
-    const sTex = trackTex(
-      createSignboardTexture(sp.title, sp.subtitle, sp.signBg, '#ffffff', sp.signAccent, maxAniso),
-    );
     const signBox = new THREE.Mesh(
       trackGeo(new THREE.BoxGeometry(sw - 0.3, 1.32, 0.24)),
-      trackMat(
-        new THREE.MeshStandardMaterial({
-          map: sTex,
-          emissive: new THREE.Color(0xffffff),
-          emissiveMap: sTex,
-          emissiveIntensity: 0.32,
-          roughness: 0.4,
-        }),
-      ),
+      blackAluminumMat,
     );
     signBox.position.set(0, 3.3, sd * 0.5 + 0.16);
-    sg.add(signBox);
+    const signFaceGeo = trackGeo(new THREE.PlaneGeometry(sw - 0.34, 1.28));
+    setPlaneAtlasUv(signFaceGeo, spIdx % 2, Math.floor(spIdx / 2), 2, 3);
+    const signFace = new THREE.Mesh(signFaceGeo, shopSignAtlasMat);
+    signFace.position.set(0, 3.3, sd * 0.5 + 0.285);
+    sg.add(signBox, signFace);
 
     // Mái hiên bạt di động gợn sóng nghiêng tự nhiên (dùng chung sharedAwningMats)
     const awning = new THREE.Mesh(
@@ -4815,6 +4989,8 @@ export function buildDtuCampusEnvironment(maxAniso: number, lowQuality = false):
   });
   lampPolesInst.instanceMatrix.needsUpdate = true;
   lampOrbsInst.instanceMatrix.needsUpdate = true;
+  lampPolesInst.computeBoundingSphere();
+  lampOrbsInst.computeBoundingSphere();
   group.add(lampPolesInst, lampOrbsInst);
 
   // =========================================================================
@@ -4866,7 +5042,7 @@ export function buildDtuCampusEnvironment(maxAniso: number, lowQuality = false):
   // 1) sunKey shadow camera chỉ phủ vùng [-16..16] quanh tầng thượng Văn phòng Agent, nên tắt castShadow cho toàn bộ
   //    công trình ngoài trời (không mất bóng thấy được) -> cắt 100% shadow pass vô ích và giúp mergeStaticMeshes gộp
   //    triệt để mọi khối cùng vật liệu thành 1 draw call duy nhất!
-  // 2) Khóa matrixAutoUpdate = false trên toàn bộ đối tượng tĩnh (trừ carsInst đang chạy) để giảm chi phí CPU mỗi frame.
+  // 2) Gộp cả roofRevealGroup thành 1 mesh cho mỗi vật liệu và khóa matrixAutoUpdate = false trên mọi đối tượng tĩnh.
   group.traverse((obj) => {
     const m = obj as THREE.Mesh;
     if (m.isMesh) {
@@ -4875,9 +5051,10 @@ export function buildDtuCampusEnvironment(maxAniso: number, lowQuality = false):
     }
   });
   geometries.push(...mergeStaticMeshes(group, [roofRevealGroup]));
+  geometries.push(...mergeStaticMeshes(roofRevealGroup, []));
   group.updateMatrixWorld(true);
   group.traverse((obj) => {
-    if (obj !== group && obj !== carsInst && obj !== roofRevealGroup && obj.parent !== roofRevealGroup) {
+    if (obj !== group && obj !== carsInst && obj !== roofRevealGroup) {
       obj.matrixAutoUpdate = false;
     }
   });
@@ -4901,7 +5078,6 @@ export function buildDtuCampusEnvironment(maxAniso: number, lowQuality = false):
         m.emissiveIntensity = 0.02 + intensity * 0.26;
       });
       lampOrbMat.emissiveIntensity = 0.22 + intensity * 2.6;
-      heroColonnadeLight.intensity = 0.35 + intensity * 2.6;
     },
     update: (dt, _elapsed, exteriorReveal, skipVehicles = false) => {
       const showCampus = exteriorReveal > 0.015;
@@ -4958,10 +5134,6 @@ export function buildDtuCampusEnvironment(maxAniso: number, lowQuality = false):
       }
       carsInst.instanceMatrix.needsUpdate = true;
     },
-    dispose: () => {
-      textures.forEach((t) => t.dispose());
-      geometries.forEach((g) => g.dispose());
-      materials.forEach((m) => m.dispose());
-    },
+    dispose: disposeAll,
   };
 }

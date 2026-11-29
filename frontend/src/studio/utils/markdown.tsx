@@ -1,15 +1,28 @@
 import React from 'react';
+import { TableAutoChart } from '../components/TableAutoChart';
 
 // Hiển thị markdown đơn giản từ đầu ra mô hình thành phần tử React (không dùng HTML thô, nên không có rủi ro chèn mã).
-// shortcut: chỉ hỗ trợ tiêu đề, đậm/nghiêng, mã, danh sách, bảng, đường kẻ; cần đầy đủ CommonMark thì dùng thư viện chuyên dụng.
-function inline(text: string, key: string): React.ReactNode[] {
+// Hỗ trợ thêm nút trích dẫn nội tuyến an toàn [[cite:chunk_id|nhãn]] để người dùng bấm mở thẳng đúng đoạn nguồn.
+function inline(text: string, key: string, onCite?: (id: string) => void): React.ReactNode[] {
   const out: React.ReactNode[] = [];
-  const re = /(\*\*[^*]+\*\*|`[^`]+`|\*[^*\s][^*]*\*)/g;
+  const re = /(\[\[cite:[^|\]]+\|[^\]]+\]\]|\*\*[^*]+\*\*|`[^`]+`|\*[^*\s][^*]*\*)/g;
   let last = 0, m: RegExpExecArray | null, i = 0;
   while ((m = re.exec(text))) {
     if (m.index > last) out.push(text.slice(last, m.index));
     const t = m[0];
-    if (t.startsWith('**')) out.push(<strong key={`${key}-${i++}`}>{t.slice(2, -2)}</strong>);
+    if (t.startsWith('[[cite:')) {
+      const inner = t.slice(7, -2);
+      const bar = inner.indexOf('|');
+      const cid = bar >= 0 ? inner.slice(0, bar) : inner;
+      const lbl = bar >= 0 ? inner.slice(bar + 1) : inner;
+      out.push(
+        onCite ? (
+          <button key={`${key}-${i++}`} type="button" className="md-cite" onClick={() => onCite(cid)} title={`Mở đoạn trích dẫn (${cid})`}>{lbl}</button>
+        ) : (
+          <span key={`${key}-${i++}`} className="md-cite">({lbl})</span>
+        )
+      );
+    } else if (t.startsWith('**')) out.push(<strong key={`${key}-${i++}`}>{t.slice(2, -2)}</strong>);
     else if (t.startsWith('`')) out.push(<code key={`${key}-${i++}`}>{t.slice(1, -1)}</code>);
     else out.push(<em key={`${key}-${i++}`}>{t.slice(1, -1)}</em>);
     last = m.index + t.length;
@@ -18,9 +31,10 @@ function inline(text: string, key: string): React.ReactNode[] {
   return out;
 }
 
-const cells = (row: string) => row.trim().replace(/^\||\|$/g, '').split('|').map(c => c.trim());
+// dấu | bên trong token trích dẫn [[cite:id|nhãn]] không phải ranh giới cột
+const cells = (row: string) => row.trim().replace(/^\||\|$/g, '').split(/\|(?![^[]*\]\])/).map(c => c.trim());
 
-export function Markdown({ text }: { text: string }) {
+export function Markdown({ text, enableCharts = false, onCite }: { text: string; enableCharts?: boolean; onCite?: (id: string) => void }) {
   const lines = text.replace(/\r/g, '').split('\n');
   const blocks: React.ReactNode[] = [];
   let i = 0;
@@ -29,17 +43,26 @@ export function Markdown({ text }: { text: string }) {
     const k = `b${i}`;
     if (!line.trim()) { i++; continue; }
     const h = line.match(/^(#{1,4})\s+(.*)$/);
-    if (h) { const Tag = (['h3', 'h3', 'h4', 'h5'] as const)[h[1].length - 1]; blocks.push(<Tag key={k}>{inline(h[2].replace(/\*\*/g, ''), k)}</Tag>); i++; continue; }
+    if (h) { const Tag = (['h3', 'h3', 'h4', 'h5'] as const)[h[1].length - 1]; blocks.push(<Tag key={k}>{inline(h[2].replace(/\*\*/g, ''), k, onCite)}</Tag>); i++; continue; }
     if (/^\s*(-{3,}|\*{3,})\s*$/.test(line)) { blocks.push(<hr key={k} />); i++; continue; }
     if (/^\s*\|/.test(line)) {
       const rows: string[] = [];
       while (i < lines.length && /^\s*\|/.test(lines[i])) rows.push(lines[i++]);
       const body = rows.filter(r => !/^\s*\|?\s*:?-{2,}/.test(r));
       const [head, ...rest] = body;
-      blocks.push(<div className="md-table" key={k}><table>
-        {head && <thead><tr>{cells(head).map((c, j) => <th key={j}>{inline(c, `${k}h${j}`)}</th>)}</tr></thead>}
-        <tbody>{rest.map((r, ri) => <tr key={ri}>{cells(r).map((c, j) => <td key={j}>{inline(c, `${k}r${ri}c${j}`)}</td>)}</tr>)}</tbody>
-      </table></div>);
+      const headCells = head ? cells(head) : [];
+      const bodyRows = rest.map(r => cells(r));
+      blocks.push(
+        <React.Fragment key={k}>
+          <div className="md-table"><table>
+            {head && <thead><tr>{headCells.map((c, j) => <th key={j}>{inline(c, `${k}h${j}`, onCite)}</th>)}</tr></thead>}
+            <tbody>{bodyRows.map((rc, ri) => <tr key={ri}>{rc.map((c, j) => <td key={j}>{inline(c, `${k}r${ri}c${j}`, onCite)}</td>)}</tr>)}</tbody>
+          </table></div>
+          {enableCharts && headCells.length >= 2 && bodyRows.length >= 2 && (
+            <TableAutoChart headers={headCells} rows={bodyRows} />
+          )}
+        </React.Fragment>
+      );
       continue;
     }
     if (/^\s*([-*+]|\d+[.)])\s+/.test(line)) {
@@ -47,7 +70,7 @@ export function Markdown({ text }: { text: string }) {
       const items: string[] = [];
       while (i < lines.length && /^\s*([-*+]|\d+[.)])\s+/.test(lines[i])) items.push(lines[i++].replace(/^\s*([-*+]|\d+[.)])\s+/, ''));
       const List = ordered ? 'ol' : 'ul';
-      blocks.push(<List key={k}>{items.map((it, j) => <li key={j}>{inline(it, `${k}l${j}`)}</li>)}</List>);
+      blocks.push(<List key={k}>{items.map((it, j) => <li key={j}>{inline(it, `${k}l${j}`, onCite)}</li>)}</List>);
       continue;
     }
     if (/^```/.test(line)) {
@@ -60,7 +83,7 @@ export function Markdown({ text }: { text: string }) {
     const para: string[] = [];
     while (i < lines.length && lines[i].trim() && !/^(#{1,4}\s|\s*\||\s*([-*+]|\d+[.)])\s+|```|\s*-{3,}\s*$)/.test(lines[i])) para.push(lines[i++]);
     if (!para.length) { para.push(lines[i++]); }
-    blocks.push(<p key={k}>{inline(para.join(' '), k)}</p>);
+    blocks.push(<p key={k}>{inline(para.join(' '), k, onCite)}</p>);
   }
   return <div className="md">{blocks}</div>;
 }

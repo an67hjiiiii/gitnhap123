@@ -14,14 +14,14 @@ export interface StudioMaterialLibrary {
   basePlinth: THREE.MeshStandardMaterial;
   rugBlue: THREE.MeshStandardMaterial;
   rugSand: THREE.MeshStandardMaterial;
-  brushedSteel: THREE.MeshPhysicalMaterial;
-  chromeMetal: THREE.MeshPhysicalMaterial;
-  brassAccent: THREE.MeshPhysicalMaterial;
+  brushedSteel: THREE.MeshStandardMaterial;
+  chromeMetal: THREE.MeshStandardMaterial;
+  brassAccent: THREE.MeshStandardMaterial;
   darkMonitorFrame: THREE.MeshStandardMaterial;
   whiteChairShell: THREE.MeshStandardMaterial;
-  fabricChairBlue: THREE.MeshPhysicalMaterial;
+  fabricChairBlue: THREE.MeshStandardMaterial;
   cognacLeather: THREE.MeshStandardMaterial;
-  glassPanel: THREE.MeshPhysicalMaterial;
+  glassPanel: THREE.MeshStandardMaterial;
   planningBoardMat: THREE.MeshStandardMaterial;
   draftingPaperMat: THREE.MeshStandardMaterial;
   easelChartMat: THREE.MeshStandardMaterial;
@@ -185,16 +185,15 @@ export function createStudioMaterials(
   );
 
   const brushedSteel = track(
-    new THREE.MeshPhysicalMaterial({
+    new THREE.MeshStandardMaterial({
       color: 0xcbd4df,
-      roughness: 0.26,
-      metalness: 0.72,
-      clearcoat: 0.2,
+      roughness: 0.24,
+      metalness: 0.76,
     }),
   );
 
   const chromeMetal = track(
-    new THREE.MeshPhysicalMaterial({
+    new THREE.MeshStandardMaterial({
       color: 0xe6edf5,
       roughness: 0.2,
       metalness: 0.78,
@@ -203,7 +202,7 @@ export function createStudioMaterials(
 
   // Đồng thau ấm sáng làm viền bục, viền sảnh đá, khung màn hình, tay đỡ kính & bánh lái Vault
   const brassAccent = track(
-    new THREE.MeshPhysicalMaterial({
+    new THREE.MeshStandardMaterial({
       color: 0xe0b05e,
       roughness: 0.28,
       metalness: 0.86,
@@ -227,15 +226,12 @@ export function createStudioMaterials(
   );
 
   const fabricChairBlue = track(
-    new THREE.MeshPhysicalMaterial({
+    new THREE.MeshStandardMaterial({
       color: 0x384252,
       bumpMap: textures.fabricBumpMap,
       bumpScale: 0.014,
       roughness: 0.88,
       metalness: 0.0,
-      sheen: 0.35,
-      sheenRoughness: 0.82,
-      sheenColor: new THREE.Color(0x94a3b8),
     }),
   );
 
@@ -251,10 +247,10 @@ export function createStudioMaterials(
   );
 
   const glassPanel = track(
-    new THREE.MeshPhysicalMaterial({
+    new THREE.MeshStandardMaterial({
       color: 0xdbeafe,
-      roughness: 0.1,
-      metalness: 0.04,
+      roughness: 0.12,
+      metalness: 0.08,
       transparent: true,
       opacity: isSoftwareGl ? 0.3 : 0.24,
       depthWrite: false,

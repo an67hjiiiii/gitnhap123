@@ -27,12 +27,21 @@ class TokenContextController:
     def __init__(self, max_tokens: int):
         self.max_tokens = max(0, int(max_tokens))
 
-    def select(self, candidates: list[SourceChunk]) -> tuple[list[SourceChunk], list[dict]]:
+    def select(
+        self,
+        candidates: list[SourceChunk],
+        *,
+        priority_ids: set[str] | None = None,
+    ) -> tuple[list[SourceChunk], list[dict]]:
         selected: list[SourceChunk] = []
         dropped: list[dict] = []
         seen: set[str] = set()
         used = 0
-        for chunk in sorted(candidates, key=lambda c: (-c.score, c.chunk_id)):
+        ordered = sorted(
+            candidates,
+            key=lambda c: (0 if (priority_ids and c.chunk_id in priority_ids) else 1, -c.score, c.chunk_id),
+        )
+        for chunk in ordered:
             digest = hashlib.sha256(chunk.text.strip().encode()).hexdigest()
             if digest in seen:
                 dropped.append({"chunk_id": chunk.chunk_id, "reason": "exact_duplicate"})

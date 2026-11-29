@@ -17,8 +17,8 @@ const complex = [
 
 test('dòng thời gian: đúng thứ tự người làm, thời gian lấy từ mốc thật', () => {
   const g = buildTimeline(complex);
-  assert.deepEqual(g.map(x => x.who), ['Điều phối', 'Reviewer', 'Kinh doanh', 'Tổng hợp']);  // bước lặp lại (sửa kế hoạch, kiểm tra lần 2) gộp vào bước đã có
-  const kd = g.find(x => x.who === 'Kinh doanh');
+  assert.deepEqual(g.map(x => x.who), ['Điều phối', 'Kiểm kế hoạch', 'Kinh doanh & Pháp chế', 'Tổng hợp']);  // bước lặp lại (sửa kế hoạch, kiểm tra lần 2) gộp vào bước đã có
+  const kd = g.find(x => x.who === 'Kinh doanh & Pháp chế');
   assert.equal(kd.ms, 2500);                       // từ lúc nhận việc tới lúc xong
   assert.equal(g.at(-1).ms, 4100);                 // tổng hợp: từ synthesis_started tới run_finished
   assert.ok(g[0].steps.includes('Hiểu yêu cầu'));
@@ -41,7 +41,7 @@ test('câu đơn giản: thời gian viết thuộc Tổng hợp, không dồn v
 test('thiếu mốc thời gian thì không ghi số; kế hoạch bị từ chối hiện lỗi', () => {
   const g = buildTimeline([{ stage: 'plan_verification' }, { stage: 'planning_rejected' }, { stage: 'run_failed' }]);
   assert.ok(g.every(x => x.ms === null));
-  assert.equal(g.find(x => x.who === 'Reviewer').state, 'fail');
+  assert.equal(g.find(x => x.who === 'Kiểm kế hoạch').state, 'fail');
   assert.equal(fmtMs(null), '');
   assert.equal(fmtMs(2500), '2,5 giây');
   assert.equal(fmtMs(0), 'dưới 0,1 giây');

@@ -6,6 +6,7 @@ Người vào bằng link/mã luôn ở trạng thái chờ duyệt; cấp bậc
 """
 from __future__ import annotations
 
+import logging
 import hashlib
 import secrets
 import time
@@ -37,6 +38,7 @@ from app.core.access import (
     require_active_member,
     visible_source_ids,
 )
+from app.core.rate_limit import SlidingLimiter
 from app.research.registry import PACKS
 from app.storage.postgres.models import (
     ORG_PRESETS,
@@ -53,6 +55,8 @@ from app.storage.postgres.models import (
     OrgSpaceRecord,
     UserRecord,
 )
+
+_log = logging.getLogger(__name__)
 
 Level = Literal["STAFF", "MANAGER", "EXECUTIVE"]
 Classification = Literal["PRIVATE", "COMPANY", "DEPARTMENT", "RESTRICTED", "SECRET"]
@@ -199,7 +203,7 @@ def _normalize_code(value: str) -> str:
 
 def _aware(value: datetime | None) -> datetime | None:
     # SQLite trả datetime không múi giờ; PostgreSQL trả có múi giờ
-    return None if value is None or value.tzinfo else value.replace(tzinfo=timezone.utc)
+    return value if value is None or value.tzinfo else value.replace(tzinfo=timezone.utc)
 
 
 class RequestBody(BaseModel):
@@ -222,7 +226,11 @@ class DecideBody(BaseModel):
 def build_router(*, current_user: Callable[[Request], dict], session_factory: Callable[[], Any],
                  vector_store: Callable[[], Any] | None = None) -> APIRouter:
     router = APIRouter(prefix="/api/org", tags=["org"])
-    join_failures: dict[str, list[float]] = {}  # shortcut: đếm sai trong bộ nhớ một tiến trình; nhiều tiến trình thì chuyển vào CSDL
+    join_failures = SlidingLimiter(
+        JOIN_FAILURE_LIMIT,
+        JOIN_FAILURE_WINDOW_S,
+        message="Nhập sai quá nhiều lần. Thử lại sau 15 phút.",
+    )
 
     def _db():
         factory = session_factory()
@@ -420,13 +428,6 @@ def build_router(*, current_user: Callable[[Request], dict], session_factory: Ca
                 KnowledgeSourceRecord.space_id == space_id)).all()
             others = [m for m in db.scalars(select(OrgMemberRecord.user_id).where(
                 OrgMemberRecord.space_id == space_id, OrgMemberRecord.status == "ACTIVE")) if m != uid]
-        # vector dẫn xuất xóa trước, như xóa từng tài liệu; mở chỉ mục lỗi thì vẫn xóa bản có thẩm quyền trong CSDL
-        try:
-            store = vector_store() if vector_store else None
-        except Exception:
-            store = None
-        if store is not None and chunks:
-            store.delete([f"{owner}:{cid}" for cid, owner in chunks])
         with _db() as db:
             ids = [s for s, _ in sources]
             if ids:
@@ -441,6 +442,19 @@ def build_router(*, current_user: Callable[[Request], dict], session_factory: Ca
             db.get(OrgSpaceRecord, space_id).deleted_at = _now()
             _notify(db, others, None, "space_deleted", {"space_name": space.name, "by": _user_label(db, uid)})
             _commit(db)
+        # Xóa vector dẫn xuất SAU khi PostgreSQL đã commit thành công để tránh mất vector khi DB rollback.
+        if chunks and vector_store:
+            try:
+                store = vector_store()
+                if store is not None:
+                    store.delete([f"{owner}:{cid}" for cid, owner in chunks])
+            except Exception:
+                logging.getLogger(__name__).warning(
+                    "Qdrant vector cleanup failed after DB delete for space %s (%d chunks)",
+                    space_id,
+                    len(chunks),
+                    exc_info=True,
+                )
         request.state.audit_target = space_id
         return {"deleted": space_id, "sources_removed": len(sources), "members_removed": len(others) + 1}
 
@@ -717,7 +731,7 @@ def build_router(*, current_user: Callable[[Request], dict], session_factory: Ca
     def answer_invite(invite_id: str, decision: Literal["accept", "decline"], request: Request) -> dict:
         uid = _uid(request)
         with _db() as db:
-            row = db.get(OrgInviteRecord, invite_id)
+            row = db.get(OrgInviteRecord, invite_id, with_for_update=True)
             if row is None or row.invitee_user_id != uid or not _usable(row):
                 raise HTTPException(404, "Lời mời không còn hiệu lực.")
             space_id = row.space_id
@@ -736,17 +750,14 @@ def build_router(*, current_user: Callable[[Request], dict], session_factory: Ca
     @router.post("/join")
     def join(body: JoinBody, request: Request) -> dict:
         uid = _uid(request)
-        now = time.monotonic()
-        recent = [t for t in join_failures.get(uid, []) if now - t < JOIN_FAILURE_WINDOW_S]
-        if len(recent) >= JOIN_FAILURE_LIMIT:
-            raise HTTPException(429, "Nhập sai quá nhiều lần. Thử lại sau 15 phút.")
+        join_failures.check(uid)
         raw = body.token.strip()
         candidates = {_sha(raw), _sha(_normalize_code(raw))}
         with _db() as db:
             row = db.scalar(select(OrgInviteRecord).where(
-                OrgInviteRecord.kind.in_(("LINK", "CODE")), OrgInviteRecord.token_hash.in_(candidates)))
+                OrgInviteRecord.kind.in_(("LINK", "CODE")), OrgInviteRecord.token_hash.in_(candidates)).with_for_update())  # khóa dòng: hai người nhập cùng lúc không vượt max_uses
             if row is None or not _usable(row):
-                join_failures[uid] = recent + [now]
+                join_failures.hit(uid)
                 raise HTTPException(404, "Link hoặc mã không đúng, đã hết hạn hoặc đã hết lượt.")
             space_id = row.space_id
             if db.get(OrgMemberRecord, (space_id, uid)) is not None:
@@ -758,7 +769,7 @@ def build_router(*, current_user: Callable[[Request], dict], session_factory: Ca
                     {"space_name": _space_name(db, space_id), "user_id": uid, "user": _user_label(db, uid),
                      "department_id": row.department_id})
             _commit(db)
-            join_failures.pop(uid, None)
+            join_failures.clear(uid)
             return {"space_id": space_id, "space_name": _space_name(db, space_id), "status": "PENDING"}
 
     # ---------------- Tài liệu tổ chức
@@ -960,7 +971,7 @@ def build_router(*, current_user: Callable[[Request], dict], session_factory: Ca
                 if findings:
                     notify_findings(session_factory(), uid, row.source_name, findings)
         except Exception:
-            pass
+            _log.warning("Bỏ qua lỗi phụ", exc_info=True)
         return {"source_id": source_id, "space_id": space_id, "classification": body.classification,
                 "department_id": department_id}
 

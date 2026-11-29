@@ -20,12 +20,12 @@ SKILLS: dict[str, tuple[str, str, frozenset[str] | None]] = {
     # Đợt 4 + V9: chỉ kích hoạt so sánh phiên bản khi câu hỏi rõ ràng so sánh 2 văn bản/phiên bản (không bắt nhầm "so sánh chi phí năm 2026...")
     "compare": (
         "So sánh phiên bản",
-        r"\b(so sanh|doi chieu)\b.{0,60}\b(phien ban|ban cu|ban moi|hai ban|2 ban|hai tai lieu|2 tai lieu|hai van ban|2 van ban|hai hop dong|2 hop dong|quy che|quy dinh|van ban)\b|\b(ban moi|phien ban moi)\b.{0,40}\b(khac|thay doi|diem moi)\b|\bthay doi gi\b.{0,40}\b(so voi|ban cu)\b",
+        r"\b(so sanh|doi chieu)\b.{0,60}\b(phien ban|ban cu|ban moi|hai ban|2 ban|hai tai lieu|2 tai lieu|hai van ban|2 van ban|hai hop dong|2 hop dong|quy che|quy dinh|van ban)\b|\b(ban moi|phien ban moi)\b.{0,40}\b(khac|thay doi|diem moi)\b|\bthay doi gi\b.{0,40}\b(so voi|ban cu)\b|\b(moi|cu)\b.{0,40}\bkhac gi\b.{0,40}\b(cu|moi|truoc)\b",
         None,
     ),
     # Đợt 5 (P1-3): câu hỏi trắc nghiệm có phương án, đáp án, nguồn (dùng công cụ tạo câu hỏi sẵn có)
     "quiz": (
-        "Tạo câu hỏi trắc nghiệm",
+        "Tạo câu hỏi ôn tập",
         r"\b(trac nghiem|cau hoi on tap|de on tap|bo cau hoi|cau hoi kiem tra|ngan hang cau hoi)\b",
         None,
     ),
@@ -35,8 +35,8 @@ SKILLS: dict[str, tuple[str, str, frozenset[str] | None]] = {
         frozenset({"legal_doc", "regulation"}),
     ),
     "approver": (
-        "Ai duyệt",
-        r"\b(ai duyet|cap duyet|ai phe duyet|ai ky duyet|ai la nguoi duyet|can ai duyet|nguoi duyet)\b",
+        "Duyệt đơn từ",
+        r"\b(ai duyet|cap duyet|ai phe duyet|ai ky duyet|ai la nguoi duyet|can ai duyet|nguoi duyet|ai ky|can ai ky|ai phai ky)\b",
         None,
     ),
     "procedure": (
@@ -47,6 +47,17 @@ SKILLS: dict[str, tuple[str, str, frozenset[str] | None]] = {
     "conditions": (
         "Kiểm tra điều kiện",
         r"\bco (duoc|du dieu kien)\b.{0,80}\bkhong\b|\b(du dieu kien|du tieu chuan)\b",
+        None,
+    ),
+    # 29/11: thêm vào ô chat theo checklist Skills (G01 tra cứu, T02 hỏi đáp chính sách)
+    "lookup": (
+        "Tra cứu theo Điều",
+        r"\b(dieu|khoan) \d+[a-z]?\b.{0,50}\b(quy dinh|noi dung|gom|la gi|nhu the nao|ra sao|noi gi)\b",
+        None,
+    ),
+    "faq": (
+        "Hỏi đáp chính sách",
+        r"\b(cau hoi thuong gap|faq|bo hoi dap|hoi dap chinh sach)\b",
         None,
     ),
 }
@@ -70,7 +81,10 @@ _ENUM_PARTS = re.compile(r"(?:^|\s)(?:\(\s*[1-9]\s*\)|[1-9]\))\s+")
 def is_multi_part(text: str) -> bool:
     if len(_ENUM_PARTS.findall(text)) >= 2 or text.count("?") >= 2:
         return True
-    return sum(1 for p in _ASKS if re.search(p, text)) >= 2
+    spans = [m.span() for p in _ASKS if (m := re.search(p, text))]
+    # 29/11: "có điều khoản nào bất lợi không" là MỘT câu hỏi: vế "nào" nằm trong vế "có … không" thì không tính riêng
+    outer = [s for s in spans if not any(o != s and o[0] <= s[0] and s[1] <= o[1] for o in spans)]
+    return len(outer) >= 2
 
 
 def route_skill(query: str, doc_types: list[str | None]) -> dict | None:
@@ -78,13 +92,20 @@ def route_skill(query: str, doc_types: list[str | None]) -> dict | None:
     text = _fold(query)
     if is_multi_part(text):
         return None
+    if re.search(SKILLS["faq"][1], text):  # "bộ câu hỏi thường gặp" là hỏi đáp chính sách, không phải trắc nghiệm
+        return {"skill": "faq", "label": SKILLS["faq"][0], "reason": 'Yêu cầu bộ câu hỏi thường gặp', "doc_types": None}
     if re.search(SKILLS["quiz"][1], text):  # tạo câu hỏi trắc nghiệm là kỹ năng riêng, đi trước luật "soạn nội dung"
         return {"skill": "quiz", "label": SKILLS["quiz"][0], "reason": 'Yêu cầu tạo câu hỏi trắc nghiệm', "doc_types": None}
     if re.search(COMPOSE, text):
         return None
+    # 29/11: "rà soát hợp đồng rồi đề xuất kế hoạch sửa" có thêm việc mà kỹ năng tra cứu không làm; gom vào một kỹ năng là mất vế sau
+    if re.search(r"\b(de xuat|lap ke hoach|doi chieu .{0,30}\bvoi)\b", text) and not re.search(SKILLS["compare"][1], text):
+        return None
     types = {t for t in doc_types if t}
     hits = [key for key, (_, pattern, _) in SKILLS.items() if re.search(pattern, text)]
     usable = [k for k in hits if SKILLS[k][2] is None or SKILLS[k][2] & types]
+    if "validity" in usable and re.search(r"\bhop dong\b", text) and not re.search(r"\b(van ban|quyet dinh|thong tu|nghi dinh|so hieu)\b", text):
+        usable.remove("validity")  # "hiệu lực của hợp đồng là bao lâu" hỏi điều khoản thời hạn, không phải hiệu lực văn bản
     if len(usable) != 1:
         return None  # không khớp, hoặc yêu cầu nhiều mảng: để bộ điều phối nhiều tác tử
     key = usable[0]

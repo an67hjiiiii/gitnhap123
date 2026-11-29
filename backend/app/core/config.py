@@ -32,6 +32,8 @@ class RuntimeConfig:
     task_plan_max_output_tokens: int = 700
     # Chỉ dùng cho ô chat sản phẩm; thực nghiệm A/B/C giữ max_output_tokens như cũ.
     synthesis_max_output_tokens: int = 1800
+    # Ngữ cảnh thực (num_ctx) gửi tới Ollama để không bị cắt âm thầm ở mặc định nhỏ (AI-RT-08 / AI-CTX-01).
+    ollama_num_ctx: int = 4096
 
     @classmethod
     def from_env(cls) -> "RuntimeConfig":
@@ -57,6 +59,7 @@ class RuntimeConfig:
                 64,
                 int(os.getenv("SYNTHESIS_MAX_OUTPUT_TOKENS", "1800")),
             ),
+            ollama_num_ctx=max(1024, int(os.getenv("OLLAMA_NUM_CTX", "4096"))),
         )
 
     def allowed_conditions(self) -> list[str]:

@@ -430,13 +430,22 @@ export function createStudioTextures(maxAnisotropy: number): StudioTextureSet {
   fabricBumpMap.repeat.set(6, 6);
 
   const [plC, plctx] = makeCanvas(256, 256);
-  plctx.fillStyle = '#808080';
-  plctx.fillRect(0, 0, 256, 256);
+  const plImg = plctx.createImageData(256, 256);
+  const plBuf32 = new Uint32Array(plImg.data.buffer);
+  plBuf32.fill(0xff808080);
   for (let i = 0; i < 3600; i++) {
     const shade = 110 + ((i * 53) % 38);
-    plctx.fillStyle = `rgb(${shade},${shade},${shade})`;
-    plctx.fillRect((i * 37) % 256, (i * 89) % 256, 2, 2);
+    const px = (i * 37) % 256;
+    const py = (i * 89) % 256;
+    const packed = 0xff000000 | (shade << 16) | (shade << 8) | shade;
+    const xEnd = Math.min(256, px + 2);
+    const yEnd = Math.min(256, py + 2);
+    for (let y = py; y < yEnd; y++) {
+      const rowOff = y * 256;
+      for (let x = px; x < xEnd; x++) plBuf32[rowOff + x] = packed;
+    }
   }
+  plctx.putImageData(plImg, 0, 0);
   const plasterBumpMap = reg(new THREE.CanvasTexture(plC));
   plasterBumpMap.wrapS = THREE.RepeatWrapping;
   plasterBumpMap.wrapT = THREE.RepeatWrapping;
@@ -626,7 +635,18 @@ export function createStudioTextures(maxAnisotropy: number): StudioTextureSet {
     ];
   };
 
+  let lastMissionWallSig = '';
+
   const updateMissionWall = (opts: MissionWallOpts) => {
+    const pctRound = Math.round(Math.max(0, Math.min(100, opts.progressPct)));
+    const stepsSig = opts.steps?.map((s) => `${s.label}:${s.state}`).join(',') ?? '';
+    const awakeSig = opts.awakeIds?.join(',') ?? '';
+    const m = opts.metrics;
+    const mSig = m ? `${m.route ?? ''}|${m.tasks ?? ''}|${m.removed ?? ''}|${m.chunks ?? ''}|${m.parallel ?? ''}|${m.checked ?? ''}|${m.revisions ?? ''}` : '';
+    const sig = `${opts.tierLabel}|${opts.requestTitle}|${opts.stepText}|${pctRound}|${opts.awakeCount}|${awakeSig}|${stepsSig}|${mSig}`;
+    if (sig === lastMissionWallSig) return;
+    lastMissionWallSig = sig;
+
     const bg = mwctx.createLinearGradient(0, 0, WALL_W, WALL_H);
     bg.addColorStop(0, '#071121');
     bg.addColorStop(0.5, '#0c1c36');
