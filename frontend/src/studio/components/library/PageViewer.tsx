@@ -49,7 +49,7 @@ export function PageViewer({ sourceId, page = 1, onClose, onAsk }: Props) {
     actions={<span className="pv-acts">
       <button type="button" className="pv-b" aria-pressed={words} onClick={() => setWords(v => !v)} title="Chữ trên trang" aria-label="Chữ trên trang"><Type size={18} /></button>
       <button type="button" className="pv-b" aria-pressed={big} onClick={() => setBig(v => !v)} title={big ? 'Vừa khung' : 'Phóng to'} aria-label={big ? 'Vừa khung' : 'Phóng to'}>{big ? <ZoomOut size={18} /> : <ZoomIn size={18} />}</button>
-      {!info?.secret && <a className="pv-b" href={sourceFileUrl(sourceId)} download title="Tải tệp gốc" aria-label="Tải tệp gốc"><Download size={18} /></a>}
+      {!info?.secret && <a className="pv-b" href={sourceFileUrl(sourceId)} download={name} title="Tải tệp gốc" aria-label="Tải tệp gốc"><Download size={18} /></a>}
       {onAsk && <button type="button" className="pv-ask" onClick={() => onAsk(total > 1 ? `Trang ${at} của tài liệu ${name} nói về điều gì?` : `Nội dung chính của tài liệu ${name} là gì?`)}><MessageSquare size={16} /><span>Hỏi trang này</span></button>}
     </span>}>
     <div className={`pv${words ? ' has-text' : ''}`}>
