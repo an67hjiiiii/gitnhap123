@@ -138,3 +138,11 @@ def test_do_trang_tren_pdf_that():
     doc = extract_document(buf.getvalue(), "a.pdf")
     assert doc.text == "[Page 1]\nNoi dung trang mot"
     assert (doc.provenance["page_count"], doc.provenance["pages_unread"], doc.provenance["pages_picture"]) == (3, [2], [])
+
+
+def test_chung_vai_trang_khong_bi_bao_giong():
+    page = lambda k: " ".join(f"tu{k}x{i}" for i in range(30))
+    mine = [SourceChunk(f"c{k}", "s", "a.pdf", page(k), k) for k in range(8)]
+    level = lambda n: next((i["level"] for i in quality_report(mine, [SourceChunk(f"o{k}", "o", "b.pdf", page(k), k) for k in range(n)])["issues"]
+                            if i["code"] == "near_duplicate_docs"), None)
+    assert [level(0), level(1), level(2)] == [None, "low", "medium"]

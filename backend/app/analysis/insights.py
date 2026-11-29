@@ -234,13 +234,20 @@ def quality_report(chunks, other_chunks) -> dict:
     if dup:
         issues.append({"level": "medium", "code": "duplicate_chunks", "message": f"{dup} đoạn trùng nội dung trong cùng tài liệu."})
     own = [_token_set(c.text) for c in chunks]
-    near = set()
+    near: dict[str, set[int]] = {}
     for oc in other_chunks:
         ot = _token_set(oc.text)
-        if len(ot) >= 15 and any(len(ot & t) / len(ot | t) >= 0.8 for t in own if t):
-            near.add(oc.source_name)
-    if near:
-        issues.append({"level": "medium", "code": "near_duplicate_docs", "message": "Có đoạn gần như trùng hoàn toàn với: " + ", ".join(sorted(near))})
+        if len(ot) < 15:
+            continue
+        for k, t in enumerate(own):
+            if t and len(ot & t) / len(ot | t) >= 0.8:
+                near.setdefault(oc.source_name, set()).add(k)
+    # chung vài trang bìa, mục lục, quy định lớp là bình thường: chỉ báo khi từ một phần tư tài liệu giống
+    heavy = sorted(n for n, hit in near.items() if len(hit) * 4 >= len(chunks))
+    if heavy:
+        issues.append({"level": "medium", "code": "near_duplicate_docs", "message": "Có đoạn gần như trùng hoàn toàn với: " + ", ".join(heavy)})
+    elif near:
+        issues.append({"level": "low", "code": "near_duplicate_docs", "message": "Có vài đoạn giống: " + ", ".join(sorted(near))})
     headings = len(re.findall(r"^\s*#{1,6}\s", text, re.M))
     if words >= 400 and headings == 0:
         issues.append({"level": "low", "code": "no_headings", "message": "Không có đề mục; thêm đề mục giúp tìm đúng phần tài liệu hơn."})
