@@ -41,7 +41,7 @@ from app.core.types import SourceChunk
 from app.providers.factory import get_provider
 
 ReportKind = Literal["traceability", "design", "security_review", "evaluation", "eval_set", "consistency", "doc_profile", "doc_compare", "mindmap", "req_quality",
-                     "criteria", "condition_check", "procedure", "composer"]
+                     "criteria", "condition_check", "procedure", "composer", "answer", "compare"]
 Domain = Literal["database", "api_architecture", "security"]
 PackName = Literal[tuple(PACKS)]  # type: ignore[valid-type]  # lĩnh vực của không gian; bỏ trống = Phần mềm
 MAX_PAYLOAD_BYTES = 2_000_000
