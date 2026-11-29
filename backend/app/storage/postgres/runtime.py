@@ -15,7 +15,7 @@ from sqlalchemy import cast, delete, false, func, literal, or_, select
 from sqlalchemy import update as sa_update
 from sqlalchemy.dialects.postgresql import JSONB, JSONPATH
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy.orm import Session, object_session, sessionmaker
 
 from app.auth.store import (
     AUTH_SCHEMA_VERSION,
@@ -37,6 +37,7 @@ from app.research.planning_retrieval import planning_source_ids
 from app.core.access import REDACTED_ANSWER, redact_run, referenced_source_ids, visible_source_ids
 from app.core.types import SourceChunk
 from app.ingestion.doc_type import DOC_TYPES, classify_document, DOC_TYPE_VERSION
+from app.ingestion import office_pdf
 from app.storage import source_files
 from app.retrieval.text import make_chunks, normalize_text
 from app.storage.postgres.models import (
@@ -711,8 +712,25 @@ def chunk_pages(db: Session, source_ids: list[str]) -> dict[str, list[int]]:
 def page_fields(source: KnowledgeSourceRecord, pages: dict[str, list[int]]) -> dict[str, Any]:
     meta = source.display_metadata or {}
     kept = source_files.find(source.source_id)
-    return {"page_count": meta.get("page_count"), "page_of": pages.get(source.source_id),
-            "file_kind": None if kept is None else "pdf" if kept.suffix == ".pdf" else "image" if kept.suffix in {".png", ".jpg", ".jpeg"} else "other"}
+    out = {"page_count": meta.get("page_count"), "page_of": pages.get(source.source_id),
+           "file_kind": None if kept is None else "pdf" if kept.suffix == ".pdf" else "image" if kept.suffix in {".png", ".jpg", ".jpeg"} else "other"}
+    if kept is not None and kept.suffix in office_pdf.OFFICE and office_pdf.soffice():
+        info = source_files.view_info(source.source_id)
+        if info.get("pages"):
+            out.update(page_count=info["pages"], page_of=info["of"], file_kind="pdf")
+        elif not info:  # chưa chuyển: làm ở luồng nền, lần liệt kê sau sẽ có trang
+            out["file_kind"] = "pending"
+            source_id, session = source.source_id, object_session(source)
+            factory = sessionmaker(session.get_bind()) if session is not None else None
+            if factory is not None:
+                def work() -> None:
+                    with factory() as db:
+                        texts = list(db.scalars(select(KnowledgeChunkRecord.content).where(KnowledgeChunkRecord.source_id == source_id)
+                                                .order_by(KnowledgeChunkRecord.chunk_index)))
+                    if texts:
+                        source_files.make_view(source_id, texts)
+                office_pdf.schedule(source_id, work)
+    return out
 
 
 class PostgresSourceStore:
@@ -949,6 +967,7 @@ class PostgresSourceStore:
             metas = {source.source_id: (source.display_metadata or {}) for source, _ in rows}
             labels = {sid: m.get("doc_type") for sid, m in metas.items()}
             pages = chunk_pages(db, [sid for sid, m in metas.items() if m.get("page_count")])
+            fields = {source.source_id: page_fields(source, pages) for source, _ in rows}
         # chưa có nhãn, hoặc nhãn máy gán theo luật cũ (P2-2): phân loại lại; nhãn người dùng đã sửa thì giữ
         missing = [sid for sid, m in metas.items()
                    if not m.get("doc_type") or (m.get("doc_type_by") != "user" and m.get("doc_type_v") != DOC_TYPE_VERSION)]
@@ -958,7 +977,7 @@ class PostgresSourceStore:
                  "chunk_count": int(count), "status": source.status,
                  "doc_type": labels.get(source.source_id),
                  "created_at": source.created_at.isoformat() if source.created_at else None,
-                 **page_fields(source, pages)} for source, count in rows]
+                 **fields[source.source_id]} for source, count in rows]
 
     def describe(self, source_id: str) -> dict[str, Any] | None:
         """Thông tin gọn của một tài liệu được phép xem (không tải các đoạn)."""

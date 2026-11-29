@@ -54,6 +54,7 @@ from app.research.agent_selection import PACK_DESCRIPTIONS, forced_selection, se
 from app.research.cancellation import RunCancelledError, register_run, unregister_run
 from app.research.checkpoint import commit_task_checkpoint, save_run_snapshot
 from app.research.input_normalizer import normalize_user_input
+from app.research.attribution import attach_sources, attribution_enabled
 from app.research.reviewer import annotate, review_answer, reviewer_enabled, reviewer_revise_enabled, revision_note
 from app.research.agent_tools import TOOL_SEARCH_CHUNKS, agent_tools_enabled, status_rank, tool_query
 from app.research.knowledge_source import asks_document_fact, BOTH, BOTH_HINT, GENERAL, _detect_corpus_lang, answer_general, choose_source, doc_bound, has_relevant_document_evidence, is_direct_general_or_meta, label as knowledge_label
@@ -2280,6 +2281,25 @@ class ResearchPipeline:
                 status = "COMPLETE"
             if task_results and all(r.status == "NO_EVIDENCE" for r in task_results):
                 status = "NO_EVIDENCE"
+            # 30/11: ô chat sản phẩm ghi nguồn cho từng câu (một câu trả lời thường lấy ý từ nhiều trang)
+            grounded = [r for r in task_results if r.source == "documents" and r.status != "NO_EVIDENCE"]
+            if product_mode and attribution_enabled() and status != "NO_EVIDENCE" and len(grounded) == len(task_results) and grounded \
+                    and not _STRICT_JSON_RE.search(query):
+                read = list(dict.fromkeys(str(i) for ev in events if ev.get("stage") in ("vanilla_retrieval", "task_retrieval") for i in ev.get("selected") or []))
+                cited = list(dict.fromkeys(str(c) for r in grounded for c in r.citations))
+                by_id = {c.chunk_id: c for c in all_chunks}
+                evidence = [by_id[i] for i in dict.fromkeys(cited + read) if i in by_id]
+                g0 = time.perf_counter()
+                linked = await attach_sources(provider, answer, evidence, metrics, answer_language)
+                metrics.generation_latency_ms += int((time.perf_counter() - g0) * 1000)
+                event("sources_attached", attach_status=linked["status"], checked=linked["checked"], unsupported=len(linked["unsourced"]),
+                      citations=linked["citations"], latency_ms=int((time.perf_counter() - g0) * 1000))
+                if linked["status"] == "ok":
+                    answer = linked["answer"]
+                    if len(grounded) == 1:  # một tác tử: nguồn đã đối chiếu thay nguồn mô hình tự khai
+                        grounded[0].citations = list(linked["citations"])
+                    else:
+                        grounded[0].citations = list(dict.fromkeys([*grounded[0].citations, *(c for c in linked["citations"] if c not in cited)]))
             lifecycle_status = "COMPLETED"
             event(
                 "run_finished",

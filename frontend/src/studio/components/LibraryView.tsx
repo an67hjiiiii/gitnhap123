@@ -58,6 +58,15 @@ export const LibraryView: React.FC<Props> = ({ docs, loading = false, workspaceI
   const [opened, setOpened] = useState<DocumentInfo | null>(null);
   const view = (g: boolean) => { setGrid(g); try { localStorage.setItem('oq-lib-view', g ? 'grid' : 'list'); } catch { /* trình duyệt chặn lưu: dùng mặc định */ } };
   React.useEffect(() => { setType(''); setKind(''); setQ(''); }, [workspaceId]);
+  // Word, Excel vừa tải đang được chuyển thành trang ở máy chủ: hỏi lại vài lần tới khi xong
+  const waits = useRef(0);
+  const pending = docs.some(d => d.file_kind === 'pending');
+  React.useEffect(() => {
+    if (!pending) { waits.current = 0; return; }
+    if (waits.current >= 20) return;
+    const t = window.setTimeout(() => { waits.current++; void onRefreshDocs?.(); }, 4000);
+    return () => window.clearTimeout(t);
+  }, [docs, pending]);
   const [sort, setSort] = useState<Sort>('name');
   React.useEffect(() => { setLimit(PAGE); }, [q, type, kind, sort, workspaceId]);
   const [edits, setEdits] = useState<Record<string, string>>({});

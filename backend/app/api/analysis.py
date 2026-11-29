@@ -30,6 +30,7 @@ from app.research.agent_selection import PACK_CLARIFY, PACK_DESCRIPTIONS, clarif
 from app.analysis import versions
 from app.research.learning import load_examples, record_example
 from app.retrieval.hybrid import bm25_scores, fold
+from app.research import attribution
 from app.analysis import blind_rating, casework, consistency, domain_tools, design, evaluation, grounding, insights, reading, req_quality, security_review
 from app.analysis.traceability import (Requirement, assign_agent, check_requirement, extract_checklist, extract_requirements, missing_term_groups,
                                        evidence_for, requirement_query)
@@ -773,14 +774,25 @@ def build_router(
         return chunks
 
     @router.post("/grounding")
-    def grounding_check(body: RunRef, request: Request) -> dict:
+    async def grounding_check(body: RunRef, request: Request) -> dict:
         user = current_user(request)
         pipeline = owner_pipeline(user)
         run = pipeline.run_store.get(body.run_id)
         if not run:
             raise HTTPException(404, "Không tìm thấy lượt chạy.")
         chunks = [SourceChunk(**item) for cid in grounding.run_evidence_ids(run)[:40] if (item := pipeline.source_store.chunk(cid))]
-        return grounding.ground_answer(evaluation.readable_answer(run.get("answer")), chunks)
+        out = grounding.ground_answer(re.sub(r"(?m)^> \*\*(?:Chưa thấy nguồn|No source found):.*$", "", evaluation.readable_answer(run.get("answer"))), chunks)
+        # so từ ngữ không hiểu được câu Việt với tài liệu Anh: hỏi mô hình cục bộ, lỗi thì giữ kết quả so từ ngữ
+        rows = [r for r in out["sentences"] if r["level"] != "supported"][:attribution.MAX_SENTENCES]
+        order = {c: k for k, c in enumerate(x for r in run.get("task_results") or [] for x in r.get("citations") or [])}
+        ranked = sorted(chunks, key=lambda c: order.get(c.chunk_id, len(order)))
+        found = await attribution.match_sentences(provider_factory(), [r["text"].replace("**", "") for r in rows], ranked) if rows else None
+        names = {c.chunk_id: c.source_name for c in chunks}
+        for r, ids in zip(rows, found or []):
+            if ids:
+                r.update(level="supported", chunk_id=ids[0], source_name=names[ids[0]], missing_numbers=[], by="model")
+        out["counts"] = {lv: sum(r["level"] == lv for r in out["sentences"]) for lv in ("supported", "weak", "unsupported")}
+        return out
 
     @router.post("/profile/local")
     def profile_local(body: SourceRef, request: Request) -> dict:

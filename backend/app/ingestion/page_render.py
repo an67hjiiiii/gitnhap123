@@ -13,6 +13,8 @@ PAGE_WIDTH = 1400
 TIMEOUT = 25
 _WORKER = Path(__file__).with_name("page_render_worker.py")
 _slots = BoundedSemaphore(2)
+# tiến trình dựng trang không cần và không được thấy mật khẩu CSDL, khóa của ứng dụng
+_ENV = {k: os.environ[k] for k in ("PATH", "SYSTEMROOT", "WINDIR", "TEMP", "TMP", "LANG", "LC_ALL") if k in os.environ}
 
 
 class RenderError(RuntimeError):
@@ -27,7 +29,7 @@ def _run(path: str, page: int, width: int) -> bytes:
     with _slots:
         try:
             # -I: không đọc biến môi trường PYTHON*, không thêm thư mục hiện tại vào đường dẫn nạp mã
-            out = subprocess.run([sys.executable, "-I", str(_WORKER), path, str(page), str(width)], capture_output=True, timeout=TIMEOUT,
+            out = subprocess.run([sys.executable, "-I", str(_WORKER), path, str(page), str(width)], capture_output=True, timeout=TIMEOUT, env=_ENV,
                                  creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         except (OSError, subprocess.TimeoutExpired) as exc:
             raise RenderError(type(exc).__name__) from exc

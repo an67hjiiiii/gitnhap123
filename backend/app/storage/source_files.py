@@ -4,6 +4,7 @@ Quyền xem do nơi gọi kiểm tra (app.core.access). Mã tài liệu được
 """
 from __future__ import annotations
 
+import json
 import logging
 import os
 import re
@@ -62,6 +63,56 @@ def find(source_id: str) -> Path | None:
 
 def cover_path(source_id: str) -> Path:
     return _dir(source_id) / "cover.png"
+
+
+def view(source_id: str) -> Path | None:
+    """Bản PDF để xem trang: chính tệp PDF, hoặc bản chuyển từ Word/Excel."""
+    path = find(source_id)
+    if path is None or path.suffix == ".pdf":
+        return path
+    made = path.parent / "view.pdf"
+    return made if made.is_file() else None
+
+
+def view_info(source_id: str) -> dict:
+    """{"pages": n, "of": [...]} của bản chuyển; {"failed": ...} nếu đã thử và không chuyển được."""
+    try:
+        return json.loads((_dir(source_id) / "view.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def _write(path: Path, data: bytes) -> None:
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+    tmp.write_bytes(data)
+    os.replace(tmp, path)
+
+
+def make_view(source_id: str, chunks: list[str]) -> None:
+    """Chuyển Word/Excel thành PDF và ghi trang của từng đoạn. Không chuyển được thì ghi lại để khỏi thử mãi."""
+    from app.ingestion import office_pdf
+    path = find(source_id)
+    if path is None or path.suffix not in office_pdf.OFFICE:
+        return
+    folder = path.parent
+    stamp = path.stat().st_mtime_ns
+    try:
+        pdf = office_pdf.to_pdf(path.read_bytes(), path.suffix)
+        pages = office_pdf.page_texts(pdf)
+        if not pages:
+            raise RuntimeError("no pages")
+        info = {"pages": len(pages), "of": office_pdf.match_pages(chunks, pages)}
+    except Exception as exc:
+        log.warning("Không chuyển được %s thành trang: %s", source_id, exc)
+        pdf, info = None, {"failed": type(exc).__name__}
+    try:
+        if not path.is_file() or path.stat().st_mtime_ns != stamp:  # bị xóa hoặc thay trong lúc chuyển
+            return
+        if pdf:
+            _write(folder / "view.pdf", pdf)
+        _write(folder / "view.json", json.dumps(info).encode())
+    except OSError:
+        log.warning("Không ghi được bản xem của %s", source_id, exc_info=True)
 
 
 def remove(source_ids: Iterable[str]) -> None:

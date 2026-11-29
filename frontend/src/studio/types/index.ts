@@ -157,7 +157,7 @@ export interface DocumentInfo {
   created_at?: string;
   workspace_id?: number;
   page_count?: number | null;  // PDF: số trang thật
-  file_kind?: 'pdf' | 'image' | 'other' | null;  // có giữ tệp gốc không
+  file_kind?: 'pdf' | 'image' | 'pending' | 'other' | null;  // có giữ tệp gốc không
   doc_type?: string | null;  // loại tài liệu hệ thống tự nhận (sửa được), khóa trong DOC_TYPES
   // chỉ có ở tài liệu thuộc không gian tổ chức
   classification?: 'PRIVATE' | 'COMPANY' | 'DEPARTMENT' | 'RESTRICTED' | 'SECRET';

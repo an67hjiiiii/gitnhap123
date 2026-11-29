@@ -1,6 +1,6 @@
 // Số trang của từng đoạn: kho gửi kèm danh sách tài liệu, mọi nơi ghi trích dẫn lấy từ đây.
 // Tài liệu không có trang cố định (Word, Excel, Markdown) vẫn ghi "đoạn".
-export type PageInfo = { name: string; pages: number; of: number[]; file: 'pdf' | 'image' | 'other' | null; secret: boolean };
+export type PageInfo = { name: string; pages: number; of: number[]; file: 'pdf' | 'image' | 'pending' | 'other' | null; secret: boolean };
 const known = new Map<string, PageInfo>();
 
 export const rememberPages = (id: string, info: PageInfo) => { known.set(id, info); };
