@@ -56,3 +56,85 @@ def test_cung_mau_khac_gia_khong_bi_coi_la_ban_trung():
 ])
 def test_ten_bai_giang_thang_tu_ngu_kien_truc(name, body, kind):
     assert classify_document(name, body) == kind
+
+
+# ---------- 30/11: thiếu trang, nhiều hình, chữ vỡ
+def _issues(text, name="a.pdf", **meta):
+    return {i["code"]: i for i in quality_report([SourceChunk("c", "s", name, text, 0, provenance=meta)], [])["issues"]}
+
+
+def test_thieu_trang_va_nhieu_hinh_theo_so_do_luc_nap():
+    long = " ".join(f"chữ{i} nội dung" for i in range(120))
+    a = _issues(long, page_count=10, pages_unread=[5, 8], pages_picture=[1, 2, 3])
+    assert a["pages_unread"]["level"] == "medium" and a["pages_unread"]["message"].startswith("Trang 5, 8 không")
+    assert a["pages_picture"]["level"] == "medium" and "3/10" in a["pages_picture"]["message"]
+    b = _issues(long, page_count=10, pages_unread=list(range(1, 9)), pages_picture=[1])
+    assert b["pages_unread"]["level"] == "high" and "và 2 trang khác" in b["pages_unread"]["message"]
+    assert b["pages_picture"]["level"] == "low"
+    assert not {"pages_unread", "pages_picture"} & set(_issues(long, page_count=10, pages_unread=[], pages_picture=[]))
+
+
+def test_tep_nap_truoc_day_suy_tu_so_trang_co_chu():
+    body = lambda ns: "\n\n".join(f"[Page {n}]\nnội dung trang này đủ dài" for n in ns)
+    assert "Trang 3, 4" in _issues(body([1, 2, 5]), page_count=5)["pages_unread"]["message"]
+    assert "pages_unread" not in _issues(body(range(1, 30)), page_count=30)  # thiếu một trang: có thể là trang trắng
+    assert "pages_unread" not in _issues("không có mốc trang", page_count=5)
+    assert "pages_unread" not in _issues(body([1]), name="a.docx")
+
+
+@pytest.mark.parametrize("text, broken", [
+    ("bcdfghjk lmnpqrst vwxzbcdf " * 20, True),
+    ("N h à t r ư ờ n g t h ô n g b á o " * 8, True),
+    ("Quychelamvieccuacongtynam2026apdungtoanbonhanvien " * 40, True),
+    ("Quy chế làm việc của công ty áp dụng cho toàn bộ nhân viên. " * 10, False),
+    ("The system shall authenticate users and log every request. " * 10, False),
+    ("def get_user(id): return db.query(User).filter(User.id == id).first() " * 10, False),
+    ("Cho hàm f(x) = a x + b, tìm a, b sao cho f liên tục tại x và y. " * 10, False),
+    ("ngắn", False),
+])
+def test_chu_vo(text, broken):
+    assert ("garbled" in _issues(text, name="a.txt")) is broken
+
+
+def test_bang_so_va_sql_khong_bi_coi_la_chu_vo():
+    assert "garbled" not in _issues("| a | b | c |\n" * 60, name="a.xlsx")
+    assert "garbled" not in _issues("SELECT a, b, c FROM t WHERE x = y AND z = k; " * 30, name="a.sql")
+
+
+class _Probe:
+    def __init__(self, *images, content=0):
+        self.images, self.content = list(images), content
+
+
+def test_do_tung_trang_bo_qua_nen_va_trang_trang():
+    from app.ingestion.page_stats import page_findings
+    chu = "một trang có rất nhiều chữ " * 10
+    nen = [(chu, _Probe(("nen", 1.0))) for _ in range(6)]
+    pages = nen + [("", _Probe(("nen", 1.0))), ("", _Probe(("anh", 0.8))), ("Hình 1", _Probe(("so_do", 0.5), ("nen", 1.0))), ("", _Probe()), ("", _Probe(content=9000)), ("Tiêu đề", _Probe(("logo", 0.02)))]
+    assert page_findings(pages) == {"pages_unread": [8, 11], "pages_picture": [9]}
+
+
+def test_do_trang_tren_pdf_that():
+    """3 trang: có chữ, chỉ có ảnh, trắng. Chữ trích ra như cũ; trang ảnh bị báo, trang trắng thì không."""
+    from io import BytesIO
+    from pypdf import PdfWriter
+    from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject, NumberObject
+    from app.ingestion.documents import extract_document
+    w = PdfWriter()
+    img = DecodedStreamObject()
+    img.set_data(b"\x00\x00\x00")
+    img.update({NameObject("/Type"): NameObject("/XObject"), NameObject("/Subtype"): NameObject("/Image"), NameObject("/Width"): NumberObject(1),
+                NameObject("/Height"): NumberObject(1), NameObject("/ColorSpace"): NameObject("/DeviceRGB"), NameObject("/BitsPerComponent"): NumberObject(8)})
+    font = DictionaryObject({NameObject("/Type"): NameObject("/Font"), NameObject("/Subtype"): NameObject("/Type1"), NameObject("/BaseFont"): NameObject("/Helvetica")})
+    for ops in (b"BT /F1 12 Tf 50 700 Td (Noi dung trang mot) Tj ET", b"q 500 0 0 700 0 0 cm /Im0 Do Q", b""):
+        page = w.add_blank_page(612, 792)
+        st = DecodedStreamObject()
+        st.set_data(ops)
+        page[NameObject("/Contents")] = w._add_object(st)
+        page[NameObject("/Resources")] = DictionaryObject({NameObject("/Font"): DictionaryObject({NameObject("/F1"): font}),
+                                                           NameObject("/XObject"): DictionaryObject({NameObject("/Im0"): w._add_object(img.clone(w))})})
+    buf = BytesIO()
+    w.write(buf)
+    doc = extract_document(buf.getvalue(), "a.pdf")
+    assert doc.text == "[Page 1]\nNoi dung trang mot"
+    assert (doc.provenance["page_count"], doc.provenance["pages_unread"], doc.provenance["pages_picture"]) == (3, [2], [])

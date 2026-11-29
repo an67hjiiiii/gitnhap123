@@ -156,6 +156,52 @@ def _token_set(text: str) -> frozenset[str]:
     return frozenset(_tokens(text))
 
 
+def _is_garbled(text: str) -> bool:
+    """Chữ trích ra bị vỡ: mất nguyên âm, dính liền, tách rời từng chữ cái, ký tự phông riêng.
+    Ngưỡng cân trên 47 tệp PDF thật (29/11): tệp lành cao nhất 10% từ không nguyên âm."""
+    tokens = re.findall(r"[^\W\d_]+", _fold(text))
+    if len(tokens) < 30:
+        return False
+    latin = [t for t in tokens if len(t) >= 4 and t.isascii()]
+    share = lambda n, total: n / total if total else 0.0
+    return (
+        (len(latin) >= 20 and share(sum(not re.search(r"[aeiouy]", t) for t in latin), len(latin)) >= 0.35)
+        or share(sum(len(t) > 22 for t in tokens), len(tokens)) >= 0.15
+        or share(sum(len(m) // 2 for m in re.findall(r"(?:\b[^\W\d_] ){8,}", text)), len(tokens)) >= 0.3  # công thức toán cũng nhiều chữ đơn nhưng không thành dãy dài
+        or (len(tokens) >= 200 and share(sum(len(t) == 1 for t in tokens), len(tokens)) >= 0.5)
+        or share(len(re.findall(r"[\ue000-\uf8ff]|\(cid:\d+\)", text)), len(tokens)) >= 0.15
+    )
+
+
+def _pages(numbers: list[int]) -> str:
+    shown = ", ".join(str(n) for n in numbers[:6])
+    return f"Trang {shown}" + (f" và {len(numbers) - 6} trang khác" if len(numbers) > 6 else "")
+
+
+def page_issues(chunks, text: str) -> list[dict]:
+    """Trang không đọc được chữ, trang chủ yếu là hình. Tệp nạp trước 30/11 chưa có số đo từng trang: suy từ số trang có chữ."""
+    meta = (getattr(chunks[0], "provenance", None) or {}) if chunks else {}
+    total = meta.get("page_count")
+    if not isinstance(total, int) or total < 1:
+        return []
+    out = []
+    unread = meta.get("pages_unread")
+    if not isinstance(unread, list):
+        have = {int(n) for n in re.findall(r"(?m)^\[(?:Slide|Page|Trang) (\d+)\]$", text)}
+        unread = [n for n in range(1, total + 1) if n not in have] if have else []
+        if len(unread) < max(2, total * 0.1):  # vài trang thiếu chữ ở tệp cũ có thể chỉ là trang trắng
+            unread = []
+    if unread:
+        out.append({"level": "high" if len(unread) * 2 >= total else "medium", "code": "pages_unread",
+                    "message": f"{_pages(unread)} không đọc được chữ (có thể là ảnh scan); AI đang bỏ sót phần này."})
+    picture = meta.get("pages_picture")
+    if isinstance(picture, list) and picture:
+        # vài hình minh họa là bình thường; từ một phần tư số trang thì hỏi về hình sẽ thiếu
+        out.append({"level": "medium" if len(picture) * 4 >= total else "low", "code": "pages_picture",
+                    "message": f"{len(picture)}/{total} trang chủ yếu là hình; AI chưa xem được hình nên có thể trả lời thiếu."})
+    return out
+
+
 def quality_report(chunks, other_chunks) -> dict:
     """Vấn đề làm hệ thống trả lời kém: tài liệu quá ngắn, ký tự lỗi, đoạn trùng, trùng với tài liệu khác, thiếu đề mục."""
     text = _doc_text(chunks)
@@ -173,6 +219,9 @@ def quality_report(chunks, other_chunks) -> dict:
         source_name.lower().endswith((".xlsx", ".csv", ".tsv"))
         or sum(1 for ln in text.splitlines() if ln.count("|") >= 2) >= 3
     )
+    issues.extend(page_issues(chunks, text))
+    if not is_tabular and not source_name.lower().endswith(".sql") and _is_garbled(text):
+        issues.append({"level": "high", "code": "garbled", "message": "Chữ bị vỡ hoặc vô nghĩa (lỗi phông, dính liền, tách rời); hãy tải bản khác."})
     letters = sum(ch.isalpha() for ch in text)
     alnum = sum(ch.isalnum() for ch in text)
     if text and (

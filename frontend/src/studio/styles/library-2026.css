@@ -320,3 +320,19 @@ main.lib .sr{position:absolute;width:1px;height:1px;margin:0;overflow:hidden;cli
 .lx-list>li:hover .lx-mark::before,.lx-it:hover .lx-mark::before{box-shadow:0 0 0 2px var(--x-on)}
 .st-app main.lib .lx-todo small,.st-app[data-theme="dark"] main.lib .lx-todo small{color:var(--x-m)}
 @media (max-width:639px){.lx-list>li>.lx-fi{grid-row:1/3}}
+
+/* ===== 30/11: cửa sổ Cần xem, mỗi tệp một câu và một việc ===== */
+.lx-issues{gap:14px}
+.lx-issues ul{list-style:none;margin:0;padding:0}
+.lx-issues li{display:grid;grid-template-columns:30px minmax(0,1fr) auto;align-items:center;gap:14px;min-height:64px}
+.lx-issues li+li{border-top:1px solid var(--line)}
+.lx-issues li>span{display:grid;min-width:0}
+.lx-issues b{font-size:14.5px;font-weight:600;line-height:22px;color:var(--ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.lx-issues small{display:flex;align-items:baseline;gap:8px;font-size:13px;line-height:19px;color:var(--muted)}
+.lx-issues small i{flex:none;width:8px;height:8px;border-radius:50%;background:#f2a73b}.lx-issues small i.is-bad{background:#e0525e}
+.lx-issues li button{height:38px;padding:0 15px;border:0;border-radius:12px;background:#eaf2fd;color:#1d66c9;font:inherit;font-size:13.5px;font-weight:600;white-space:nowrap;cursor:pointer}
+.lx-issues li button:hover{background:#1d66c9;color:#fff}
+.lx-issues li button:focus-visible{outline:2px solid #1d66c9;outline-offset:2px}
+.st-app[data-theme="dark"] .lx-issues li button{background:rgba(106,166,242,.16);color:#9cc6fb}.st-app[data-theme="dark"] .lx-issues li button:hover{background:#1d66c9;color:#fff}
+.st-app .mo-box:has(.lx-issues){width:min(640px,100%)}
+@media (max-width:480px){.lx-issues li{grid-template-columns:28px minmax(0,1fr);gap:4px 12px;padding:12px 0}.lx-issues li button{grid-column:2;justify-self:start;height:44px}}

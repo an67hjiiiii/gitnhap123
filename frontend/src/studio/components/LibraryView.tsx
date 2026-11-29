@@ -3,9 +3,9 @@
 import { FileIcon } from './FileIcon';
 import React, { useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { AlertTriangle, ArrowUpRight, CheckCircle2, ChevronRight, Copy, FileDiff, FileSearch, Globe, GitCompareArrows, HelpCircle, LayoutGrid, List, MessageSquare, MoreVertical, Search, Upload, XCircle } from 'lucide-react';
-import { libraryHealth, troubles } from '../utils/libraryHealth';
-import { Classification, DOC_TYPES, OrgTerms, setDocType, libraryQuality, LibraryQuality, documentValidity, DocValidity, WorkspaceId } from '../services/api';
+import { AlertTriangle, ArrowUpRight, CheckCircle2, ChevronRight, FileDiff, FileSearch, Globe, GitCompareArrows, LayoutGrid, List, MessageSquare, MoreVertical, Search, Upload } from 'lucide-react';
+import { Conflict, libraryHealth, savedConflicts, Trouble, TroubleAct, troubles } from '../utils/libraryHealth';
+import { Classification, DOC_TYPES, OrgTerms, setDocType, libraryQuality, LibraryQuality, documentValidity, DocValidity, getReport, listReports, WorkspaceId } from '../services/api';
 import type { DocumentInfo } from '../types';
 import { StudioModal } from './StudioModal';
 import { Cover, DriveLogo, Gauge, hueOf, titleOf, typeLabel } from './library/LibraryParts';
@@ -30,7 +30,7 @@ type Props = {
   workspaceId?: WorkspaceId;
   onOpenProfile: (sourceId: string) => void;
   onOpenConsistency: () => void;
-  onOpenCompare: () => void;
+  onOpenCompare: (pair?: { old: string; new: string }) => void;
   onAsk: (sourceId: string, name: string) => void;
   onUploadFile: (file: File) => Promise<void>;
   onImportRemote?: (payload: { url: string; title?: string; classification?: Classification; department_id?: string | null }) => Promise<void>;
@@ -63,15 +63,19 @@ export const LibraryView: React.FC<Props> = ({ docs, loading = false, workspaceI
   const [health, setHealth] = useState<LibraryQuality | null>(null);
   const [healthError, setHealthError] = useState(false);
   const [healthTry, setHealthTry] = useState(0);
-  const [allRows, setAllRows] = useState(false);
+  const [conflicts, setConflicts] = useState<Conflict[]>([]);
   const [validity, setValidity] = useState<Record<string, DocValidity>>({});
   const idsKey = docs.map(d => String(d.id)).join(',');
   React.useEffect(() => {
     if (!docs.length) { setHealth(null); setValidity({}); return; }
     let alive = true;
-    setHealth(null); setHealthError(false); setAllRows(false);
+    setHealth(null); setHealthError(false);
     libraryQuality().then(q => alive && setHealth(q)).catch(() => alive && setHealthError(true));
     documentValidity(docs.slice(0, 60).map(d => String(d.id))).then(r => alive && setValidity(Object.fromEntries(r.documents.map(x => [x.source_id, x])))).catch(() => undefined);
+    // mâu thuẫn: chỉ lấy kết quả người dùng đã chạy và lưu (không tự gọi mô hình); không gian tổ chức không lưu báo cáo
+    setConflicts([]);
+    if (!inOrg) listReports('consistency').then(l => Promise.all(l.slice(0, 5).map(r => getReport(r.report_id).then(x => x.payload))))
+      .then(ps => alive && setConflicts(savedConflicts(ps))).catch(() => undefined);
     return () => { alive = false; };
   }, [idsKey, workspaceId, healthTry]);
   const replaced = Object.values(validity).filter(v => v.status === 'REPLACED').length;
@@ -114,13 +118,18 @@ export const LibraryView: React.FC<Props> = ({ docs, loading = false, workspaceI
   const canEdit = (d: DocumentInfo) => d.classification === undefined || d.mine === true;
 
   const h = health && libraryHealth(health, docs.map(d => ({ id: String(d.id), name: d.source_file, failed: d.status === 'failed', typed: Boolean(typeOf(d)) })));
-  const list = h ? troubles(h, docs.map(d => ({ id: String(d.id), name: d.source_file }))) : [];
+  const list = h ? troubles(h, docs.map(d => ({ id: String(d.id), name: d.source_file })), conflicts) : [];
   const trouble = new Map(list.map(t => [t.id, t]));
   const bad = list.filter(t => t.bad).length;
-  const rows = h ? (allRows ? h.rows : h.rows.slice(0, 4)) : [];
-  const dups = h ? (allRows ? h.duplicates : h.duplicates.slice(0, 3)) : [];
-  const hidden = h ? h.rows.length - rows.length + h.duplicates.length - dups.length : 0;
-  const TAG = { failed: ['is-fail', 'Lỗi nạp', XCircle], quality: ['is-q', 'Chất lượng', AlertTriangle], type: ['is-q', 'Phân loại', HelpCircle] } as const;
+  const ACT: Record<TroubleAct, string> = { reload: 'Tải bản khác', compare: 'So sánh', conflict: 'Xem mâu thuẫn', profile: 'Xem hồ sơ', type: 'Chọn loại' };
+  const act = (t: Trouble) => {
+    setIssuesOpen(false);
+    if (t.act === 'reload') fileRef.current?.click();
+    else if (t.act === 'compare' && t.other) onOpenCompare({ old: t.id, new: t.other });
+    else if (t.act === 'conflict') onOpenConsistency();
+    else if (t.act === 'type') { setQ(t.name); setKind(''); setType(''); }
+    else onOpenProfile(t.id);
+  };
   const kinds = docs.reduce<Record<string, number>>((m, d) => { const k = kindOf(d.source_file); m[k] = (m[k] || 0) + 1; return m; }, {});
   const page = shown.slice(0, limit);
   const parts = KINDS.map(([k, icon]) => { const l = docs.filter(d => kindOf(d.source_file) === k); return { k, icon, n: l.length, chunks: l.reduce((a, d) => a + (d.chunks_count || 0), 0) }; }).filter(p => p.n).sort((a, b) => b.n - a.n);
@@ -140,7 +149,7 @@ export const LibraryView: React.FC<Props> = ({ docs, loading = false, workspaceI
   const tools = [
     { title: 'Hồ sơ', full: 'Hồ sơ tài liệu', hue: 'lecture', Icon: FileSearch, go: () => onOpenProfile(shown[0] ? String(shown[0].id) : '') },
     { title: 'Mâu thuẫn', full: 'Kiểm tra mâu thuẫn', hue: 'contract', Icon: GitCompareArrows, go: onOpenConsistency },
-    { title: 'So sánh', full: 'So sánh phiên bản', hue: 'software_spec', Icon: FileDiff, go: onOpenCompare },
+    { title: 'So sánh', full: 'So sánh phiên bản', hue: 'software_spec', Icon: FileDiff, go: () => onOpenCompare() },
   ];
 
   const more = (d: DocumentInfo) => <Menu label={`Thao tác với ${d.source_file}`} className="lx-ic" align="end" items={[{ label: 'Hồ sơ', icon: <FileSearch size={17} />, onSelect: () => onOpenProfile(String(d.id)) }, { label: 'Hỏi', icon: <MessageSquare size={17} />, onSelect: () => ask(d) }]}><MoreVertical size={18} /></Menu>;
@@ -228,21 +237,9 @@ export const LibraryView: React.FC<Props> = ({ docs, loading = false, workspaceI
       </div>
 
       {issuesOpen && h && createPortal(<StudioModal labelId="lx-issues" title="Tài liệu cần xem" subtitle={`${list.length} trong ${docs.length} tài liệu`} icon={<AlertTriangle size={18} />} onClose={() => setIssuesOpen(false)}>
-        <div className="lx-issues"><ul className="hx2-list">
-          {dups.map(d => <li key={d.key} className="hx2-row">
-            <span className="hx2-tag is-dup"><Copy size={13} />Trùng</span>
-            <div className="hx2-body">
-              <div className="hx2-pair">{d.names.slice(0, 4).map((n, k) => <React.Fragment key={`${n}-${k}`}>{k > 0 && <span className="hx2-vs" aria-hidden="true">≈</span>}
-                <span className="hx2-doc"><FileIcon name={n} size={18} /><span>{n}</span></span></React.Fragment>)}{d.names.length > 4 && <small>và {d.names.length - 4} tài liệu khác</small>}</div>
-              <small>Nội dung giống nhau {Math.round(d.score * 100)}%. Nên giữ một bản hoặc đánh dấu bản cũ đã bị thay thế.</small>
-            </div>
-          </li>)}
-          {rows.map(r => { const [cls, label, Icon] = TAG[r.reasons[0].kind]; return <li key={r.id} className="hx2-row">
-            <span className={`hx2-tag ${cls}`}><Icon size={13} />{label}</span>
-            <div className="hx2-body"><span className="hx2-doc"><FileIcon name={r.name} size={18} /><span>{r.name}</span></span>{r.reasons.map(x => <small key={x.message}>{x.message}</small>)}</div>
-            <button type="button" className="hx2-go" onClick={() => onOpenProfile(r.id)}>Xem hồ sơ<ArrowUpRight size={14} /></button>
-          </li>; })}</ul>
-          {(hidden > 0 || allRows) && <button type="button" className="hx2-go hx2-more" aria-expanded={allRows} onClick={() => setAllRows(v => !v)}>{allRows ? 'Thu gọn' : `Xem thêm ${hidden} mục`}</button>}
+        <div className="lx-issues"><ul>
+          {list.map(t => <li key={t.id}><FileIcon name={t.name} size={28} /><span><b title={t.name}>{titleOf(t.name)}</b><small><i className={t.bad ? 'is-bad' : ''} aria-hidden="true" />{t.text}</small></span>
+            <button type="button" onClick={() => act(t)}>{ACT[t.act]}</button></li>)}</ul>
           {h.template > 0 && <p>{h.template} tài liệu cùng mẫu với tài liệu khác nhưng khác số liệu. Không phải bản trùng, hãy giữ cả.</p>}
           {h.short > 0 && <p>{h.short} tài liệu ngắn (dưới 150 từ). Dùng bình thường, không cần sửa.</p>}
         </div></StudioModal>, document.querySelector('.st-app') ?? document.body)}

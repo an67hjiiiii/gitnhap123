@@ -601,7 +601,7 @@ function DashboardWorkspace({
           remoteImportEnabled={health?.remote_import_enabled !== false}
           inOrg={inOrg} orgLevel={inOrg ? currentWs?.level : undefined} terms={inOrg ? orgTerms(currentWs) : undefined}
           onOpenProfile={id => { setProfileSource(id); setActiveTab('documents'); }} onOpenConsistency={() => setActiveTab('consistency')}
-          onOpenCompare={() => setActiveTab('compare')}
+          onOpenCompare={pair => { setComparePair(pair ?? null); setActiveTab('compare'); }}
           onAsk={(sourceId, name) => { setActiveConversationId(null); setPrefill({ text: `Nội dung chính của tài liệu ${name} là gì?`, key: Date.now(), sourceId, sourceName: name }); setActiveTab('orchestration'); }} />}
         {(activeTab === 'results' || activeTab === 'tasks') && <ResultsHub key={`rh-${currentWorkspaceId}`} tab={activeTab === 'tasks' ? 'requests' : hubTab}
           onTab={t => { setHubTab(t); setActiveTab('results'); }} spaceId={inOrg ? String(currentWorkspaceId) : undefined} onGo={setActiveTab}

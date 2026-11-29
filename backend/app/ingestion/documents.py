@@ -12,6 +12,7 @@ from io import BytesIO
 from pathlib import Path
 from typing import Any
 
+from app.ingestion.page_stats import PageProbe, page_findings
 from app.retrieval.text import normalize_text
 
 
@@ -79,7 +80,7 @@ def extract_document(
             raise TypeError("PDF document data must be bytes")
         byte_size = len(data)
         _assert_size(byte_size)
-        raw_text, page_count, page_unit = _extract_pdf_text(data)
+        raw_text, page_count, page_unit, page_notes = _extract_pdf_text(data)
     elif suffix in (".docx", ".xlsx"):
         if not isinstance(data, bytes):
             raise TypeError("Office document data must be bytes")
@@ -131,7 +132,7 @@ def extract_document(
     if isinstance(content_type, str) and content_type.strip():
         provenance["declared_content_type"] = content_type.strip().lower()
     if suffix == ".pdf":
-        provenance.update({"page_count": page_count, "page_unit": page_unit, "parser": "pypdf-text-v1"})
+        provenance.update({"page_count": page_count, "page_unit": page_unit, "parser": "pypdf-text-v1", **page_notes})
     elif suffix in (".docx", ".xlsx"):
         provenance["parser"] = f"stdlib-ooxml-{suffix.lstrip('.')}-v1"
     elif suffix == ".csv":
@@ -161,7 +162,7 @@ def _clean_glued_bullets(text: str) -> str:
     return _GLUED_BULLET_RE.sub("\n- ", text)
 
 
-def _extract_pdf_text(data: bytes) -> tuple[str, int, str]:
+def _extract_pdf_text(data: bytes) -> tuple[str, int, str, dict[str, list[int]]]:
     try:
         from pypdf import PdfReader
     except ImportError as exc:  # pragma: no cover - environment-specific
@@ -170,8 +171,11 @@ def _extract_pdf_text(data: bytes) -> tuple[str, int, str]:
     try:
         reader = PdfReader(BytesIO(data), strict=False)
         raw_pages: list[tuple[str, bool]] = []
+        measured: list[tuple[str, PageProbe]] = []
         for page in reader.pages:
-            txt = _clean_glued_bullets(page.extract_text() or "").strip()
+            probe = PageProbe(page)
+            txt = _clean_glued_bullets(page.extract_text(visitor_operand_before=probe) or "").strip()
+            measured.append((txt, probe))
             is_landscape = False
             try:
                 mb = page.mediabox
@@ -201,7 +205,7 @@ def _extract_pdf_text(data: bytes) -> tuple[str, int, str]:
         raise DocumentTypeError(
             "PDF contains no extractable text; scanned-image OCR is not supported"
         )
-    return text, len(reader.pages), page_unit
+    return text, len(reader.pages), page_unit, page_findings(measured)
 
 
 _W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"

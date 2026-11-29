@@ -917,8 +917,17 @@ def build_router(
                 by_source.setdefault(c.source_id, []).append(c)
         sources = [x for x in store.list_sources() if inside is None or x["source_id"] in inside]
         names = {x["source_id"]: x["source_name"] for x in sources}
-        pairs = replacement_pairs([(sid, names.get(sid, sid), "\n\n".join(c.text for c in cs)) for sid, cs in by_source.items()])
-        return reading.library_quality(sources, by_source, versions=pairs)
+        texts = [(sid, names.get(sid, sid), "\n\n".join(c.text for c in cs)) for sid, cs in by_source.items()]
+        out = reading.library_quality(sources, by_source, versions=replacement_pairs(texts))
+        validity = domain_tools.document_validity(texts)["documents"]
+        old = {d["source_id"]: d for d in validity if d["status"] == "REPLACED"}
+        for doc in out["docs"]:
+            it = old.get(doc["source_id"])
+            if it:
+                newer = next((d["source_id"] for d in validity if it["number"] and it["number"] in d["replaces"]), None)
+                doc["issues"].append({"level": "medium", "code": "replaced", "message": f"{it['status_note']}.", "other_id": newer})
+        out["with_issues"] = sum(bool(d["issues"]) for d in out["docs"])
+        return out
 
     @router.get("/admin/feedback")
     def admin_feedback(request: Request, limit: int = 200) -> dict:
