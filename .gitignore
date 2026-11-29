@@ -17,3 +17,7 @@ release/
 
 # bản sao lưu dữ liệu khách (scripts/dev/backup.ps1)
 backups/
+
+# tệp gốc của tài liệu người dùng (app/storage/source_files.py)
+data/files/
+backend/data/files/

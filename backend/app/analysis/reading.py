@@ -216,7 +216,8 @@ async def answer_report(provider, question: str, answer: str, evidence) -> dict:
         key = (c.source_name, c.index)
         if key not in seen:
             seen.add(key)
-            sources.append(f"- {c.source_name} (đoạn {c.index + 1})")
+            page = (c.provenance or {}).get("page_start") if (c.provenance or {}).get("page_count") else None
+            sources.append(f"- {c.source_name} ({f'trang {page}' if page else f'đoạn {c.index + 1}'})")
     md = [f"# {title}", "", f"**Câu hỏi:** {question.strip()}", "", "## Tóm tắt", "", _text(obj.get("summary"), 1500), ""]
     for heading, body in sections:
         md += [f"## {heading}", "", body, ""]

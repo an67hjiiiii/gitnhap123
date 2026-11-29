@@ -19,6 +19,8 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy import bindparam, delete, func, or_, select, text, update
 from sqlalchemy.exc import IntegrityError
 
+from app.storage import source_files
+from app.storage.postgres.runtime import chunk_pages, page_fields
 from app.core.access import (
     SETTABLE,
     can_decide_request,
@@ -442,6 +444,7 @@ def build_router(*, current_user: Callable[[Request], dict], session_factory: Ca
             db.get(OrgSpaceRecord, space_id).deleted_at = _now()
             _notify(db, others, None, "space_deleted", {"space_name": space.name, "by": _user_label(db, uid)})
             _commit(db)
+        source_files.remove(ids)
         # Xóa vector dẫn xuất SAU khi PostgreSQL đã commit thành công để tránh mất vector khi DB rollback.
         if chunks and vector_store:
             try:
@@ -913,12 +916,13 @@ def build_router(*, current_user: Callable[[Request], dict], session_factory: Ca
                 KnowledgeSourceRecord.source_id.in_(sorted(visible))).order_by(KnowledgeSourceRecord.source_name)).all()
             counts = dict(db.execute(select(KnowledgeChunkRecord.source_id, func.count()).where(
                 KnowledgeChunkRecord.source_id.in_(sorted(visible))).group_by(KnowledgeChunkRecord.source_id)).all())
+            pages = chunk_pages(db, [r.source_id for r in rows if (r.display_metadata or {}).get("page_count")])
             return [{"source_id": r.source_id, "source_name": r.source_name, "status": r.status,
                      "chunk_count": int(counts.get(r.source_id, 0)),
                      "classification": r.classification, "department_id": r.department_id,
                      "owner": _user_label(db, r.owner_user_id), "mine": r.owner_user_id == uid,
                      "can_delete": can_delete(uid, me, _source(r)), "created_at": _iso(r.created_at),
-                     "doc_type": (r.display_metadata or {}).get("doc_type")} for r in rows]
+                     "doc_type": (r.display_metadata or {}).get("doc_type"), **page_fields(r, pages)} for r in rows]
 
     @router.post("/spaces/{space_id}/sources/{source_id}/publish")
     def publish(space_id: str, source_id: str, body: PublishBody, request: Request) -> dict:

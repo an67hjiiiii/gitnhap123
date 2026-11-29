@@ -1,6 +1,7 @@
 // Trang Soạn thảo AI đa tài liệu — Thiết kế tối giản 1 chạm (Zero-Clutter Hero + Clean Document Paper).
 // Vận hành bởi đội ngũ 11 Agent thật (OFFICE_PACK): 1 cú bấm tự lập cấu trúc, truy xuất riêng từng mục,
 // kiểm định trích dẫn & số liệu gốc, sửa trực tiếp ngay trên mặt giấy và xuất Word/PDF/Markdown.
+import { lengthLabel, partLabel } from '../utils/pages';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
@@ -635,7 +636,7 @@ export const ComposerView: React.FC<ComposerViewProps> = ({
                   <FileIcon name={d.source_file} size={18} />
                   <span className="cmp-doc-item-name">
                     <b title={d.source_file}>{d.source_file}</b>
-                    <small>{d.chunks_count} đoạn</small>
+                    <small>{lengthLabel(d)}</small>
                   </span>
                 </label>
               </li>
@@ -1117,7 +1118,7 @@ export const ComposerView: React.FC<ComposerViewProps> = ({
                     <span>· {sec.agent_name}{sec.edited ? ' · Đã chỉnh tay' : ''}</span>
                     {(sec.sources || []).map(ref => (
                       <button key={ref.chunk_id} type="button" className="cmp-cite-pill" onClick={() => void openCitationChunk(ref)}>
-                        <FileText size={11} /><span>{ref.source_name} · đoạn {ref.index + 1}</span>
+                        <FileText size={11} /><span>{ref.source_name} · {partLabel(ref.chunk_id)}</span>
                       </button>
                     ))}
                   </footer>

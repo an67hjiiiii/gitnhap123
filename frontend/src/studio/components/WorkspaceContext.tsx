@@ -2,6 +2,8 @@
 // (kiểu bảng nguồn của các trợ lý có trích dẫn): mỗi đoạn được dùng là một thẻ có số, tên tài liệu, loại và 2 dòng trích;
 // bấm thẻ mở đoạn đầy đủ (có tô từ khóa, chuyển qua lại giữa các nguồn). Tab "Quá trình" gộp các bước thật thành 4 giai đoạn.
 // Điện thoại: ngăn kéo từ dưới lên (giữ như cũ).
+import { canView, lengthLabel, pageInfo, pageOf, partLabel } from '../utils/pages';
+import { pageUrl } from '../services/api';
 import React, { useEffect, useMemo, useState } from 'react';
 import { BookOpen, Check, ChevronDown, ChevronLeft, ChevronRight, Clock, Copy, Cpu, ExternalLink, FolderCog, Layers, ListChecks, Play, Sparkles, Users, X } from 'lucide-react';
 import { DOC_TYPES, DocValidity, documentValidity, getChunk, SKILL_LIST, SkillKey } from '../services/api';
@@ -26,7 +28,10 @@ const plain = (t: string) => t.replace(/^\s*#{1,6}\s*/gm, '').replace(/^\s*\|?[\
 const fmtDate = (d?: string | null) => { if (!d) return ''; const m = d.match(/^(\d{4})-(\d{2})-(\d{2})/); return m ? `${m[3]}/${m[2]}/${m[1]}` : d; };
 const fold = (v: string) => v.normalize('NFD').replace(/\p{M}/gu, '').replace(/đ/gi, 'd').toLowerCase();
 /** Tiêu đề của một đoạn: dòng tiêu đề Markdown đầu tiên, không có thì câu đầu (để đặt tên trong danh sách chọn). */
-function passageTitle(text: string): string {
+// mốc trang do hệ thống thêm khi đọc PDF, và số trang in ngay sau nó: nhãn 'trang N' đã nói rồi
+const unmark = (t: string) => t.replace(/^\[(?:Slide|Page|Trang)\s+(\d+)\]\s*(?:\1\s*\n)?/i, '');
+function passageTitle(raw: string): string {
+  const text = unmark(raw);
   const h = text.match(/^\s*#{1,6}\s*(.+)$/m)?.[1] ?? text.split('\n').find(l => l.trim())?.trim() ?? '';
   const t = h.replace(/[*`|#]+/g, '').trim();
   return t.length > 64 ? t.slice(0, 62) + '…' : t;
@@ -60,7 +65,7 @@ function Inline({ text, terms }: { text: string; terms: string[] }) {
   })}</>;
 }
 function Passage({ text, terms }: { text: string; terms: string[] }) {
-  const blocks = blocksOf(text);
+  const blocks = blocksOf(unmark(text));
   // dòng nội dung có nhiều cụm từ/từ khóa khớp nhất (không tính tiêu đề) được tô nền .is-key
   const score = (b: Block) => {
     const hits = highlightParts(b.text, terms).filter(p => p.hit);
@@ -130,7 +135,7 @@ interface Props {
   chunk: { id: string; source?: string; sourceId?: string; text?: string; error?: string } | null;
   question?: string;
   onCloseChunk: () => void;
-  onOpenFull?: (sourceId: string, name?: string, chunkId?: string) => void;
+  onOpenFull?: (sourceId: string, name?: string, chunkId?: string, text?: boolean) => void;
   run?: Parameters<typeof traceOf>[0];
   live?: { steps: string[]; elapsed: number } | null;
   draft: string;
@@ -162,8 +167,8 @@ export const WorkspaceContext: React.FC<Props> = ({ tab, onTab, docs, chunk, que
   // nguồn đánh số: mỗi đoạn một thẻ; đoạn trích xem trước lấy từ máy chủ (tối đa 8 đoạn, lưu lại theo mã)
   const sources = useMemo(() => cites.slice(0, 12).map((c, i) => {
     const sid = c.id.replace(/_c\d+$/, ''), doc = docs.find(d => String(d.id) === sid);
-    const part = c.label.match(/đoạn\s*\d+/)?.[0];
-    return { n: i + 1, id: c.id, sid, name: doc ? docTitle(doc.source_file) : c.label.replace(/\s*·\s*đoạn.*$/, ''), part, type: doc?.doc_type ? DOC_TYPES[doc.doc_type] ?? doc.doc_type : undefined };
+    const part = c.label.match(/(?:đoạn|trang)\s*\d+/)?.[0];
+    return { n: i + 1, id: c.id, sid, name: doc ? docTitle(doc.source_file) : c.label.replace(/\s*·\s*(?:đoạn|trang).*$/, ''), part, type: doc?.doc_type ? DOC_TYPES[doc.doc_type] ?? doc.doc_type : undefined };
   }), [cites, docs]);
   // toàn văn từng đoạn được trích (tối đa 8), lưu theo mã; null = đang tải, '' = lỗi
   const [texts, setTexts] = useState<Record<string, string | null>>({});
@@ -186,7 +191,7 @@ export const WorkspaceContext: React.FC<Props> = ({ tab, onTab, docs, chunk, que
       id: chunk.id,
       sid,
       name: chunk.source ? docTitle(chunk.source) : doc ? docTitle(doc.source_file) : sid,
-      part: m ? `đoạn ${Number(m[2]) + 1}` : undefined,
+      part: m ? partLabel(chunk.id) : undefined,
       type: doc?.doc_type ? DOC_TYPES[doc.doc_type] ?? doc.doc_type : undefined,
     };
   }, [chunk, docs]);
@@ -244,7 +249,7 @@ export const WorkspaceContext: React.FC<Props> = ({ tab, onTab, docs, chunk, que
     return <li key={id} className={on ? 'is-used' : ''}>
       <FileIcon name={d.source_file} size={24} />
       <span className="cx-src"><b title={d.source_file}>{docTitle(d.source_file)}</b>
-        <small>{d.chunks_count} đoạn{d.doc_type ? ` · ${DOC_TYPES[d.doc_type] ?? d.doc_type}` : ''}</small></span>
+        <small>{lengthLabel(d as any)}{d.doc_type ? ` · ${DOC_TYPES[d.doc_type] ?? d.doc_type}` : ''}</small></span>
       {on ? <em className="cx-tag is-use" title={`Câu trả lời dùng ${u?.n.length ?? 0} đoạn của tài liệu này`}><Check size={11} strokeWidth={3} />Đã dùng{u && u.n.length > 1 ? ` ${u.n.length}` : ''}</em>
         : v?.status === 'REPLACED' ? <em className="cx-tag is-old" title={v.status_note}>Bản cũ</em> : null}
     </li>;
@@ -289,18 +294,21 @@ export const WorkspaceContext: React.FC<Props> = ({ tab, onTab, docs, chunk, que
                 <ChevronDown size={16} className="cx-pick-chev" aria-hidden="true" />
               </div>
               <div className="cx-card">
+                {onOpenFull && canView(cur.sid) && !pageInfo(cur.sid)?.secret && <button type="button" className="cx-page" onClick={() => onOpenFull(cur.sid, cur.name, cur.id)} aria-label={`Mở ${cur.name}, ${cur.part ?? 'tệp gốc'}`}>
+                  <img key={cur.id} src={pageUrl(cur.sid, pageOf(cur.id) ?? 1)} alt="" loading="lazy" onError={e => { (e.currentTarget.parentElement as HTMLElement).hidden = true; }} /></button>}
                 <div className="cx-doc">
                   {curText == null ? <p className="cx-load"><span className="spin is-dark" />Đang tải đoạn…</p>
                     : curText === '' ? <p className="note is-error">Không tải được đoạn này.</p>
                     : <Passage text={curText} terms={terms} />}
                 </div>
                 <div className="cx-acts">
-                  {onOpenFull ? <button type="button" onClick={() => onOpenFull(cur.sid, cur.name, cur.id)}><ExternalLink size={14} />Xem toàn văn</button> : <span />}
+                  {onOpenFull ? <button type="button" onClick={() => onOpenFull(cur.sid, cur.name, cur.id)}><ExternalLink size={14} />{canView(cur.sid) ? `Xem ${pageOf(cur.id) ? `trang ${pageOf(cur.id)}` : 'tệp gốc'}` : 'Xem toàn văn'}</button> : <span />}
+                  {onOpenFull && canView(cur.sid) && <button type="button" onClick={() => onOpenFull(cur.sid, cur.name, cur.id, true)}>Toàn văn</button>}
                   {sources.length > 1 && <span className="cx-nav">
                     <button type="button" disabled={at <= 0} onClick={() => setSel(sources[at - 1].id)} aria-label="Trích dẫn trước"><ChevronLeft size={15} /></button>
                     <small>{at + 1}/{sources.length}</small>
                     <button type="button" disabled={at >= sources.length - 1} onClick={() => setSel(sources[at + 1].id)} aria-label="Trích dẫn sau"><ChevronRight size={15} /></button></span>}
-                  <button type="button" onClick={copyCite} disabled={!curText}>{copied ? <Check size={14} /> : <Copy size={14} />}{copied ? 'Đã chép' : 'Sao chép trích dẫn'}</button>
+                  <button type="button" onClick={copyCite} disabled={!curText}>{copied ? <Check size={14} /> : <Copy size={14} />}{copied ? 'Đã chép' : 'Sao chép'}</button>
                 </div>
               </div>
             </Sect>}

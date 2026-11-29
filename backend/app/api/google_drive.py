@@ -54,6 +54,7 @@ def build_router(
     *,
     current_user: Callable[[Request], dict],
     data_dir: str,
+    keep_original: Callable[[dict, str, bytes | None], dict] = lambda imported, _name, _data: imported,
     owner_source_store: Callable[[dict], Any],
     prepare_space_upload: Callable[[dict, str, str | None, str | None], tuple[str, str | None]],
     attach_source_to_space: Callable[[dict, str, dict, str, str | None], dict],
@@ -152,7 +153,7 @@ def build_router(
                     provenance = dict(downloaded.provenance)
 
                     if suffix in IMAGE_EXTENSIONS:
-                        imported = import_ocr(user, source_name, lambda d=downloaded.data, s=suffix: ocr_image(d, s))
+                        imported = keep_original(import_ocr(user, source_name, lambda d=downloaded.data, s=suffix: ocr_image(d, s)), source_name, downloaded.data)
                         if space_id and space_spec:
                             imported = attach_source_to_space(user, space_id, imported, *space_spec)
                     else:
@@ -167,7 +168,7 @@ def build_router(
                             provenance = {**document.provenance, **provenance}
                         except DocumentTypeError as exc:
                             if "no extractable text" in str(exc) and ocr_status()["available"]:
-                                imported = import_ocr(user, source_name, lambda d=downloaded.data: ocr_pdf(d))
+                                imported = keep_original(import_ocr(user, source_name, lambda d=downloaded.data: ocr_pdf(d)), source_name, downloaded.data)
                                 if space_id and space_spec:
                                     imported = attach_source_to_space(user, space_id, imported, *space_spec)
                                 imported_items.append({
@@ -196,7 +197,7 @@ def build_router(
                         except ValueError as exc:
                             raise RemoteImportError("DOCUMENT_EXTRACTION_FAILED", f"Tệp '{source_name}' trống hoặc không đọc được.", 422) from exc
 
-                        imported = store.import_text(source_name, final_text, provenance=provenance)
+                        imported = keep_original(store.import_text(source_name, final_text, provenance=provenance), source_name, downloaded.data)
                         if space_id and space_spec:
                             imported = attach_source_to_space(user, space_id, imported, *space_spec)
                             org_store = owner_source_store({**user, "space_id": space_id})

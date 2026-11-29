@@ -1,7 +1,7 @@
 // Thành phần của trang Tài liệu (29/11): đồng hồ sức khỏe kho, trang bìa xem trước.
 import React, { useEffect, useRef, useState } from 'react';
 import { Lock } from 'lucide-react';
-import { DOC_TYPES, getDocumentChunks } from '../../services/api';
+import { DOC_TYPES, getDocumentChunks, pageUrl } from '../../services/api';
 import type { DocumentInfo } from '../../types';
 import { FileIcon } from '../FileIcon';
 
@@ -46,8 +46,10 @@ export function Cover({ doc, type }: { doc: DocumentInfo; type: string }) {
   const locked = doc.classification === 'SECRET' || doc.classification === 'RESTRICTED';
   const ref = useRef<HTMLSpanElement>(null);
   const [text, setText] = useState('');
+  const [broken, setBroken] = useState(false);
+  const real = !locked && !broken && (doc.file_kind === 'pdf' || doc.file_kind === 'image');
   useEffect(() => {
-    if (locked || !ref.current) return;
+    if (locked || real || !ref.current) return;
     let alive = true;
     const io = new IntersectionObserver(es => {
       if (!es.some(e => e.isIntersecting)) return;
@@ -56,10 +58,10 @@ export function Cover({ doc, type }: { doc: DocumentInfo; type: string }) {
     }, { rootMargin: '160px' });
     io.observe(ref.current);
     return () => { alive = false; io.disconnect(); };
-  }, [id, locked]);
+  }, [id, locked, real]);
   const [head, ...rest] = text.split('\n').map(l => l.trim()).filter(Boolean);
   return <span ref={ref} className="lx-cover" style={hueOf(type)} aria-hidden="true">
-    {locked ? <span className="lx-cover-x"><Lock size={26} /></span> : head
+    {real ? <img src={pageUrl(id, 1, 'cover')} alt="" loading="lazy" onError={() => setBroken(true)} /> : locked ? <span className="lx-cover-x"><Lock size={26} /></span> : head
       ? <span className={`lx-sheet${text.length < 110 ? ' is-mid' : ''}`}><b>{head}</b><span>{rest.join('\n')}</span></span>
       : <span className="lx-cover-x"><FileIcon name={doc.source_file} size={48} /></span>}
   </span>;

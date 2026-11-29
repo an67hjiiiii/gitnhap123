@@ -52,6 +52,12 @@ try {
     if (Test-Path $qd) { Rename-Item $qd ("$(Split-Path $qd -Leaf).truoc-khoi-phuc-" + (Get-Date -Format 'yyyyMMdd-HHmmss')) }
     Copy-Item "$work\qdrant" $qd -Recurse
   }
+  # tệp gốc: bản cũ đổi tên, không xóa (như chỉ mục)
+  $fd = if ($env:SOURCE_FILES_DIR) { $env:SOURCE_FILES_DIR } else { Join-Path (Split-Path $qd) 'files' }
+  if (-not $DatabaseOnly -and (Test-Path "$work\files")) {
+    if (Test-Path $fd) { Rename-Item $fd ("$(Split-Path $fd -Leaf).truoc-khoi-phuc-" + (Get-Date -Format 'yyyyMMdd-HHmmss')) }
+    Copy-Item "$work\files" $fd -Recurse
+  }
   Write-Host 'Đã khôi phục. Chạy lại OrchestrIQ (MO_ORCHESTRIQ.cmd) để dùng.' -ForegroundColor Green
 } finally {
   Remove-Item $work -Recurse -Force -ErrorAction SilentlyContinue

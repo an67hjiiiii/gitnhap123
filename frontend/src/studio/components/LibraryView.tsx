@@ -3,9 +3,12 @@
 import { FileIcon } from './FileIcon';
 import React, { useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { AlertTriangle, ArrowUpRight, CheckCircle2, ChevronRight, FileDiff, FileSearch, Globe, GitCompareArrows, LayoutGrid, List, MessageSquare, MoreVertical, Search, Upload } from 'lucide-react';
+import { lengthLabel } from '../utils/pages';
+import { DocumentReader } from './DocumentReader';
+import { PageViewer } from './library/PageViewer';
+import { AlertTriangle, BookOpen, CheckCircle2, Download, ChevronRight, FileDiff, FileSearch, Globe, GitCompareArrows, LayoutGrid, List, MessageSquare, MoreVertical, Search, Upload } from 'lucide-react';
 import { Conflict, libraryHealth, savedConflicts, Trouble, TroubleAct, troubles } from '../utils/libraryHealth';
-import { Classification, DOC_TYPES, OrgTerms, setDocType, libraryQuality, LibraryQuality, documentValidity, DocValidity, getReport, listReports, WorkspaceId } from '../services/api';
+import { Classification, DOC_TYPES, OrgTerms, setDocType, libraryQuality, LibraryQuality, documentValidity, DocValidity, getReport, listReports, sourceFileUrl, WorkspaceId } from '../services/api';
 import type { DocumentInfo } from '../types';
 import { StudioModal } from './StudioModal';
 import { Cover, DriveLogo, Gauge, hueOf, titleOf, typeLabel } from './library/LibraryParts';
@@ -31,7 +34,7 @@ type Props = {
   onOpenProfile: (sourceId: string) => void;
   onOpenConsistency: () => void;
   onOpenCompare: (pair?: { old: string; new: string }) => void;
-  onAsk: (sourceId: string, name: string) => void;
+  onAsk: (sourceId: string, name: string, question?: string) => void;
   onUploadFile: (file: File) => Promise<void>;
   onImportRemote?: (payload: { url: string; title?: string; classification?: Classification; department_id?: string | null }) => Promise<void>;
   onRefreshDocs?: () => Promise<void> | void;
@@ -52,6 +55,7 @@ export const LibraryView: React.FC<Props> = ({ docs, loading = false, workspaceI
   const [grid, setGrid] = useState(() => { try { return localStorage.getItem('oq-lib-view') === 'grid'; } catch { return false; } });
   const [limit, setLimit] = useState(PAGE);
   const [issuesOpen, setIssuesOpen] = useState(false);
+  const [opened, setOpened] = useState<DocumentInfo | null>(null);
   const view = (g: boolean) => { setGrid(g); try { localStorage.setItem('oq-lib-view', g ? 'grid' : 'list'); } catch { /* trình duyệt chặn lưu: dùng mặc định */ } };
   React.useEffect(() => { setType(''); setKind(''); setQ(''); }, [workspaceId]);
   const [sort, setSort] = useState<Sort>('name');
@@ -104,7 +108,7 @@ export const LibraryView: React.FC<Props> = ({ docs, loading = false, workspaceI
     const by: Record<Sort, (a: DocumentInfo, b: DocumentInfo) => number> = {
       name: (a, b) => a.source_file.localeCompare(b.source_file, 'vi', { numeric: true }),
       type: (a, b) => (DOC_TYPES[of(a)] ?? 'zz').localeCompare(DOC_TYPES[of(b)] ?? 'zz', 'vi'),
-      chunks: (a, b) => (b.chunks_count || 0) - (a.chunks_count || 0),
+      chunks: (a, b) => (b.page_count || b.chunks_count || 0) - (a.page_count || a.chunks_count || 0),
       new: (a, b) => String(b.created_at ?? '').localeCompare(String(a.created_at ?? '')),
     };
     return [...list].sort(by[sort]);
@@ -132,7 +136,7 @@ export const LibraryView: React.FC<Props> = ({ docs, loading = false, workspaceI
   };
   const kinds = docs.reduce<Record<string, number>>((m, d) => { const k = kindOf(d.source_file); m[k] = (m[k] || 0) + 1; return m; }, {});
   const page = shown.slice(0, limit);
-  const parts = KINDS.map(([k, icon]) => { const l = docs.filter(d => kindOf(d.source_file) === k); return { k, icon, n: l.length, chunks: l.reduce((a, d) => a + (d.chunks_count || 0), 0) }; }).filter(p => p.n).sort((a, b) => b.n - a.n);
+  const parts = KINDS.map(([k, icon]) => { const l = docs.filter(d => kindOf(d.source_file) === k); return { k, icon, n: l.length, chunks: l.reduce((a, d) => a + (d.chunks_count || 0), 0), pages: l.every(d => d.page_count) ? l.reduce((a, d) => a + (d.page_count || 0), 0) : 0 }; }).filter(p => p.n).sort((a, b) => b.n - a.n);
   const flags = (d: DocumentInfo) => { const v = validity[String(d.id)]; return <>
     {d.classification && <span className={`lib-cls is-${d.classification.toLowerCase()}`}>{CLS[d.classification] ?? d.classification}</span>}
     {v?.status === 'REPLACED' && <span className="lib-flag is-old" title={v.status_note}>Bản cũ</span>}
@@ -152,7 +156,8 @@ export const LibraryView: React.FC<Props> = ({ docs, loading = false, workspaceI
     { title: 'So sánh', full: 'So sánh phiên bản', hue: 'software_spec', Icon: FileDiff, go: () => onOpenCompare() },
   ];
 
-  const more = (d: DocumentInfo) => <Menu label={`Thao tác với ${d.source_file}`} className="lx-ic" align="end" items={[{ label: 'Hồ sơ', icon: <FileSearch size={17} />, onSelect: () => onOpenProfile(String(d.id)) }, { label: 'Hỏi', icon: <MessageSquare size={17} />, onSelect: () => ask(d) }]}><MoreVertical size={18} /></Menu>;
+  const viewable = (d: DocumentInfo) => d.file_kind === 'pdf' || d.file_kind === 'image';
+  const more = (d: DocumentInfo) => <Menu label={`Thao tác với ${d.source_file}`} className="lx-ic" align="end" items={[{ label: viewable(d) ? 'Xem trang' : 'Đọc', icon: <BookOpen size={17} />, onSelect: () => setOpened(d) }, { label: 'Hồ sơ', icon: <FileSearch size={17} />, onSelect: () => onOpenProfile(String(d.id)) }, { label: 'Hỏi', icon: <MessageSquare size={17} />, onSelect: () => ask(d) }, ...(d.file_kind && d.classification !== 'SECRET' ? [{ label: 'Tải tệp gốc', icon: <Download size={17} />, onSelect: () => { Object.assign(document.createElement('a'), { href: sourceFileUrl(String(d.id)), download: d.source_file }).click(); } }] : [])]}><MoreVertical size={18} /></Menu>;
 
   return (
     <main className="pg tl tone-overview lib">
@@ -183,7 +188,7 @@ export const LibraryView: React.FC<Props> = ({ docs, loading = false, workspaceI
               {Object.keys(counts).length > 1 && <select className="lx-sort" value={type} onChange={e => setType(e.target.value)} aria-label="Lọc theo loại tài liệu"><option value="">Mọi loại</option>
                 {Object.keys(DOC_TYPES).filter(k => counts[k]).map(k => <option key={k} value={k}>{DOC_TYPES[k]} ({counts[k]})</option>)}{counts.none && <option value="none">Chưa phân loại ({counts.none})</option>}</select>}
               <select className="lx-sort" value={sort} onChange={e => setSort(e.target.value as Sort)} aria-label="Sắp xếp">
-                <option value="name">Tên A–Z</option><option value="type">Theo loại</option><option value="chunks">Nhiều đoạn</option>{docs.some(d => d.created_at) && <option value="new">Mới nhất</option>}</select>
+                <option value="name">Tên A–Z</option><option value="type">Theo loại</option><option value="chunks">Dài nhất</option>{docs.some(d => d.created_at) && <option value="new">Mới nhất</option>}</select>
               <span className="lx-seg" role="group" aria-label="Cách hiện">
                 <button type="button" aria-pressed={!grid} aria-label="Danh sách" title="Danh sách" onClick={() => view(false)}><List size={17} /></button>
                 <button type="button" aria-pressed={grid} aria-label="Lưới" title="Lưới" onClick={() => view(true)}><LayoutGrid size={16} /></button></span>
@@ -197,17 +202,17 @@ export const LibraryView: React.FC<Props> = ({ docs, loading = false, workspaceI
               : shown.length === 0 ? <div className="lx-none"><span>Không có tài liệu khớp bộ lọc.</span><button type="button" className="lx-pill is-all" onClick={() => { setQ(''); setKind(''); setType(''); }}>Xóa lọc</button></div>
               : grid ? <ul className="lx-grid">{page.map(d => <li key={String(d.id)} className="lx-it">
                   <header>{fileIco(d, 21)}<b title={d.source_file}>{titleOf(d.source_file)}</b>{more(d)}</header>
-                  <div className="lx-view"><button type="button" className="lx-open" aria-label={`Mở hồ sơ ${d.source_file}`} onClick={() => onOpenProfile(String(d.id))}><Cover doc={d} type={typeOf(d)} /></button>
+                  <div className="lx-view"><button type="button" className="lx-open" aria-label={`Mở ${d.source_file}`} onClick={() => setOpened(d)}><Cover doc={d} type={typeOf(d)} /></button>
                     <button type="button" className="lx-ask" aria-label={`Hỏi về ${d.source_file}`} onClick={() => ask(d)}><MessageSquare size={16} />Hỏi</button></div>
-                  <div className="lx-ft">{typeBox(d)}<span title={facts(d)}>{d.chunks_count} đoạn</span></div>
+                  <div className="lx-ft">{typeBox(d)}<span title={facts(d)}>{lengthLabel(d)}</span></div>
                   <div className="lx-fl">{flags(d)}</div>
                 </li>)}</ul>
-              : <><div className="lx-hd" aria-hidden="true"><span /><span>Tên</span><span>Loại</span><span className="lx-n">Đoạn</span><span /></div>
+              : <><div className="lx-hd" aria-hidden="true"><span /><span>Tên</span><span>Loại</span><span className="lx-n">Độ dài</span><span /></div>
                 <ul className="lx-list">{page.map(d => <li key={String(d.id)}>
                   {fileIco(d, 25)}
-                  <div className="lx-nm"><button type="button" className="lx-name" title={d.source_file} onClick={() => onOpenProfile(String(d.id))}>{titleOf(d.source_file)}</button>{flags(d)}<small>{facts(d)}</small></div>
+                  <div className="lx-nm"><button type="button" className="lx-name" title={d.source_file} onClick={() => setOpened(d)}>{titleOf(d.source_file)}</button>{flags(d)}<small>{d.owner && !d.mine ? `của ${d.owner}` : ''}</small></div>
                   <span className="lx-type-w">{typeBox(d)}</span>
-                  <span className="lx-n">{d.chunks_count}</span>
+                  <span className="lx-n" title={facts(d)}>{lengthLabel(d)}</span>
                   <span className="lx-act"><button type="button" className="lx-ic lx-askr" aria-label={`Hỏi về ${d.source_file}`} title="Hỏi" onClick={() => ask(d)}><MessageSquare size={17} /></button>{more(d)}</span>
                 </li>)}</ul></>}
             {shown.length > limit && <button type="button" className="lx-more" onClick={() => setLimit(n => n + PAGE)}>Hiện thêm {Math.min(PAGE, shown.length - limit)} tài liệu</button>}
@@ -223,7 +228,7 @@ export const LibraryView: React.FC<Props> = ({ docs, loading = false, workspaceI
               : !list.length && <p className="lx-fine" role="status"><CheckCircle2 size={18} />Mọi tài liệu đều dùng tốt</p>)}
           </section>
           {parts.length > 0 && <section className="lx-parts" aria-label="Trong kho"><h2>Trong kho</h2>
-            <ul>{parts.slice(0, list.length ? 4 : 3).map(p => <li key={p.k}><button type="button" aria-pressed={kind === p.k} onClick={() => setKind(kind === p.k ? '' : p.k)}><span className="lx-dot" aria-hidden="true"><FileIcon name={p.icon} size={21} /></span><span>{p.k}<small>{p.n} tệp</small></span><b>{p.chunks.toLocaleString('vi-VN')} đoạn</b></button></li>)}</ul></section>}
+            <ul>{parts.slice(0, list.length ? 4 : 3).map(p => <li key={p.k}><button type="button" aria-pressed={kind === p.k} onClick={() => setKind(kind === p.k ? '' : p.k)}><span className="lx-dot" aria-hidden="true"><FileIcon name={p.icon} size={21} /></span><span>{p.k}<small>{p.n} tệp</small></span><b>{(p.pages || p.chunks).toLocaleString('vi-VN')} {p.pages ? 'trang' : 'đoạn'}</b></button></li>)}</ul></section>}
           {list.length > 0 && <section className="lx-todo" aria-label="Tài liệu cần xem">
             <header><h2>Cần xem</h2><button type="button" onClick={() => setIssuesOpen(true)}>{list.length > (parts.length > 2 ? 2 : 3) ? `Tất cả ${list.length}` : 'Chi tiết'}<ChevronRight size={15} /></button></header>
             <ul>{list.slice(0, parts.length > 2 ? 2 : 3).map(t => <li key={t.id}><button type="button" onClick={() => onOpenProfile(t.id)}><FileIcon name={t.name} size={24} /><span><b>{titleOf(t.name)}</b><small>{t.text}</small></span></button></li>)}</ul>
@@ -236,6 +241,8 @@ export const LibraryView: React.FC<Props> = ({ docs, loading = false, workspaceI
         </aside>
       </div>
 
+      {opened && (viewable(opened) ? <PageViewer sourceId={String(opened.id)} onClose={() => setOpened(null)} onAsk={t => { const d = opened; setOpened(null); onAsk(String(d.id), d.source_file, t); }} />
+        : <DocumentReader sourceId={String(opened.id)} sourceName={opened.source_file} onClose={() => setOpened(null)} />)}
       {issuesOpen && h && createPortal(<StudioModal labelId="lx-issues" title="Tài liệu cần xem" subtitle={`${list.length} trong ${docs.length} tài liệu`} icon={<AlertTriangle size={18} />} onClose={() => setIssuesOpen(false)}>
         <div className="lx-issues"><ul>
           {list.map(t => <li key={t.id}><FileIcon name={t.name} size={28} /><span><b title={t.name}>{titleOf(t.name)}</b><small><i className={t.bad ? 'is-bad' : ''} aria-hidden="true" />{t.text}</small></span>

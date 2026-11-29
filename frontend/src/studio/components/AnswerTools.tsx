@@ -1,4 +1,5 @@
 // Công cụ dưới mỗi câu trả lời: đánh giá hữu ích (👍/👎 kèm góp ý) và đèn báo độ tin cậy theo từng câu.
+import { partLabel } from '../utils/pages';
 import React, { useState } from 'react';
 import { ShieldCheck, ThumbsDown, ThumbsUp } from 'lucide-react';
 import { GroundingResult, groundRun, Rating, sendFeedback } from '../services/api';
@@ -68,7 +69,7 @@ export function GroundingPanel({ runId, cache, setCache, onShowChunk }: {
             <p>{s.text}</p>
             <div className="gr-src">
               {s.chunk_id && s.level !== 'unsupported' && <button type="button" onClick={() => onShowChunk(s.chunk_id!)} title="Xem đoạn tài liệu khớp nhất">
-                {(s.source_name ?? '').replace(/\.[^.]+$/, '').replace(/_/g, ' ')} · đoạn {Number(s.chunk_id.split('_c').pop()) + 1}</button>}
+                {(s.source_name ?? '').replace(/\.[^.]+$/, '').replace(/_/g, ' ')} · {partLabel(s.chunk_id)}</button>}
               {s.missing_numbers.length > 0 && <small>Số không có trong đoạn nguồn: {s.missing_numbers.join(', ')}</small>}
             </div>
           </li>

@@ -37,6 +37,7 @@ from app.research.planning_retrieval import planning_source_ids
 from app.core.access import REDACTED_ANSWER, redact_run, referenced_source_ids, visible_source_ids
 from app.core.types import SourceChunk
 from app.ingestion.doc_type import DOC_TYPES, classify_document, DOC_TYPE_VERSION
+from app.storage import source_files
 from app.retrieval.text import make_chunks, normalize_text
 from app.storage.postgres.models import (
     ConversationMessageRecord,
@@ -690,6 +691,30 @@ class PostgresAuthStore:
             return _public_user(user)
 
 
+_PAGE_MARK = re.compile(r"\[(?:Slide|Page|Trang)\s+(\d+)\]", re.I)
+
+
+def chunk_pages(db: Session, source_ids: list[str]) -> dict[str, list[int]]:
+    """Số trang bắt đầu của từng đoạn (theo thứ tự đoạn). Đoạn tiếp của trang dài không mang mốc thì theo trang của đoạn trước."""
+    out: dict[str, list[int]] = {}
+    if not source_ids:
+        return out
+    rows = db.execute(select(KnowledgeChunkRecord.source_id, func.substr(KnowledgeChunkRecord.content, 1, 24)).where(
+        KnowledgeChunkRecord.source_id.in_(source_ids)).order_by(KnowledgeChunkRecord.source_id, KnowledgeChunkRecord.chunk_index))
+    for source_id, head in rows:
+        seen = out.setdefault(source_id, [])
+        mark = _PAGE_MARK.match(head or "")
+        seen.append(int(mark.group(1)) if mark else (seen[-1] if seen else 1))
+    return out
+
+
+def page_fields(source: KnowledgeSourceRecord, pages: dict[str, list[int]]) -> dict[str, Any]:
+    meta = source.display_metadata or {}
+    kept = source_files.find(source.source_id)
+    return {"page_count": meta.get("page_count"), "page_of": pages.get(source.source_id),
+            "file_kind": None if kept is None else "pdf" if kept.suffix == ".pdf" else "image" if kept.suffix in {".png", ".jpg", ".jpeg"} else "other"}
+
+
 class PostgresSourceStore:
     """A source/chunk store bound to one authenticated user and one scope.
 
@@ -806,6 +831,11 @@ class PostgresSourceStore:
                     KnowledgeChunkRecord.source_id == source_id
                 )).all())
                 added = [chunk for chunk in owned_chunks if chunk.chunk_id not in existing]
+                # nạp lại cùng tệp: cập nhật số đo mới (trang không đọc được, trang nhiều hình) cho đoạn đã có
+                for chunk in owned_chunks:
+                    if chunk.chunk_id in existing:
+                        row = db.get(KnowledgeChunkRecord, chunk.chunk_id)
+                        row.provenance = {**(row.provenance or {}), **dict(chunk.provenance)}
                 db.add_all([
                     KnowledgeChunkRecord(
                         chunk_id=chunk.chunk_id,
@@ -918,6 +948,7 @@ class PostgresSourceStore:
             ).all()
             metas = {source.source_id: (source.display_metadata or {}) for source, _ in rows}
             labels = {sid: m.get("doc_type") for sid, m in metas.items()}
+            pages = chunk_pages(db, [sid for sid, m in metas.items() if m.get("page_count")])
         # chưa có nhãn, hoặc nhãn máy gán theo luật cũ (P2-2): phân loại lại; nhãn người dùng đã sửa thì giữ
         missing = [sid for sid, m in metas.items()
                    if not m.get("doc_type") or (m.get("doc_type_by") != "user" and m.get("doc_type_v") != DOC_TYPE_VERSION)]
@@ -925,7 +956,16 @@ class PostgresSourceStore:
             labels.update(self._label_unlabelled(missing))
         return [{"source_id": source.source_id, "source_name": source.source_name,
                  "chunk_count": int(count), "status": source.status,
-                 "doc_type": labels.get(source.source_id)} for source, count in rows]
+                 "doc_type": labels.get(source.source_id),
+                 "created_at": source.created_at.isoformat() if source.created_at else None,
+                 **page_fields(source, pages)} for source, count in rows]
+
+    def describe(self, source_id: str) -> dict[str, Any] | None:
+        """Thông tin gọn của một tài liệu được phép xem (không tải các đoạn)."""
+        with self.session_factory() as db:
+            row = db.scalar(select(KnowledgeSourceRecord).where(KnowledgeSourceRecord.source_id == source_id, *self._read_filters()))
+            return None if row is None else {"source_id": row.source_id, "source_name": row.source_name,
+                                             "space_id": row.space_id, "classification": row.classification}
 
     def _label_unlabelled(self, source_ids: list[str]) -> dict[str, str]:
         """Tài liệu nạp trước đợt 3 chưa có nhãn: phân loại từ 3 đoạn đầu rồi lưu (một lần)."""
@@ -996,7 +1036,9 @@ class PostgresSourceStore:
                 KnowledgeSourceRecord.owner_user_id == self.owner_user_id,
                 KnowledgeSourceRecord.space_id.is_(None),
             )
-            db.execute(delete(KnowledgeSourceRecord).where(KnowledgeSourceRecord.source_id.in_(source_ids)))
+            ids = list(db.scalars(source_ids))
+            db.execute(delete(KnowledgeSourceRecord).where(KnowledgeSourceRecord.source_id.in_(ids)))
+        source_files.remove(ids)
 
     @staticmethod
     def _chunk(row: KnowledgeChunkRecord) -> SourceChunk:

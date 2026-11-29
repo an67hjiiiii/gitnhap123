@@ -73,6 +73,7 @@ import './styles/calm-2026.css';   // bảng màu tiết chế (20/11): nạp cu
 import './styles/composer-2026.css'; // khung chat trang chính (24/11)
 import './styles/topbar-2026.css'; // cụm góc phải, ngày/đêm, trang Thông báo (21/11)
 import './styles/context-2026.css'; // cột ngữ cảnh bên phải (21/11)
+import { forgetPages } from './utils/pages';
 import './styles/pages-2026.css'; // Sức khỏe kho, So sánh phiên bản (21/11)
 import './styles/chat-2026.css';    // ô chat: quá trình xử lý, bảng, nguồn, ảnh dán (21/11)
 import { 
@@ -314,6 +315,8 @@ function DashboardWorkspace({
       setIsAblationRunning(false);
     }
   };
+
+  useEffect(() => forgetPages, []); // đổi tài khoản: quên tên và số trang tài liệu của người trước
 
   const handleUpload = async (file: File, publish?: { classification: Classification; department_id?: string | null }) => {
     setIsUploading(true);
@@ -602,7 +605,7 @@ function DashboardWorkspace({
           inOrg={inOrg} orgLevel={inOrg ? currentWs?.level : undefined} terms={inOrg ? orgTerms(currentWs) : undefined}
           onOpenProfile={id => { setProfileSource(id); setActiveTab('documents'); }} onOpenConsistency={() => setActiveTab('consistency')}
           onOpenCompare={pair => { setComparePair(pair ?? null); setActiveTab('compare'); }}
-          onAsk={(sourceId, name) => { setActiveConversationId(null); setPrefill({ text: `Nội dung chính của tài liệu ${name} là gì?`, key: Date.now(), sourceId, sourceName: name }); setActiveTab('orchestration'); }} />}
+          onAsk={(sourceId, name, question) => { setActiveConversationId(null); setPrefill({ text: question ?? `Nội dung chính của tài liệu ${name} là gì?`, key: Date.now(), sourceId, sourceName: name }); setActiveTab('orchestration'); }} />}
         {(activeTab === 'results' || activeTab === 'tasks') && <ResultsHub key={`rh-${currentWorkspaceId}`} tab={activeTab === 'tasks' ? 'requests' : hubTab}
           onTab={t => { setHubTab(t); setActiveTab('results'); }} spaceId={inOrg ? String(currentWorkspaceId) : undefined} onGo={setActiveTab}
           noteText={n => orgNoteText(n, orgTerms(workspaces.find(w => w.id === n.space_id) ?? currentWs))}

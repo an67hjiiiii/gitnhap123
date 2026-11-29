@@ -24,6 +24,8 @@ import { ModeExecutionResult } from '../types';
 import { motionAllowed } from '../utils/motion';
 import { burstBubbles } from '../utils/bubbles';
 import { citeLabel, inlineCites, inlineCiteTokens } from '../utils/citations';
+import { canView, pageOf, partLabel } from '../utils/pages';
+import { PageViewer } from './library/PageViewer';
 import { SkillCard } from './SkillCard';
 import { parseSkillMessage, summarizeSkill } from '../utils/skillMessage';
 import { progressLabel } from '../utils/progress';
@@ -123,7 +125,7 @@ function SourceList({ cites, docs, onCite }: { cites: string[]; docs: { id?: num
     const key = doc ? m![1] : id;
     let g = groups.find(x => x.key === key);
     if (!g) groups.push(g = { key, name: doc?.source_file ?? '', parts: [] });
-    g.parts.push({ id, n: doc ? `đoạn ${Number(m![2]) + 1}` : citeLabel(id, docs) });
+    g.parts.push({ id, n: doc ? partLabel(id) : citeLabel(id, docs) });
   }
   return <div className="ws-srcs"><span className="ws-srcs-h"><Link2 size={14} />Nguồn tham chiếu</span>
     <div className="ws-srcs-list">{groups.map(g => (
@@ -237,7 +239,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({ workspaceId, conversationI
   // thu gọn thì tắt luôn cờ mở kiểu điện thoại (bấm nguồn bật cờ này), nếu không cột đầy đủ rơi xuống dưới khung chat
   const foldCtx = (v: boolean) => { setCtxFold(v); if (v) setCtxOpen(false); try { localStorage.setItem('orchestriq-ctx-fold', v ? '1' : '0'); } catch { /* bỏ qua */ } };
   const [focusRun, setFocusRun] = useState<string | null>(null);
-  const [fullDoc, setFullDoc] = useState<{ id: string; name?: string; chunkId?: string } | null>(null);
+  const [fullDoc, setFullDoc] = useState<{ id: string; name?: string; chunkId?: string; text?: boolean } | null>(null);
   const [lastAsk, setLastAsk] = useState('');
   const [saved, setSaved] = useState<Record<string, string>>({});
   // Đợt 8: chọn lại cách hiểu → gửi lại với tác tử đó; máy chủ lưu làm ví dụ cho lần sau (chỉ ô chat sản phẩm)
@@ -774,10 +776,12 @@ export const Workspace: React.FC<WorkspaceProps> = ({ workspaceId, conversationI
             onChange={e => { const fs = Array.from(e.target.files ?? []); e.target.value = ''; setError(null);
               void (async () => { const bad: string[] = []; for (const f of fs) { try { await onUploadFile?.(f); } catch (err: any) { bad.push(`${f.name}: ${err.message}`); } }
                 if (bad.length) setError(`Không thêm được ${bad.join('; ')}`); })(); }} />
-      {fullDoc && <DocumentReader sourceId={fullDoc.id} sourceName={fullDoc.name} targetChunkId={fullDoc.chunkId} onClose={() => setFullDoc(null)} />}
+      {fullDoc && canView(fullDoc.id) && !fullDoc.text ? <PageViewer key={fullDoc.chunkId ?? fullDoc.id} sourceId={fullDoc.id} page={fullDoc.chunkId ? pageOf(fullDoc.chunkId) : 1} onClose={() => setFullDoc(null)}
+        onAsk={t => { setFullDoc(null); setOnly({ id: fullDoc.id, name: fullDoc.name || fullDoc.id }); setDraft(t); setOpen(true); inputRef.current?.focus(); }} />
+        : fullDoc && <DocumentReader sourceId={fullDoc.id} sourceName={fullDoc.name} targetChunkId={fullDoc.chunkId} onClose={() => setFullDoc(null)} />}
     </main>
     <WorkspaceContext tab={ctxTab} onTab={setCtxTab} docs={docs} chunk={chunk} question={ctxAsk} onCloseChunk={() => setChunk(null)}
-      onOpenFull={(id, name, chunkId) => setFullDoc({ id, name, chunkId })} run={ctxRun} live={pending ? { steps: live.steps, elapsed } : null} draft={draft}
+      onOpenFull={(id, name, chunkId, text) => setFullDoc({ id, name, chunkId, text })} run={ctxRun} live={pending ? { steps: live.steps, elapsed } : null} draft={draft}
       onUseSkill={k => { setForced(k); setDraft(''); setOpen(true); setCtxOpen(false); inputRef.current?.focus(); }} manage={manage}
       mobileOpen={ctxOpen} onMobileClose={() => setCtxOpen(false)} collapsed={ctxFold} onCollapse={foldCtx}
       cites={citationsOf(ctxRun).map(id => ({ id, label: citeLabel(id, docsForCite) }))} onCite={showChunk} />

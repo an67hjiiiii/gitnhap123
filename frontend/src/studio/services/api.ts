@@ -6,6 +6,7 @@ import {
   RetrievalTestResponse, RunDetail, SecurityAuditResponse, TableDataResponse, TelemetryRecord, User, Workspace,
 } from '../types';
 import { adaptRun, Cap1Run, MODE_TO_CONDITION, modeOf } from './adapt';
+import { rememberPages } from '../utils/pages';
 
 const API = '/api';
 export const NOT_SUPPORTED = 'Chức năng này chưa có trong backend CAP1.';
@@ -255,6 +256,15 @@ export async function compareConditions(message: string, conditions: string[]): 
 }
 
 // ---------------- Kho tài liệu
+/** Ảnh một trang của tệp gốc (cover: bìa nhỏ) và đường tải tệp gốc; tự gắn phạm vi tổ chức như mọi yêu cầu. */
+export const pageUrl = (id: string, page: number, size: 'page' | 'cover' = 'page') => `${API}${scoped(`/sources/${encodeURIComponent(id)}/pages/${page}${size === 'cover' ? '?size=cover' : ''}`)}`;
+export const sourceFileUrl = (id: string) => `${API}${scoped(`/sources/${encodeURIComponent(id)}/file`)}`;
+/** Trường về trang của một dòng danh sách; nhớ luôn để trích dẫn ghi được "trang 12". */
+function withPages(s: any) {
+  const pages = typeof s.page_count === 'number' && Array.isArray(s.page_of) ? s.page_count : 0;
+  rememberPages(s.source_id, { name: s.source_name, pages, of: pages ? s.page_of : [], file: s.file_kind ?? null, secret: s.classification === 'SECRET' });
+  return { page_count: pages || null, file_kind: s.file_kind ?? null };
+}
 export async function getDocuments(ws?: WorkspaceId): Promise<DocumentInfo[]> {
   if (isOrgId(ws)) {
     const rows = await call<OrgSource[]>(`/org/spaces/${encodeURIComponent(ws)}/sources`);
@@ -262,7 +272,7 @@ export async function getDocuments(ws?: WorkspaceId): Promise<DocumentInfo[]> {
       id: s.source_id, source_file: s.source_name, chunks_count: s.chunk_count, file_type: (s.source_name.split('.').pop() || '').toLowerCase(),
       domain_tags: [], status: String(s.status || '').toLowerCase() === 'failed' ? 'failed' : 'indexed',
       classification: s.classification, department_id: s.department_id, owner: s.owner, mine: s.mine, can_delete: s.can_delete,
-      created_at: s.created_at ?? undefined, doc_type: s.doc_type ?? null,
+      created_at: s.created_at ?? undefined, doc_type: s.doc_type ?? null, ...withPages(s),
     })) as unknown as DocumentInfo[];
   }
   const [data, items] = await Promise.all([call<any>('/sources'), wsReady(ws) ? workspaceItems(ws!) : Promise.resolve(null)]);
@@ -271,6 +281,7 @@ export async function getDocuments(ws?: WorkspaceId): Promise<DocumentInfo[]> {
   return (data.sources || []).map((s: any) => ({
     id: s.source_id, source_file: s.source_name, chunks_count: s.chunk_count, file_type: (s.source_name.split('.').pop() || '').toLowerCase(),
     domain_tags: [], status: String(s.status || '').toLowerCase() === 'failed' ? 'failed' : 'indexed', doc_type: s.doc_type ?? null,
+    created_at: s.created_at ?? undefined, ...withPages(s),
   })) as unknown as DocumentInfo[];
 }
 

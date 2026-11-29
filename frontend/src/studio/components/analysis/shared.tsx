@@ -1,4 +1,6 @@
 // Phần dùng chung của các trang phân tích (truy vết, gói thiết kế, rà soát bảo mật, đánh giá).
+import { canView, pageOf, partLabel, sourceOf } from '../../utils/pages';
+import { PageViewer } from '../library/PageViewer';
 import { takePendingReport } from '../../utils/pendingReport';
 import React, { useEffect, useState } from 'react';
 import { getChunk, getDocuments, listReports, SavedReport } from '../../services/api';
@@ -9,7 +11,7 @@ export type Doc = { id?: number | string; source_file: string; chunks_count?: nu
 export const docId = (d: Doc) => String(d.id ?? '');
 export const baseName = (name: string) => name.replace(/\.[^.]+$/, '') || 'tai-lieu';
 export const chunkLabel = (id: string, name?: string) =>
-  `${(name ?? id).replace(/\.[^.]+$/, '').replace(/_/g, ' ')} · đoạn ${Number(id.split('_c').pop()) + 1}`;
+  `${(name ?? id).replace(/\.[^.]+$/, '').replace(/_/g, ' ')} · ${partLabel(id)}`;
 export const csvCell = (v: unknown) => `"${String(v ?? '').replace(/"/g, '""')}"`;
 export const fmtSeconds = (ms: number) => (ms / 1000).toLocaleString('vi-VN', { maximumFractionDigits: 1 });
 
@@ -34,12 +36,15 @@ export function useAnalysisData(kind: string) {
 /** Đoạn tài liệu gốc khi bấm vào một căn cứ. */
 export function useChunkViewer() {
   const [chunk, setChunk] = useState<{ id: string; source?: string; text?: string; error?: string } | null>(null);
+  const [page, setPage] = useState<{ sid: string; n: number } | null>(null);
   const show = async (id: string) => {
     setChunk({ id });
     try { const c = await getChunk(id); setChunk({ id, source: c.source_name, text: c.text }); } catch (e: any) { setChunk({ id, error: e.message }); }
   };
-  const modal = chunk && (
-    <StudioModal labelId="analysis-chunk" size="md" title="Đoạn tài liệu được trích" subtitle={chunk.source} onClose={() => setChunk(null)}>
+  const sid = chunk ? sourceOf(chunk.id) : undefined, at = chunk ? pageOf(chunk.id) : undefined;
+  const modal = page ? <PageViewer sourceId={page.sid} page={page.n} onClose={() => setPage(null)} /> : chunk && (
+    <StudioModal labelId="analysis-chunk" size="md" title="Đoạn tài liệu được trích" subtitle={[chunk.source, at && `trang ${at}`].filter(Boolean).join(' · ')} onClose={() => setChunk(null)}
+      footer={sid && canView(sid) ? <button type="button" className="btn btn-dark" onClick={() => setPage({ sid, n: at ?? 1 })}>Xem {at ? `trang ${at}` : 'tệp gốc'}</button> : undefined}>
       {chunk.error ? <p className="note is-error">{chunk.error}</p> : chunk.text ? <pre className="chunk-pre">{chunk.text}</pre> : <p className="muted-line"><span className="spin is-dark" />Đang tải…</p>}
     </StudioModal>
   );

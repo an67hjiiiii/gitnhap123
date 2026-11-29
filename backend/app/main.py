@@ -49,6 +49,7 @@ from app.ingestion.remote import RemoteImportError, fetch_remote_document, is_re
 from app.ingestion.ocr import IMAGE_EXTENSIONS, LANGS, ocr_image, ocr_pdf, ocr_status
 from app.research.registry import PACKS, product_agent_pack
 from app.research.conversation_context import build_conversation_context
+from app.storage import source_files
 from app.storage.run_store import RunStore
 from app.storage.source_store import SourceStore
 from app.storage.conversation_store import ConversationStore
@@ -545,7 +546,7 @@ async def import_file(
     request.state.audit_target = "(tài liệu tổ chức)" if space_id else source_name
     suffix = os.path.splitext(source_name)[1].lower()
     if suffix in IMAGE_EXTENSIONS:  # ảnh chụp văn bản: nhận dạng chữ (OCR) rồi mới đọc
-        imported = _import_ocr(user, source_name, lambda: ocr_image(data, suffix))
+        imported = _keep_original(_import_ocr(user, source_name, lambda: ocr_image(data, suffix)), source_name, data)
         return _attach_source_to_space(user, space_id, imported, *space_spec) if (space_id and space_spec) else imported
     try:
         document = extract_document(
@@ -561,7 +562,7 @@ async def import_file(
             else "PDF_EXTRACTION_UNAVAILABLE"
         )
         if detail == "PDF_NO_TEXT" and ocr_status()["available"]:  # PDF scan không có lớp chữ: thử OCR
-            imported = _import_ocr(user, source_name, lambda: ocr_pdf(data))
+            imported = _keep_original(_import_ocr(user, source_name, lambda: ocr_pdf(data)), source_name, data)
             return _attach_source_to_space(user, space_id, imported, *space_spec) if (space_id and space_spec) else imported
         if source_name.lower().endswith((".docx", ".xlsx")):
             detail = "OFFICE_EXTRACTION_FAILED"
@@ -581,6 +582,7 @@ async def import_file(
             document.text,
             provenance=document.provenance,
         )
+        _keep_original(imported, source_name, data)
         if space_id and space_spec:
             imported = _attach_source_to_space(user, space_id, imported, *space_spec)
             org_store = owner_source_store({**user, "space_id": space_id})
@@ -628,7 +630,7 @@ async def import_remote_source(body: RemoteSourceRequest, request: Request):
     if fetched.kind == "html":
         final_text = fetched.text or ""
     elif suffix in IMAGE_EXTENSIONS:
-        imported = _import_ocr(user, source_name, lambda: ocr_image(fetched.data, suffix))
+        imported = _keep_original(_import_ocr(user, source_name, lambda: ocr_image(fetched.data, suffix)), source_name, fetched.data)
         return _attach_source_to_space(user, space_id, imported, *space_spec) if (space_id and space_spec) else imported
     else:
         try:
@@ -647,7 +649,7 @@ async def import_remote_source(body: RemoteSourceRequest, request: Request):
                 else "PDF_EXTRACTION_UNAVAILABLE"
             )
             if detail == "PDF_NO_TEXT" and ocr_status()["available"]:
-                imported = _import_ocr(user, source_name, lambda: ocr_pdf(fetched.data))
+                imported = _keep_original(_import_ocr(user, source_name, lambda: ocr_pdf(fetched.data)), source_name, fetched.data)
                 return _attach_source_to_space(user, space_id, imported, *space_spec) if (space_id and space_spec) else imported
             if source_name.lower().endswith((".docx", ".xlsx")):
                 detail = "OFFICE_EXTRACTION_FAILED"
@@ -668,6 +670,8 @@ async def import_remote_source(body: RemoteSourceRequest, request: Request):
             final_text,
             provenance=provenance,
         )
+        if fetched.kind != "html":
+            _keep_original(imported, source_name, fetched.data)
         if space_id and space_spec:
             imported = _attach_source_to_space(user, space_id, imported, *space_spec)
             org_store = owner_source_store({**user, "space_id": space_id})
@@ -677,6 +681,13 @@ async def import_remote_source(body: RemoteSourceRequest, request: Request):
         return _watch_new_source(user, store, indexed)
     except IndexingError as exc:
         raise HTTPException(503, "DERIVED_INDEX_FAILED") from exc
+
+def _keep_original(imported: dict, source_name: str, data: bytes | None) -> dict:
+    """Giữ tệp gốc để xem đúng trang và tải lại (30/11). Chỉ khi lưu trong PostgreSQL: bản lưu tệp cục bộ không có quyền theo người dùng."""
+    if STORAGE_BACKEND == "postgres" and data and imported.get("source_id"):
+        source_files.save(str(imported["source_id"]), source_name, data)
+    return imported
+
 
 def _import_ocr(user: dict, source_name: str, run_ocr) -> dict:
     """Nạp văn bản nhận dạng từ ảnh/PDF scan (đợt 10). Thiếu Tesseract thì báo rõ cần cài gì."""
@@ -748,8 +759,9 @@ def shared_folder_sync(request: Request):
             skipped.append({"name": name, "reason": "đã có trong kho"})
             continue
         try:
-            document = extract_document(path.read_bytes(), name, origin="shared_folder")
-            item = store.import_text(document.source_name, document.text, provenance=document.provenance)
+            raw = path.read_bytes()
+            document = extract_document(raw, name, origin="shared_folder")
+            item = _keep_original(store.import_text(document.source_name, document.text, provenance=document.provenance), name, raw)
             _watch_new_source(user, store, _index_imported_source(user, store, item))
             imported.append(name)
         except (DocumentTypeError, UnicodeError, ValueError, IndexingError) as exc:
@@ -1147,6 +1159,16 @@ app.include_router(_build_google_drive_router(
     index_imported_source=_index_imported_source,
     watch_new_source=_watch_new_source,
     import_ocr=_import_ocr,
+    keep_original=_keep_original,
+))
+
+# Xem trang PDF và tải tệp gốc (30/11)
+from app.api.source_files import build_router as _build_source_files_router
+
+app.include_router(_build_source_files_router(
+    current_principal=current_principal,
+    owner_source_store=owner_source_store,
+    log_access=lambda user_id, ids: log_secret_access(app.state.session_factory, user_id, ids, "VIEW"),
 ))
 
 # Không gian tổ chức: phòng ban, thành viên, lời mời, tài liệu tổ chức, thông báo (luật ở app/core/access.py).

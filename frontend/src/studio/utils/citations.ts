@@ -1,4 +1,6 @@
 // Nhãn trích dẫn đọc được thay cho mã đoạn "src_ab12_c0004".
+import { partLabel } from './pages.ts';
+
 export type CiteDoc = { id?: number | string; source_file: string };
 
 const docTitle = (file: string) => file.replace(/\.[^.]+$/, '').replace(/_/g, ' ');
@@ -7,7 +9,7 @@ const docTitle = (file: string) => file.replace(/\.[^.]+$/, '').replace(/_/g, ' 
 export const citeLabel = (chunkId: string, docs: CiteDoc[]) => {
   const m = chunkId.match(/^(.*)_c(\d+)$/);
   const doc = m && docs.find(d => String(d.id) === m[1]);
-  return doc ? `${docTitle(doc.source_file)} · đoạn ${Number(m![2]) + 1}` : chunkId.split('_').slice(-2).join('_');
+  return doc ? `${docTitle(doc.source_file)} · ${partLabel(chunkId)}` : chunkId.split('_').slice(-2).join('_');
 };
 
 const esc = (s: string) => s.replace(/[-.*+?^$(){}|[\]\\]/g, (c) => '\\' + c);
@@ -31,7 +33,7 @@ export const inlineCites = (text: string, docs: CiteDoc[]) => {
   for (const d of docs) {
     const title = docTitle(d.source_file);
     const before = `(?:${esc(d.source_file)}|${esc(title)})`;
-    out = out.replace(new RegExp(`(${before}["”»]?)\\s*\\(${esc(title)} · (đoạn \\d+)\\)`, 'g'), '$1 ($2)');
+    out = out.replace(new RegExp(`(${before}["”»]?)\\s*\\(${esc(title)} · ((?:đoạn|trang) \\d+)\\)`, 'g'), '$1 ($2)');
   }
   return out;
 };

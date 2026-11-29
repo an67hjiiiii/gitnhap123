@@ -1,6 +1,7 @@
 ﻿# Sao lưu toàn bộ dữ liệu của OrchestrIQ Studio vào backups/OrchestrIQ-backup-<thời điểm>.zip:
 #   - db.dump : cơ sở dữ liệu PostgreSQL (tài khoản, tài liệu, lượt hỏi, báo cáo, đợt chấm...), định dạng pg_dump -Fc
 #   - qdrant/ : chỉ mục vector (data/qdrant)
+#   - files/ : tệp gốc của tài liệu (data/files), để xem trang và tải lại
 #   - manifest.json : thời điểm, commit mã nguồn, phiên bản bảng (alembic) để biết bản sao lưu thuộc bản phần mềm nào
 # Sao lưu đủ thì backend phải tắt trước (Qdrant chỉ cho một tiến trình mở thư mục chỉ mục).
 # -DatabaseOnly: chỉ sao lưu CSDL, làm được khi backend đang chạy (pg_dump chụp nhất quán), hợp cho sao lưu định kỳ.
@@ -40,6 +41,8 @@ try {
   Write-Host '2/3 Chép chỉ mục vector...'
   $qd = if ($env:VECTOR_INDEX_PATH) { $env:VECTOR_INDEX_PATH } else { Join-Path $root 'data/qdrant' }
   if (-not $DatabaseOnly -and (Test-Path $qd)) { Copy-Item $qd (Join-Path $work 'qdrant') -Recurse -Exclude '.lock' }
+  $fd = if ($env:SOURCE_FILES_DIR) { $env:SOURCE_FILES_DIR } else { Join-Path (Split-Path $qd) 'files' }
+  if (-not $DatabaseOnly -and (Test-Path $fd)) { Copy-Item $fd (Join-Path $work 'files') -Recurse }
 
   [ordered]@{
     created_at = (Get-Date).ToString('o')
@@ -47,6 +50,7 @@ try {
     alembic_revision = "$rev".Trim()
     database_bytes = (Get-Item "$work\db.dump").Length
     has_vector_index = (Test-Path (Join-Path $work 'qdrant'))
+    has_source_files = (Test-Path (Join-Path $work 'files'))
   } | ConvertTo-Json | Set-Content -Encoding UTF8 (Join-Path $work 'manifest.json')
 
   Write-Host '3/3 Nén...'
