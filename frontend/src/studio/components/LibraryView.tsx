@@ -173,7 +173,7 @@ export const LibraryView: React.FC<Props> = ({ docs, loading = false, workspaceI
               </li>; })}
             </ul>}
             {(hidden > 0 || allRows) && <button type="button" className="hx2-go hx2-more" aria-expanded={allRows} onClick={() => setAllRows(v => !v)}>{allRows ? 'Thu gọn' : `Xem thêm ${hidden} mục`}</button>}
-            {h && h.template > 0 && <p className="hx2-note">{h.template} tài liệu cùng mẫu nhưng khác số liệu. Không phải bản trùng, hãy giữ cả.</p>}
+            {h && h.template > 0 && <p className="hx2-note">{h.template} tài liệu cùng mẫu với tài liệu khác nhưng khác số liệu. Không phải bản trùng, hãy giữ cả.</p>}
             {h && h.short > 0 && <p className="hx2-note">{h.short} tài liệu ngắn (dưới 150 từ). Dùng bình thường, không cần sửa.</p>}
           </section>;
         })()}
