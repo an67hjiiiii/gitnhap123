@@ -36,7 +36,7 @@ export function Gauge({ total, warn, bad, state }: { total: number; warn: number
         return <path key={p.k} d={ARC} pathLength={100} className={`lx-arc is-${p.k}`} style={{ strokeDasharray: `${Math.max(.5, len - left - right)} 200`, strokeDashoffset: -(from + left) }} />;
       })}
     </svg>
-    <div className="lx-gauge-n"><b>{state === 'ready' ? ok : state === 'error' ? '–' : '…'}</b><small>{total ? `trên ${total} tài liệu ổn định` : 'Chưa có tài liệu'}</small></div>
+    <div className="lx-gauge-n"><b>{state === 'ready' ? ok : state === 'error' ? '–' : '…'}</b><small>{total ? `/ ${total} dùng tốt` : 'Chưa có tài liệu'}</small></div>
   </div>;
 }
 

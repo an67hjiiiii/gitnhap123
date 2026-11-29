@@ -5,6 +5,7 @@
 // - Chọn nhiều tệp (tối đa 25 tệp/lần) và nạp hàng loạt qua Backend /api/integrations/google-drive/import.
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { ImportShell } from './library/ImportShell';
 import {
   AlertCircle,
   Check,
@@ -1116,6 +1117,24 @@ export const GoogleDriveModal: React.FC<GoogleDriveModalProps> = ({
         </footer>
       </div>
     </div>
+  );
+
+  // mới mở, chưa kết nối: cửa sổ gọn cùng khung với "Từ đường dẫn"; kết nối xong mới mở trình chọn tệp đầy đủ
+  if (!accessToken && !showConfig && tab !== 'computer' && rows.length === 0) return (
+    <ImportShell active="drive" onClose={onClose} onSwitch={onOpenUrlImport ? () => { onClose(); onOpenUrlImport(); } : undefined}
+      heading="Kết nối Google Drive" note={`Chọn tối đa ${MAX_SELECT} tệp mỗi lần. Hệ thống chỉ đọc tệp bạn chọn.`}>
+      {error && <div className="note is-error" role="alert"><AlertCircle size={16} /><span>{error}</span></div>}
+      {loadingStatus ? <div className="gd-center"><span className="spin is-dark" /><span>Đang kiểm tra kết nối…</span></div>
+        : !status?.enabled ? <div className="note is-error" role="alert"><AlertCircle size={16} /><span>Máy chủ đang ở chế độ mạng kín nên không dùng được Google Drive.</span></div>
+        : !status.configured ? <p className="imp-note" role="status">Quản trị viên chưa kích hoạt Google Drive trên máy chủ này.</p>
+        : <button type="button" className="imp-go" data-autofocus onClick={() => void handleConnectGoogle('')} disabled={connecting}>{connecting ? <><span className="spin" />Đang kết nối…</> : 'Đăng nhập Google'}</button>}
+      <div className="imp-more">
+        {onUploadFile && status?.enabled && <button type="button" onClick={() => handleSwitchTab('computer')}>Tải từ máy tính</button>}
+        {status?.can_configure && <button type="button" onClick={() => setShowConfig(true)}>Cấu hình khóa</button>}
+      </div>
+      {status?.configured && <details open={scopeHelpNeeded}><summary>Google báo chưa xác minh?</summary>
+        <p>Chọn <b>Nâng cao</b>, rồi <b>Đi tới OrchestrIQ Drive</b>.{scopeHelpNeeded && <> Nếu vẫn thiếu quyền, quản trị viên mở Google Auth Platform, mục Data Access, bật <code>drive.readonly</code> rồi đăng nhập lại.</>}</p></details>}
+    </ImportShell>
   );
 
   return portalTarget ? createPortal(modalNode, portalTarget) : modalNode;

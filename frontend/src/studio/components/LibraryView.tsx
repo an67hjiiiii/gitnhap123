@@ -3,8 +3,8 @@
 import { FileIcon } from './FileIcon';
 import React, { useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { AlertTriangle, ArrowUpRight, CheckCircle2, ChevronRight, Copy, FileDiff, FileSearch, Globe, GitCompareArrows, HelpCircle, History, LayoutGrid, List, MessageSquare, MoreVertical, Search, Upload, XCircle } from 'lucide-react';
-import { libraryHealth } from '../utils/libraryHealth';
+import { AlertTriangle, ArrowUpRight, CheckCircle2, ChevronRight, Copy, FileDiff, FileSearch, Globe, GitCompareArrows, HelpCircle, LayoutGrid, List, MessageSquare, MoreVertical, Search, Upload, XCircle } from 'lucide-react';
+import { libraryHealth, troubles } from '../utils/libraryHealth';
 import { Classification, DOC_TYPES, OrgTerms, setDocType, libraryQuality, LibraryQuality, documentValidity, DocValidity, WorkspaceId } from '../services/api';
 import type { DocumentInfo } from '../types';
 import { StudioModal } from './StudioModal';
@@ -114,14 +114,9 @@ export const LibraryView: React.FC<Props> = ({ docs, loading = false, workspaceI
   const canEdit = (d: DocumentInfo) => d.classification === undefined || d.mine === true;
 
   const h = health && libraryHealth(health, docs.map(d => ({ id: String(d.id), name: d.source_file, failed: d.status === 'failed', typed: Boolean(typeOf(d)) })));
-  const failed = docs.filter(d => d.status === 'failed').length;
-  const stats = [
-    { n: h ? h.quality : null, label: 'Vấn đề chất lượng', tone: 'warn', Icon: AlertTriangle },
-    { n: h ? h.duplicates.length : null, label: 'Nhóm có thể trùng', tone: 'warn', Icon: Copy },
-    { n: failed, label: 'Lỗi lập chỉ mục', tone: 'bad', Icon: XCircle },
-    { n: docs.filter(d => !typeOf(d)).length, label: 'Chưa phân loại', tone: 'warn', Icon: HelpCircle },
-    { n: replaced, label: 'Bản đã bị thay thế', tone: 'info', Icon: History },
-  ];
+  const list = h ? troubles(h, docs.map(d => ({ id: String(d.id), name: d.source_file }))) : [];
+  const trouble = new Map(list.map(t => [t.id, t]));
+  const bad = list.filter(t => t.bad).length;
   const rows = h ? (allRows ? h.rows : h.rows.slice(0, 4)) : [];
   const dups = h ? (allRows ? h.duplicates : h.duplicates.slice(0, 3)) : [];
   const hidden = h ? h.rows.length - rows.length + h.duplicates.length - dups.length : 0;
@@ -130,7 +125,8 @@ export const LibraryView: React.FC<Props> = ({ docs, loading = false, workspaceI
   const page = shown.slice(0, limit);
   const flags = (d: DocumentInfo) => { const v = validity[String(d.id)]; return <>
     {d.classification && <span className={`lib-cls is-${d.classification.toLowerCase()}`}>{CLS[d.classification] ?? d.classification}</span>}
-    {d.status === 'failed' && <span className="lib-flag is-bad" title="Tài liệu chưa lập chỉ mục được; tải lại tệp hoặc xem Hồ sơ">Lỗi lập chỉ mục</span>}
+    {trouble.has(String(d.id)) ? <span className={`lib-flag ${trouble.get(String(d.id))!.bad ? 'is-bad' : 'is-warn'}`} title={trouble.get(String(d.id))!.text}>{trouble.get(String(d.id))!.text}</span>
+      : d.status === 'failed' && <span className="lib-flag is-bad">Không đọc được</span>}
     {v?.status === 'REPLACED' && <span className="lib-flag is-old" title={v.status_note}>Bản cũ</span>}
     {(v?.replaces.length ?? 0) > 0 && v.status !== 'REPLACED' && <span className="lib-flag is-new" title={`Thay thế ${v.replaces.join(', ')}`}>Bản mới</span>}</>; };
   const typeBox = (d: DocumentInfo) => { const t = typeOf(d); return canEdit(d)
@@ -140,9 +136,9 @@ export const LibraryView: React.FC<Props> = ({ docs, loading = false, workspaceI
   const facts = (d: DocumentInfo) => [d.created_at ? new Date(d.created_at).toLocaleDateString('vi-VN') : '', d.owner && !d.mine ? `của ${d.owner}` : ''].filter(Boolean).join(' · ');
   const ask = (d: DocumentInfo) => onAsk(String(d.id), d.source_file);
   const tools = [
-    { title: 'Hồ sơ tài liệu', note: 'Tóm tắt và sơ đồ', hue: 'lecture', Icon: FileSearch, go: () => onOpenProfile(shown[0] ? String(shown[0].id) : '') },
-    { title: 'Kiểm tra mâu thuẫn', note: 'Số liệu trái nhau', hue: 'contract', Icon: GitCompareArrows, go: onOpenConsistency },
-    { title: 'So sánh phiên bản', note: 'Phần thêm, sửa, bỏ', hue: 'software_spec', Icon: FileDiff, go: onOpenCompare },
+    { title: 'Hồ sơ', full: 'Hồ sơ tài liệu', hue: 'lecture', Icon: FileSearch, go: () => onOpenProfile(shown[0] ? String(shown[0].id) : '') },
+    { title: 'Mâu thuẫn', full: 'Kiểm tra mâu thuẫn', hue: 'contract', Icon: GitCompareArrows, go: onOpenConsistency },
+    { title: 'So sánh', full: 'So sánh phiên bản', hue: 'software_spec', Icon: FileDiff, go: onOpenCompare },
   ];
 
   const more = (d: DocumentInfo) => <Menu label={`Thao tác với ${d.source_file}`} className="lx-ic" align="end" items={[{ label: 'Hồ sơ', icon: <FileSearch size={17} />, onSelect: () => onOpenProfile(String(d.id)) }, { label: 'Hỏi', icon: <MessageSquare size={17} />, onSelect: () => ask(d) }]}><MoreVertical size={18} /></Menu>;
@@ -156,7 +152,8 @@ export const LibraryView: React.FC<Props> = ({ docs, loading = false, workspaceI
           <h1 className="sr">Thư viện tài liệu</h1>
           <label className="lx-find"><span aria-hidden="true"><Search size={18} /></span><input value={q} onChange={e => setQ(e.target.value)} placeholder="Tìm tài liệu…" aria-label="Tìm theo tên tài liệu" /></label>
           <section aria-label="Thêm tài liệu">
-            <h2>Thêm tài liệu</h2>
+            <div className="lx-top"><h2>Thêm tài liệu</h2><span className="lx-tools" role="group" aria-label="Công cụ">
+              {tools.map(({ title, full, hue, Icon, go }) => <button key={title} type="button" className="lx-tool" aria-label={full} title={full} onClick={go}><span className="lx-tile" style={hueOf(hue)} aria-hidden="true"><Icon size={14} /></span>{title}</button>)}</span></div>
             <div className="lx-3">
               <button type="button" className="lx-card lx-src is-main" onClick={() => fileRef.current?.click()} disabled={uploading}><span className="lx-src-i">{uploading ? <i className="spin is-dark" /> : <Upload size={20} />}</span><b>{uploading ? 'Đang nạp…' : 'Tải tệp lên'}</b><small>PDF, Word, Excel, ảnh</small></button>
               {remoteImportEnabled && <button type="button" className="lx-card lx-src" onClick={() => setDriveOpen(true)} disabled={uploading}><span className="lx-src-i"><DriveLogo size={21} /></span><b>Google Drive</b><small>Chọn từ ổ của bạn</small></button>}
@@ -207,23 +204,25 @@ export const LibraryView: React.FC<Props> = ({ docs, loading = false, workspaceI
           </section>
         </div>
 
-        <aside className="lx-side" aria-label="Tình trạng và công cụ">
+        <aside className="lx-side" aria-label="Tình trạng kho">
           <section className="lx-health hx2" aria-label="Sức khỏe kho tài liệu">
-            <header><h2>Sức khỏe kho</h2>
-              {docs.length > 0 && (healthError ? <button type="button" className="hx2-go" onClick={() => setHealthTry(n => n + 1)}>Không kiểm tra được. Thử lại</button>
-                : h?.attention ? <button type="button" className="hx2-pill is-warn" onClick={() => setIssuesOpen(true)}>{h.attention}/{docs.length} cần xem<ArrowUpRight size={14} /></button>
-                : <span className={`hx2-pill is-${h ? 'ok' : 'idle'}`} role="status">{!h ? 'Đang kiểm tra…' : <><CheckCircle2 size={14} />Ổn định</>}</span>)}</header>
-            <Gauge total={docs.length} warn={h ? Math.max(0, h.attention - failed) : 0} bad={h ? failed : 0} state={!docs.length || h ? 'ready' : healthError ? 'error' : 'wait'} />
-            <ul className="lx-leg">{stats.map(({ n, label, tone, Icon }) => <li key={label} className={n ? `is-${tone}` : ''}><span className="lx-dot" aria-hidden="true"><Icon size={16} /></span>{label}<b>{!docs.length ? 0 : n === null ? (healthError ? '–' : '…') : n}</b></li>)}</ul>
+            <Gauge total={docs.length} warn={list.length - bad} bad={bad} state={!docs.length || h ? 'ready' : healthError ? 'error' : 'wait'} />
+            {docs.length > 0 && (healthError ? <button type="button" className="hx2-go" onClick={() => setHealthTry(n => n + 1)}>Không kiểm tra được. Thử lại</button>
+              : !h ? <span className="hx2-pill is-idle" role="status">Đang kiểm tra…</span>
+              : !list.length ? <p className="lx-fine" role="status"><CheckCircle2 size={18} />Mọi tài liệu đều dùng tốt</p> : <ul className="lx-leg" role="status">
+                <li className="is-ok"><span className="lx-dot" aria-hidden="true"><CheckCircle2 size={17} /></span><span>Dùng tốt<small>AI đọc được</small></span><b>{docs.length - list.length}</b></li>
+                {list.length > bad && <li className="is-warn"><span className="lx-dot" aria-hidden="true"><AlertTriangle size={17} /></span><span>Nên xem lại<small>Vẫn hỏi được</small></span><b>{list.length - bad}</b></li>}
+                {bad > 0 && <li className="is-bad"><span className="lx-dot" aria-hidden="true"><XCircle size={17} /></span><span>Không đọc được<small>AI chưa dùng được</small></span><b>{bad}</b></li>}
+              </ul>)}
           </section>
-          <section className="lx-tools" aria-label="Công cụ"><h2>Công cụ</h2>
-            {tools.map(({ title, note, hue, Icon, go }) => <button key={title} type="button" className="lx-tool" onClick={go}>
-              <span className="lx-tile" style={hueOf(hue)} aria-hidden="true"><Icon size={18} /></span><span><b>{title}</b><small>{note}</small></span><ChevronRight size={17} aria-hidden="true" /></button>)}
-          </section>
+          {list.length > 0 && <section className="lx-todo" aria-label="Tài liệu cần xem">
+            <header><h2>Cần xem</h2><button type="button" onClick={() => setIssuesOpen(true)}>{list.length > 3 ? `Tất cả ${list.length}` : 'Chi tiết'}<ChevronRight size={15} /></button></header>
+            <ul>{list.slice(0, 3).map(t => <li key={t.id}><button type="button" onClick={() => onOpenProfile(t.id)}><FileIcon name={t.name} size={24} /><span><b>{titleOf(t.name)}</b><small className={t.bad ? 'is-bad' : ''}>{t.text}</small></span></button></li>)}</ul>
+          </section>}
         </aside>
       </div>
 
-      {issuesOpen && h && createPortal(<StudioModal labelId="lx-issues" title="Tài liệu cần xem" subtitle={`${h.attention} trong ${docs.length} tài liệu`} icon={<AlertTriangle size={18} />} onClose={() => setIssuesOpen(false)}>
+      {issuesOpen && h && createPortal(<StudioModal labelId="lx-issues" title="Tài liệu cần xem" subtitle={`${list.length} trong ${docs.length} tài liệu`} icon={<AlertTriangle size={18} />} onClose={() => setIssuesOpen(false)}>
         <div className="lx-issues"><ul className="hx2-list">
           {dups.map(d => <li key={d.key} className="hx2-row">
             <span className="hx2-tag is-dup"><Copy size={13} />Trùng</span>

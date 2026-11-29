@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { libraryHealth } from '../src/studio/utils/libraryHealth.ts';
+import { libraryHealth, troubles } from '../src/studio/utils/libraryHealth.ts';
 
 const doc = (id, o = {}) => ({ id, name: `${id}.pdf`, failed: false, typed: true, ...o });
 const q = (docs, duplicates = []) => ({ docs: docs.map(([source_id, ...issues]) => ({ source_id, source_name: source_id, issues })), duplicates });
@@ -53,4 +53,14 @@ test('cùng mẫu khác số liệu không phải bản trùng', () => {
   const near = { level: 'medium', code: 'near_duplicate_docs', message: 'x' };
   const h = libraryHealth(q([['a', near], ['b', near]], [pair('a', 'b', { numbers_differ: true })]), [doc('a'), doc('b')]);
   assert.deepEqual([h.attention, h.duplicates.length, h.template], [0, 0, 2]);
+});
+
+test('mỗi tài liệu một câu dễ hiểu, lỗi nặng đứng trước, số khớp với số cần xem', () => {
+  const docs = [doc('a'), doc('b'), doc('c'), doc('d', { failed: true }), doc('e', { typed: false }), doc('ok')];
+  const near = { level: 'medium', code: 'near_duplicate_docs', message: 'Có đoạn gần như trùng hoàn toàn với: a.pdf, b.pdf' };
+  const h = libraryHealth(q([['c', near], ['d', { level: 'high', code: 'no_text', message: 'không có chữ' }]], [{ a: 'a', b: 'b', a_id: 'a', b_id: 'b', score: 1 }]), docs);
+  const t = troubles(h, docs);
+  assert.deepEqual(t.map(x => [x.id, x.bad, x.text]), [
+    ['d', true, 'Không đọc được, hãy tải lại'], ['a', false, 'Giống b'], ['b', false, 'Giống a'], ['c', false, 'Có đoạn giống a và 1 tệp'], ['e', false, 'Chưa rõ loại tài liệu']]);
+  assert.equal(t.length, h.attention);
 });
