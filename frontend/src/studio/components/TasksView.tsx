@@ -1,13 +1,14 @@
 // Việc cần làm (đợt 6 + đợt 10): chỉ hiện khi đang mở một tổ chức. Đơn từ và duyệt theo cấp, thông báo của tổ chức.
 // Kiểm tra theo quy định dùng kỹ năng sẵn có (Ai duyệt, Kiểm tra điều kiện); kết luận do luật, người có thẩm quyền quyết định.
 import React, { useEffect, useState } from 'react';
-import { BellRing, CheckCheck, FilePlus2, Inbox, RefreshCw, Send, ShieldCheck, Undo2 } from 'lucide-react';
+import { CheckCheck, FilePlus2, Inbox, Send, ShoppingCart, Plane, FileText, ShieldCheck, Undo2 } from 'lucide-react';
 import {
   createRequest, decideRequest, requestApprovers, getNotifications, listRequests, markNotificationsRead, OrgNotification, OrgRequest, runSkill, withdrawRequest, checkConditions,
 } from '../services/api';
 import { suggestLevel } from '../utils/approverLevel';
 
 const LEAVE_QUESTION = 'Đơn nghỉ phép này có đủ điều kiện theo nội quy và quy định của đơn vị không: thời hạn gửi đơn trước bao nhiêu ngày, số ngày nghỉ, thâm niên, bàn giao công việc, mùa hạn chế nghỉ?';
+import { hue } from './library/LibraryParts';
 import '../styles/pages-2b.css';
 
 const KIND: Record<string, string> = { leave: 'Nghỉ phép', purchase: 'Mua sắm, tạm ứng', other: 'Khác' };
@@ -21,7 +22,7 @@ type Props = {
   onOpenOrg: () => void; noteText: (n: OrgNotification) => string;
 };
 
-export const TasksView: React.FC<Props> = ({ spaceId, spaceName, docIds, levelName, onOpenOrg, noteText }) => {
+export const TasksView: React.FC<Props> = ({ spaceId, docIds, levelName, onOpenOrg, noteText }) => {
   const [items, setItems] = useState<OrgNotification[] | null>(null);
   const [reqs, setReqs] = useState<{ mine: OrgRequest[]; to_me: OrgRequest[] } | null>(null);
   const [error, setError] = useState('');
@@ -84,27 +85,31 @@ export const TasksView: React.FC<Props> = ({ spaceId, spaceName, docIds, levelNa
     try { await withdrawRequest(spaceId, r.request_id); load(); } catch (e: any) { setError(e.message); }
   };
 
+  const at = (v: string) => new Date(v).toLocaleString('vi-VN', { hour: '2-digit', minute: '2-digit', day: '2-digit', month: '2-digit' });
   const row = (r: OrgRequest, approve = false) => {
-    const st = STATUS[r.status];
-    return <li key={r.request_id} className="req-row">
+    const st = STATUS[r.status], Icon = r.kind === 'leave' ? Plane : r.kind === 'purchase' ? ShoppingCart : FileText;
+    return <li key={r.request_id} className={`req-row is-${st.tone}`}>
+      <span className="lx-tile" style={hue(r.kind === 'leave' ? 'teal' : r.kind === 'purchase' ? 'amber' : 'slate')} aria-hidden="true"><Icon size={17} /></span>
       <div className="req-main">
-        <span className={`req-st is-${st.tone}`}>{st.text}</span>
         <b>{r.title}</b>
-        <small>{KIND[r.kind]}{r.days != null ? ` · ${r.days} ngày` : ''} · {levelName[r.approver_level]} duyệt{!r.mine ? ` · ${r.requester}` : ''}</small>
+        <small>{KIND[r.kind]}{r.days != null ? `, ${r.days} ngày` : ''}{!r.mine ? `, từ ${r.requester}` : ''}</small>
         {r.details && <p>{r.details}</p>}
-        {(r.check_result?.approver || r.check_result?.overall) && <p className="req-check"><ShieldCheck size={13} />
+        {(r.check_result?.approver || r.check_result?.overall) && <p className="req-check"><ShieldCheck size={15} />
           {r.check_result.approver && <>Theo quy định: {r.check_result.approver} duyệt. </>}
           {r.check_result.overall && <>Điều kiện: {r.check_result.overall === 'ELIGIBLE' ? 'đạt' : r.check_result.overall === 'NOT_ELIGIBLE' ? 'không đạt' : 'chưa đủ dữ kiện'}.</>}</p>}
-        <ol className="req-hist">{r.history.map((h, i) => <li key={i}>{ACTION[h.action] ?? h.action} · {h.by} · {new Date(h.at).toLocaleString('vi-VN')}{h.note ? ` · “${h.note}”` : ''}</li>)}</ol>
+        {/* chặng đường của đơn: các bước đã qua, còn chờ thì thêm bước cấp duyệt */}
+        <ol className="req-hist">{r.history.map((h, i) => <li key={i} className={`is-${h.action.toLowerCase()}`}><b>{ACTION[h.action] ?? h.action}</b><small>{h.by}, {at(h.at)}</small>{h.note && <small>“{h.note}”</small>}</li>)}
+          {r.status === 'PENDING' && <li className="is-wait"><b>Chờ duyệt</b><small>{levelName[r.approver_level]}</small></li>}</ol>
       </div>
-      <div className="req-acts">
+      <span className={`req-st is-${st.tone}`}>{st.text}</span>
+      {((approve && r.can_decide) || (r.mine && r.status === 'PENDING')) && <div className="req-acts">
         {approve && r.can_decide && <>
           <input aria-label={`Ghi chú cho đơn ${r.title}`} placeholder="Ghi chú (không bắt buộc)" value={notes[r.request_id] || ''}
             onChange={e => setNotes(n => ({ ...n, [r.request_id]: e.target.value }))} />
-          <button className="btn btn-dark is-sm" disabled={busy === r.request_id} onClick={() => decide(r, 'APPROVED')}>Duyệt</button>
-          <button className="btn btn-ghost is-sm" disabled={busy === r.request_id} onClick={() => decide(r, 'REJECTED')}>Từ chối</button></>}
-        {r.mine && r.status === 'PENDING' && <button className="btn btn-ghost is-sm" onClick={() => withdraw(r)}><Undo2 size={14} />Rút đơn</button>}
-      </div>
+          <button className="rz-open" disabled={busy === r.request_id} onClick={() => decide(r, 'REJECTED')}>Từ chối</button>
+          <button className="rz-cta" disabled={busy === r.request_id} onClick={() => decide(r, 'APPROVED')}>Duyệt</button></>}
+        {r.mine && r.status === 'PENDING' && <button className="rz-open" onClick={() => withdraw(r)}><Undo2 size={15} />Rút đơn</button>}
+      </div>}
     </li>;
   };
   const pendingToMe = (reqs?.to_me ?? []).filter(r => r.can_decide);
@@ -112,18 +117,9 @@ export const TasksView: React.FC<Props> = ({ spaceId, spaceName, docIds, levelNa
 
   return (
     <div className="tsk-root">
-      <div className="sav-summary-strip">
-        <p className="sav-summary-text">
-          Đơn từ, duyệt theo cấp và thông báo trong <b>{spaceName ?? 'tổ chức'}</b>. Kết quả kiểm tra là gợi ý theo quy định; người có thẩm quyền quyết định cuối cùng.
-        </p>
-        <button type="button" className="rh-subtle-btn" onClick={load}>
-          <RefreshCw size={14} aria-hidden="true" />
-          <span>Tải lại</span>
-        </button>
-      </div>
       {error && <p className="note is-error" role="alert">{error}</p>}
       <div className="tsk-cols">
-        <section className="rh-sheet tsk-card">
+        <section className="rz-card tsk-card">
           {reqs && pendingToMe.length === 0 && reqs.mine.length === 0 && handled.length === 0 ? <div className="tsk-empty">
             <h3><Inbox size={16} />Chưa có đơn nào</h3>
             <p>Đơn bạn gửi và đơn chờ bạn duyệt sẽ hiện ở đây. Một đơn đi qua:</p>
@@ -133,18 +129,18 @@ export const TasksView: React.FC<Props> = ({ spaceId, spaceName, docIds, levelNa
               <li><Send size={16} /><b>Người duyệt nhận thông báo</b><small>{levelName.MANAGER} hoặc {levelName.EXECUTIVE} duyệt hay từ chối, có ghi chú</small></li>
             </ul>
           </div> : <>
-          <header><h3><Inbox size={16} />Chờ tôi duyệt {pendingToMe.length > 0 && <span className="og-count is-alert">{pendingToMe.length}</span>}</h3></header>
+          <header><h3>Chờ tôi duyệt {pendingToMe.length > 0 && <span className="og-count is-alert">{pendingToMe.length}</span>}</h3></header>
           {reqs && pendingToMe.length === 0 && <p className="lib-empty">Không có đơn nào chờ bạn duyệt.</p>}
           <ul className="req-list">{pendingToMe.map(r => row(r, true))}</ul>
-          <header><h3><Send size={16} />Đơn tôi đã gửi</h3></header>
+          <header><h3>Đơn tôi đã gửi</h3></header>
           {reqs && reqs.mine.length === 0 && <p className="lib-empty">Bạn chưa gửi đơn nào.</p>}
           <ul className="req-list">{(reqs?.mine ?? []).map(r => row(r))}</ul>
-          {handled.length > 0 && <><header><h3><CheckCheck size={16} />Đơn đã xử lý</h3></header>
+          {handled.length > 0 && <><header><h3>Đơn đã xử lý</h3></header>
             <ul className="req-list">{handled.slice(0, 10).map(r => row(r))}</ul></>}</>}
         </section>
 
-        <section className="rh-sheet tsk-card req-form">
-          <header><h3><FilePlus2 size={16} />Tạo đơn</h3></header>
+        <section className="rz-card tsk-card req-form">
+          <header><h3>Tạo đơn</h3></header>
           <label>Loại đơn<select value={form.kind} onChange={e => setForm({ ...form, kind: e.target.value })}>
             {Object.entries(KIND).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></label>
           <label>Tiêu đề<input value={form.title} onChange={e => setForm({ ...form, title: e.target.value })} placeholder="Ví dụ: Xin nghỉ phép từ 2/12" /></label>
@@ -170,11 +166,12 @@ export const TasksView: React.FC<Props> = ({ spaceId, spaceName, docIds, levelNa
             {form.level === 'MANAGER' ? ` Hãy chọn ${levelName.EXECUTIVE}.` : ' Thêm người vào cấp này ở trang Tổ chức (chủ tổ chức làm được).'}
             <button type="button" className="dp-link" onClick={onOpenOrg}>Mở trang Tổ chức</button></p>}
           <button type="button" className="btn rh-btn-primary" disabled={!form.title.trim() || !form.level || busy === 'send' || noApprover} onClick={submit}><Send size={15} />Gửi đơn</button>
+          <small className="req-hint">Kết quả kiểm tra là gợi ý theo quy định, người có thẩm quyền quyết định cuối cùng.</small>
         </section>
       </div>
 
-      <section className="rh-sheet tsk-card">
-        <header><h3><BellRing size={16} />Thông báo {unread.length > 0 && <span className="og-count is-alert">{unread.length}</span>}</h3>
+      <section className="rz-card tsk-card">
+        <header><h3>Thông báo {unread.length > 0 && <span className="og-count is-alert">{unread.length}</span>}</h3>
           {unread.length > 0 && <button className="btn btn-ghost is-sm" onClick={readAll}><CheckCheck size={14} />Đánh dấu đã đọc</button>}</header>
         {items && items.length === 0 && <p className="lib-empty">Không có thông báo.</p>}
         {items && items.length > 0 && <ul className="tsk-list">{items.slice(0, 30).map(n => <li key={n.notification_id} className={n.read ? '' : 'is-new'}>

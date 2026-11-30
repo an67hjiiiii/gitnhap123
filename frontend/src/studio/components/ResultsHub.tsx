@@ -1,24 +1,14 @@
 // Kết quả & công việc: trạm làm việc hợp nhất 3 tab — Đã lưu, Cần xem xét, Đơn từ.
 // Thông báo vẫn đi qua đầu mối tập trung tại trang Thông báo.
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import {
-  Archive,
-  ArrowUpRight,
-  Bell,
-  CheckCircle2,
-  ClipboardList,
-  FilePlus2,
-  FileWarning,
-  GitCompareArrows,
-  Inbox,
-  ListChecks,
-  RefreshCw,
-  Send,
-  ShieldCheck,
-} from 'lucide-react';
+import { Archive, ArrowUpRight, CheckCircle2, ClipboardList, FilePlus2, FileWarning, GitCompareArrows, ListChecks, RefreshCw, Send, ShieldCheck } from 'lucide-react';
 import { getNotifications, libraryQuality, realIssues, listRequests, OrgNotification, OrgRequest } from '../services/api';
 import type { NavigationTab } from '../types';
+import { hue } from './library/LibraryParts';
 import '../styles/results-hub.css';
+import '../styles/library-2026.css';
+import '../styles/skills-2026.css';
+import '../styles/results-2026.css';
 
 export type HubTab = 'saved' | 'review' | 'requests';
 type ReviewKind = 'approval' | 'quality' | 'watch';
@@ -33,9 +23,12 @@ type Review = {
 
 const REVIEW_META: Record<ReviewKind, { label: string; hue: string; Icon: typeof ClipboardList }> = {
   approval: { label: 'Chờ duyệt', hue: 'violet', Icon: ClipboardList },
-  quality: { label: 'Chất lượng tài liệu', hue: 'amber', Icon: FileWarning },
-  watch: { label: 'Tài liệu mới', hue: 'green', Icon: GitCompareArrows },
+  quality: { label: 'Tài liệu cần xem', hue: 'orange', Icon: FileWarning },
+  watch: { label: 'Tài liệu mới', hue: 'teal', Icon: GitCompareArrows },
 };
+
+// thẻ đã có tên tệp và nút hành động, chỉ giữ phần nội dung của thông báo
+const tidy = (v: string) => { const t = v.replace(/^Tài liệu mới "[^"]+": /, '').replace(/, mở Kiểm tra mâu thuẫn để xác nhận/, '').trim(); return t.charAt(0).toUpperCase() + t.slice(1); };
 
 export const ResultsHub: React.FC<{
   tab: HubTab;
@@ -47,7 +40,6 @@ export const ResultsHub: React.FC<{
   requests?: React.ReactNode;
 }> = ({ tab, onTab, spaceId, onGo, noteText, saved, requests }) => {
   const [review, setReview] = useState<Review[] | null>(null);
-  const [reviewFilter, setReviewFilter] = useState<'' | ReviewKind>('');
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState('');
   const noteTextRef = useRef(noteText);
@@ -147,230 +139,72 @@ export const ResultsHub: React.FC<{
     return map;
   }, [review]);
 
-  const visibleReview = useMemo(() => {
-    if (!review) return [];
-    return reviewFilter ? review.filter((r) => r.kind === reviewFilter) : review;
-  }, [review, reviewFilter]);
-
-  const TABS: { id: HubTab; label: string; Icon: typeof Archive; count?: number }[] = [
-    { id: 'saved', label: 'Đã lưu', Icon: Archive },
-    { id: 'review', label: 'Cần xem xét', Icon: ListChecks, count: review?.length },
-    { id: 'requests', label: 'Đơn từ', Icon: ClipboardList },
+  const TABS: { id: HubTab; label: string; hint: string; hue: string; Icon: typeof Archive; count?: number }[] = [
+    { id: 'saved', label: 'Đã lưu', hint: 'Kết quả AI của bạn', hue: 'green', Icon: Archive },
+    { id: 'review', label: 'Cần xem xét', hint: 'Việc đang chờ bạn', hue: 'orange', Icon: ListChecks, count: review?.length },
+    { id: 'requests', label: 'Đơn từ', hint: 'Gửi và duyệt đơn', hue: 'violet', Icon: ClipboardList, count: reviewCounts.approval },
   ];
-
-  const reviewKindsPresent = (['approval', 'quality', 'watch'] as ReviewKind[]).filter(
-    (k) => reviewCounts[k] > 0,
-  );
+  const lanes = (['approval', 'watch', 'quality'] as ReviewKind[]).filter((k) => reviewCounts[k] > 0);
+  const open = (r: Review) => (r.kind === 'approval' ? onTab('requests') : onGo(r.go));
 
   return (
-    <div className="rh">
-      <div className="rh-wrap">
-        <header className="rh-hero">
-          <div className="rh-hero-copy">
-            <h1>Kết quả &amp; công việc</h1>
-            <p>
-              Mở lại báo cáo AI đã lưu, rà soát cảnh báo tài liệu và xử lý đơn từ trong một nơi duy nhất.
-            </p>
-          </div>
-          <div className="rh-nav-bar">
-            <nav className="rh-tabs" role="tablist" aria-label="Kết quả và công việc">
-              {TABS.map((t) => (
-                <button
-                  key={t.id}
-                  type="button"
-                  role="tab"
-                  aria-selected={tab === t.id}
-                  className={tab === t.id ? 'is-on' : ''}
-                  onClick={() => onTab(t.id)}
-                >
-                  <t.Icon size={15} aria-hidden="true" />
-                  <span>{t.label}</span>
-                  {t.count ? <em>{t.count}</em> : null}
-                </button>
-              ))}
-            </nav>
-            <button
-              type="button"
-              className="rh-notif-link"
-              onClick={() => onGo('notifications')}
-              title="Mở trung tâm Thông báo tập trung"
-            >
-              <Bell size={15} aria-hidden="true" />
-              <span>Thông báo</span>
+    <div className="rz">
+      <div className="rz-wrap">
+        <h1 className="rz-h">Kết quả &amp; công việc</h1>
+        <nav className="rz-tabs" role="tablist" aria-label="Kết quả và công việc">
+          {TABS.map((t) => (
+            <button key={t.id} type="button" role="tab" aria-selected={tab === t.id} aria-controls="rz-body" onClick={() => onTab(t.id)}>
+              <span className="lx-tile" style={hue(t.hue)} aria-hidden="true"><t.Icon size={18} /></span>
+              <span className="rz-tab-t"><b>{t.label}</b><small>{t.hint}</small></span>
+              {t.count ? <em aria-label={`${t.count} mục`}>{t.count}</em> : null}
             </button>
-          </div>
-        </header>
+          ))}
+        </nav>
+        <div id="rz-body" className={`rz-folder is-${tab}`} role="tabpanel">
+          {error && <p className="note is-error" role="alert">{error}</p>}
+          {tab === 'saved' && saved}
 
-        {error && (
-          <p className="note is-error rh-alert" role="alert">
-            {error}
-          </p>
-        )}
-
-        {tab === 'saved' && <div className="rh-panel-body">{saved}</div>}
-
-        {tab === 'requests' && (
-          <div className="rh-panel-body">
-            {requests ?? (
-              <section className="rh-sheet rh-org-empty" aria-label="Đơn từ tổ chức">
-                <div className="rh-org-empty-top">
-                  <span className="rh-empty-badge" aria-hidden="true">
-                    <Inbox size={22} />
-                  </span>
-                  <div>
-                    <h2>Đơn từ hoạt động trong không gian tổ chức</h2>
-                    <p>
-                      Chuyển sang một không gian tổ chức ở góc trên bên phải, hoặc tạo/tham gia tổ chức để gửi và duyệt đơn theo cấp.
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    className="btn rh-btn-primary"
-                    onClick={() => onGo('organization')}
-                  >
-                    Mở trang Tổ chức
-                    <ArrowUpRight size={15} aria-hidden="true" />
-                  </button>
-                </div>
-                <ol className="rh-org-steps">
-                  <li>
-                    <span className="rh-step-ico" aria-hidden="true">
-                      <FilePlus2 size={16} />
-                    </span>
-                    <div>
-                      <b>Tạo đơn nhanh</b>
-                      <small>Nghỉ phép, mua sắm, tạm ứng hoặc đề xuất nội bộ.</small>
-                    </div>
-                  </li>
-                  <li>
-                    <span className="rh-step-ico" aria-hidden="true">
-                      <ShieldCheck size={16} />
-                    </span>
-                    <div>
-                      <b>Đối chiếu nội quy bằng AI</b>
-                      <small>Tự gợi ý cấp duyệt và kiểm tra điều kiện từ tài liệu tổ chức.</small>
-                    </div>
-                  </li>
-                  <li>
-                    <span className="rh-step-ico" aria-hidden="true">
-                      <Send size={16} />
-                    </span>
-                    <div>
-                      <b>Phê duyệt minh bạch</b>
-                      <small>Gửi thông báo trực tiếp tới cấp quản lý và lưu lịch sử duyệt.</small>
-                    </div>
-                  </li>
-                </ol>
-              </section>
-            )}
-          </div>
-        )}
-
-        {tab === 'review' && (
-          <section className="rh-panel-body rh-sheet" aria-label="Cần xem xét">
-            <div className="rh-sheet-bar">
-              <div className="rh-sheet-summary">
-                <h2>Cần xem xét</h2>
-                <p>
-                  {review === null
-                    ? 'Đang kiểm tra đơn chờ duyệt và tình trạng kho tài liệu…'
-                    : review.length === 0
-                      ? 'Mọi tài liệu và đơn từ đều đang ở trạng thái ổn định.'
-                      : `${review.length} mục cần bạn kiểm tra hoặc xử lý.`}
-                </p>
-              </div>
-              <button
-                type="button"
-                className="rh-subtle-btn"
-                onClick={() => loadReview(true)}
-                disabled={refreshing}
-                aria-label="Tải lại danh sách cần xem xét"
-              >
-                <RefreshCw size={14} className={refreshing ? 'is-spinning' : ''} aria-hidden="true" />
-                <span>Tải lại</span>
-              </button>
-            </div>
-
-            {review && reviewKindsPresent.length > 1 && (
-              <nav className="sav-kinds rh-review-filters" aria-label="Lọc mục cần xem xét">
-                <button
-                  type="button"
-                  className={!reviewFilter ? 'is-on' : ''}
-                  aria-pressed={!reviewFilter}
-                  onClick={() => setReviewFilter('')}
-                >
-                  Tất cả <em>{review.length}</em>
-                </button>
-                {reviewKindsPresent.map((k) => (
-                  <button
-                    key={k}
-                    type="button"
-                    className={reviewFilter === k ? 'is-on' : ''}
-                    aria-pressed={reviewFilter === k}
-                    onClick={() => setReviewFilter(reviewFilter === k ? '' : k)}
-                  >
-                    {REVIEW_META[k].label} <em>{reviewCounts[k]}</em>
-                  </button>
+          {tab === 'requests' && (requests ?? (
+            <section className="rz-org" aria-label="Đơn từ tổ chức">
+              <h2>Đơn từ dùng trong không gian tổ chức</h2>
+              <p>Chọn một tổ chức ở góc trên bên phải, hoặc tạo và tham gia tổ chức để gửi, duyệt đơn.</p>
+              <ol>
+                {([['Tạo đơn', 'Nghỉ phép, mua sắm, tạm ứng', FilePlus2], ['Đối chiếu nội quy', 'AI gợi ý cấp duyệt và điều kiện', ShieldCheck], ['Duyệt theo cấp', 'Người duyệt nhận thông báo, có lịch sử', Send]] as const).map(([a, b, I], i) => (
+                  <li key={a}><span className="lx-tile" style={hue(['blue', 'teal', 'violet'][i])} aria-hidden="true"><I size={18} /></span><b>{a}</b><small>{b}</small></li>
                 ))}
-              </nav>
-            )}
+              </ol>
+              <button type="button" className="rz-cta" onClick={() => onGo('organization')}>Mở trang Tổ chức<ArrowUpRight size={17} /></button>
+            </section>
+          ))}
 
-            {review === null ? (
-              <ul className="sav-skel rh-skel-pad" aria-hidden="true">
-                <li />
-                <li />
-                <li />
-              </ul>
-            ) : visibleReview.length === 0 ? (
-              <div className="rh-empty-inline">
-                <span className="rh-empty-badge is-ok" aria-hidden="true">
-                  <CheckCircle2 size={22} />
-                </span>
-                <h3>Không có mục nào cần xem xét</h3>
-                <p>
-                  Đơn chờ duyệt, tài liệu nghi trùng lặp hoặc có vấn đề trích xuất sẽ tự động xuất hiện tại đây.
-                </p>
-                <div className="rh-empty-acts">
-                  <button type="button" className="rh-subtle-btn" onClick={() => onTab('saved')}>
-                    Xem kết quả đã lưu
-                  </button>
-                  <button type="button" className="rh-subtle-btn" onClick={() => onGo('library')}>
-                    Mở kho Tài liệu
-                  </button>
-                </div>
-              </div>
-            ) : (
-              <ul className="rh-rows">
-                {visibleReview.map((r) => {
-                  const meta = REVIEW_META[r.kind];
-                  const Icon = meta.Icon;
-                  return (
-                    <li key={r.id} className={`rh-row is-${r.kind}`} data-hue={meta.hue}>
-                      <span className="rh-row-ico" aria-hidden="true">
-                        <Icon size={17} />
-                      </span>
-                      <div className="rh-row-main">
-                        <div className="rh-row-head">
-                          <b title={r.title}>{r.title}</b>
-                          <span className="sav-tag">{meta.label}</span>
-                        </div>
-                        <small className="rh-row-detail">{r.detail}</small>
-                      </div>
-                      <button
-                        type="button"
-                        className="sav-open-btn"
-                        onClick={() => (r.kind === 'approval' ? onTab('requests') : onGo(r.go))}
-                      >
-                        <span>{r.action}</span>
-                        <ArrowUpRight size={14} aria-hidden="true" />
-                      </button>
-                    </li>
-                  );
-                })}
-              </ul>
-            )}
-          </section>
-        )}
+          {tab === 'review' && (
+            <section className="rz-review" aria-label="Cần xem xét">
+              <header>
+                <h2>{review === null ? 'Đang kiểm tra kho và đơn từ…' : review.length ? `${review.length} mục cần bạn xem` : 'Không còn việc nào chờ bạn'}</h2>
+                <button type="button" className="rz-open" onClick={() => loadReview(true)} disabled={refreshing}><RefreshCw size={16} className={refreshing ? 'is-spinning' : ''} aria-hidden="true" />Tải lại</button>
+              </header>
+              {review === null ? <div className="rz-skel" aria-hidden="true"><i /><i /><i /></div>
+                : review.length === 0 ? (
+                  <div className="rz-empty"><span className="rz-ok" aria-hidden="true"><CheckCircle2 size={30} /></span><b>Mọi thứ đã ổn</b>
+                    <p>Đơn chờ duyệt, tài liệu trùng hoặc có vấn đề sẽ hiện ở đây.</p>
+                    <button type="button" className="rz-open" onClick={() => onGo('library')}>Mở Tài liệu</button></div>
+                ) : (
+                  <div className="rz-lanes">{lanes.map((k) => {
+                    const { label, hue: h, Icon } = REVIEW_META[k];
+                    return (
+                      <section key={k} aria-label={label}>
+                        <header><span className="lx-tile" style={hue(h)} aria-hidden="true"><Icon size={16} /></span><h3>{label}</h3><em>{reviewCounts[k]}</em></header>
+                        <ul>{review.filter((r) => r.kind === k).map((r) => (
+                          <li key={r.id}><b title={r.title}>{r.title.replace(/^Đơn chờ bạn duyệt: /, '').replace(/^Tài liệu mới "(.+)"$/, '$1')}</b><small>{r.kind === 'watch' ? tidy(r.detail) : r.detail}</small>
+                            <button type="button" className="rz-open" onClick={() => open(r)}>{r.action}</button></li>
+                        ))}</ul>
+                      </section>
+                    );
+                  })}</div>
+                )}
+            </section>
+          )}
+        </div>
       </div>
     </div>
   );

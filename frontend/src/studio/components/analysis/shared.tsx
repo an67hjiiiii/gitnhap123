@@ -7,7 +7,7 @@ import { getChunk, getDocuments, listReports, SavedReport } from '../../services
 import { Check, FileText, FolderOpen } from 'lucide-react';
 import { StudioModal } from '../StudioModal';
 
-export type Doc = { id?: number | string; source_file: string; chunks_count?: number };
+export type Doc = { id?: number | string; source_file: string; chunks_count?: number; doc_type?: string | null };
 export const docId = (d: Doc) => String(d.id ?? '');
 export const baseName = (name: string) => name.replace(/\.[^.]+$/, '') || 'tai-lieu';
 export const chunkLabel = (id: string, name?: string) =>

@@ -21,8 +21,8 @@ test('ResultsHub không đưa noteText vào dependency của loadReview (tránh 
 
 test('SavedResultsView không gắn onClick lên thẻ li lồng button', () => {
   const src = fs.readFileSync(path.join(STUDIO_DIR, 'components', 'SavedResultsView.tsx'), 'utf8');
-  assert.match(src, /<button[\s\S]*className="sav-row-main"/);
-  assert.doesNotMatch(src, /<li[\s\S]{0,220}onClick=/);
+  assert.match(src, /<button[\s\S]*className="rz-row-main"/);
+  assert.doesNotMatch(src, /<li\b[^>]*\bonClick=/);
 });
 
 test('ForgotPasswordPage kết nối API thật thay vì thông báo giả', () => {

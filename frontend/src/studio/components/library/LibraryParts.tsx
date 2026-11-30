@@ -11,10 +11,11 @@ const HUE: Record<string, [string, string, string]> = {
   orange: ['#ffdcb5', '#ffb562', '#e2772a'], green: ['#b7f5cb', '#62e392', '#1ca451'], violet: ['#cfc9fb', '#9c90f5', '#5b4bd0'], slate: ['#dbe4ef', '#a3b4c9', '#5b7089'],
 };
 const OF: Record<string, string> = { lecture: 'blue', software_spec: 'teal', contract: 'pink', quotation: 'green', regulation: 'violet', internal_rules: 'violet', internal_policy: 'orange', legal_doc: 'pink', transcript: 'teal', minutes: 'amber', report: 'amber' };
-export const hueOf = (type: string) => {
-  const [a, b, c] = HUE[OF[type] ?? 'slate'];
+export const hue = (name: string) => {
+  const [a, b, c] = HUE[name] ?? HUE.slate;
   return { '--h1': a, '--h2': b, '--h3': c } as React.CSSProperties;
 };
+export const hueOf = (type: string) => hue(OF[type] ?? 'slate');
 export const typeLabel = (t: string) => DOC_TYPES[t] ?? 'Chưa phân loại';
 export const titleOf = (name: string) => name.replace(/\.[a-z0-9]{1,5}$/i, '');
 
