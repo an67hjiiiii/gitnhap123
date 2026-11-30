@@ -1,5 +1,6 @@
 // Pháp lý · Rà soát hợp đồng: kiểm các nội dung chủ yếu theo Điều 398 BLDS 2015 (+ thực hành soạn thảo) và tìm điều khoản
 // rủi ro; điều khoản rủi ro phải trích được nguyên văn trong hợp đồng, nếu không thì bị bỏ.
+import { RunBar, useRun } from './useRun';
 import React, { useEffect, useRef, useState } from 'react';
 import { AlertCircle, AlertTriangle, ChevronDown, Download, FileText, Square } from 'lucide-react';
 import { checkRequirement, ContractRisk, contractCriteria, contractRisks, TraceRequirement, TraceResult } from '../../services/api';
@@ -32,6 +33,8 @@ export const ContractReview: React.FC<{ docs: Doc[] }> = ({ docs }) => {
     }
     await riskJob; setRunning(false);
   };
+  const saved = useRun({ tool: 'legal_admin:contract', ready: !running && !!risks && Object.keys(results).length > 0, title: `Rà soát: ${name.replace(/\.[^.]+$/, '')}`, state: { contract, results, risks }, ids: [contract].filter(Boolean),
+    restore: s => { setContract(s.contract); setResults(s.results); setRisks(s.risks); } });
   const groups = [...new Set(criteria.map(c => c.group ?? ''))];
   const exportMd = () => download(`ra-soat-hop-dong-${name.replace(/\.[^.]+$/, '')}.md`, [`# Rà soát hợp đồng: ${name}`, '',
     ...groups.flatMap(g => [`## ${g}`, ...criteria.filter(c => c.group === g).map(c => { const r = results[c.req_id]; return `- [${r ? ST[r.status][0] : 'Chưa kiểm'}] ${c.title}${r?.missing_points.length ? ` — còn thiếu: ${r.missing_points.join('; ')}` : ''}`; }), '']),
@@ -74,6 +77,7 @@ export const ContractReview: React.FC<{ docs: Doc[] }> = ({ docs }) => {
           </section>
         </div>}
         {!running && done > 0 && <div className="tv-actions is-end"><button className="btn btn-ghost" onClick={exportMd}><Download size={15} />Xuất biên bản rà soát</button></div>}
+        <RunBar run={saved} tool="legal_admin:contract" />
       </div>
       {viewer.modal}
     </main>

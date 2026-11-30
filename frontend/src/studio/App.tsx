@@ -16,6 +16,7 @@ import React, { useState, useEffect, useRef, lazy, Suspense } from 'react';
 import { Routes, Route, Navigate, Link, useLocation, useNavigate } from 'react-router-dom';
 import { Wrench } from 'lucide-react';
 import { PageBoundary } from '../PageBoundary';
+import type { SavedReport } from './services/api';
 import { REPORT_TOOL, setPendingReport } from './utils/pendingReport';
 import { Topbar } from './components/Topbar';
 import { Header } from './components/Header';
@@ -156,9 +157,13 @@ function DashboardWorkspace({
   const [historyOpen, setHistoryOpen] = useState(false);
   // thẻ So sánh trong chat → trang So sánh phiên bản với đúng cặp tài liệu
   const [comparePair, setComparePair] = useState<{ old: string; new: string } | null>(null);
+  // việc cần xem xét → đúng tài liệu ở trang Tài liệu, đúng hai tệp ở trang Mâu thuẫn
+  const [libraryFind, setLibraryFind] = useState('');
+  const [conflictIds, setConflictIds] = useState<string[]>([]);
+  useEffect(() => { if (activeTab !== 'library') setLibraryFind(''); if (activeTab !== 'consistency') setConflictIds([]); }, [activeTab]);
   const [composerReportId, setComposerReportId] = useState<string | null>(null);
   const [hubTab, setHubTab] = useState<HubTab>('saved');
-  const [toolTarget, setToolTarget] = useState<{ pack: string; id: string } | null>(null);
+  const [toolTarget, setToolTarget] = useState<{ pack: string; id: string; seed?: string; key?: number } | null>(null);
   useEffect(() => { if (activeTab !== 'toolkit') setToolTarget(null); }, [activeTab]);
   const [memoryOpen, setMemoryOpen] = useState(false);
   const [memoryRev, setMemoryRev] = useState(0);
@@ -167,7 +172,7 @@ function DashboardWorkspace({
     window.addEventListener('oq-open-compare', on);
     // lối đi chung từ thẻ kỹ năng / lệnh "/" sang một trang hoặc một kỹ năng trong danh mục
     const go = (e: Event) => { const d = (e as CustomEvent).detail; if (typeof d === 'string') setActiveTab(d as NavigationTab); };
-    const tool = (e: Event) => { const d = (e as CustomEvent).detail; if (d?.pack && d?.id) { setToolTarget({ pack: d.pack, id: d.id }); setActiveTab('toolkit'); } };
+    const tool = (e: Event) => { const d = (e as CustomEvent).detail; if (d?.pack && d?.id) { setToolTarget({ pack: d.pack, id: d.id, seed: d.seed, key: Date.now() }); setActiveTab('toolkit'); } };
     const openMem = () => { if (user) setMemoryOpen(true); };
     window.addEventListener('oq-go', go); window.addEventListener('oq-open-tool', tool); window.addEventListener('oq-open-memory', openMem);
     return () => { window.removeEventListener('oq-open-compare', on); window.removeEventListener('oq-go', go); window.removeEventListener('oq-open-tool', tool); window.removeEventListener('oq-open-memory', openMem); };
@@ -517,6 +522,19 @@ function DashboardWorkspace({
     </div>
   );
 
+  // mở lại một kết quả đã lưu đúng công cụ và đúng bản (trang Kết quả, cột phải trang Kỹ năng)
+  const openReport = (tab: NavigationTab, r: SavedReport) => {
+    // hồ sơ, sơ đồ tư duy: tên báo cáo là tên tệp → mở đúng tài liệu đó; so sánh: mở lại đúng cặp; soạn thảo AI: mở lại bản nháp
+    const doc = (r.kind === 'doc_profile' || r.kind === 'mindmap') ? documents.find(d => d.source_file === r.title) : undefined;
+    if (doc) setProfileSource(String(doc.id));
+    if (r.kind === 'composer') setComposerReportId(r.report_id);
+    if (r.kind === 'compare') getReport(r.report_id).then(x => { if (x.payload?.old?.source_id) setComparePair({ old: x.payload.old.source_id, new: x.payload.new.source_id }); }).catch(() => undefined);
+    setPendingReport(r.report_id, r.kind, r.tool);
+    const at = r.kind === 'skill' && r.tool ? { pack: r.tool.split(':')[0], id: r.tool.split(':')[1] } : REPORT_TOOL[r.kind];
+    if (at) setToolTarget({ ...at, key: Date.now() });
+    setActiveTab(tab);
+  };
+
   const shortName = (raw?: string | null) => {
     const cleaned = (raw ?? '').replace(/\([^)]*\)/g, ' ').replace(/\s+/g, ' ').trim();
     return cleaned ? cleaned.split(' ').slice(-1)[0] : undefined;
@@ -598,7 +616,7 @@ function DashboardWorkspace({
         {activeTab === 'overview' && <OverviewView health={health} userName={user?.full_name} actions={overviewActions} />}
         {activeTab === 'documents' && <DocumentProfileView key={`doc-${currentWorkspaceId}-${profileSource}`} docs={documents} initialSourceId={profileSource || undefined}
           onAsk={(q, sourceId, sourceName) => { setActiveConversationId(null); setPrefill({ text: q, key: Date.now(), sourceId, sourceName }); setActiveTab('orchestration'); }} />}
-        {activeTab === 'library' && <LibraryView docs={documents} loading={health === null} workspaceId={currentWorkspaceId} onUploadFile={async f => { await handleUpload(f); }}
+        {activeTab === 'library' && <LibraryView key={`lib-${libraryFind}`} initialFind={libraryFind} docs={documents} loading={health === null} workspaceId={currentWorkspaceId} onUploadFile={async f => { await handleUpload(f); }}
           onImportRemote={handleImportRemote}
           onRefreshDocs={refreshState}
           remoteImportEnabled={health?.remote_import_enabled !== false}
@@ -608,19 +626,15 @@ function DashboardWorkspace({
           onAsk={(sourceId, name, question) => { setActiveConversationId(null); setPrefill({ text: question ?? `Nội dung chính của tài liệu ${name} là gì?`, key: Date.now(), sourceId, sourceName: name }); setActiveTab('orchestration'); }} />}
         {(activeTab === 'results' || activeTab === 'tasks') && <ResultsHub key={`rh-${currentWorkspaceId}`} tab={activeTab === 'tasks' ? 'requests' : hubTab}
           onTab={t => { setHubTab(t); setActiveTab('results'); }} spaceId={inOrg ? String(currentWorkspaceId) : undefined} onGo={setActiveTab}
-          noteText={n => orgNoteText(n, orgTerms(workspaces.find(w => w.id === n.space_id) ?? currentWs))}
-          saved={<SavedResultsView onOpen={(tab, r) => {
-            // hồ sơ, sơ đồ tư duy: tên báo cáo là tên tệp → mở đúng tài liệu đó; so sánh: mở lại đúng cặp; soạn thảo AI: mở lại bản nháp
-            const doc = (r.kind === 'doc_profile' || r.kind === 'mindmap') ? documents.find(d => d.source_file === r.title) : undefined;
-            if (doc) setProfileSource(String(doc.id));
-            if (r.kind === 'composer') setComposerReportId(r.report_id);
-            if (r.kind === 'compare') getReport(r.report_id).then(x => { if (x.payload?.old?.source_id) setComparePair({ old: x.payload.old.source_id, new: x.payload.new.source_id }); }).catch(() => undefined);
-            setPendingReport(r.report_id, r.kind);
-            if (REPORT_TOOL[r.kind]) setToolTarget({ ...REPORT_TOOL[r.kind] });
-            setActiveTab(tab);
-          }} onGo={setActiveTab} />}
-          requests={currentWs?.kind === 'org' ? <TasksView spaceId={String(currentWorkspaceId)} spaceName={currentWs.name}
-            noteText={n => orgNoteText(n, orgTerms(currentWs))} onOpenOrg={() => setActiveTab('organization')}
+          onOpenItem={item => {
+            const [a, b] = item.source_ids;
+            if (item.kind === 'conflict') { setConflictIds([a, b]); setActiveTab('consistency'); }
+            else if (item.kind === 'quality') { setLibraryFind(documents.find(d => String(d.id) === a)?.source_file ?? item.title); setActiveTab('library'); }
+            else { setComparePair({ old: a, new: b }); setActiveTab('compare'); }
+          }}
+          saved={<SavedResultsView onOpen={openReport} onGo={setActiveTab} />}
+          requests={currentWs?.kind === 'org' ? <TasksView spaceId={String(currentWorkspaceId)} 
+            onOpenOrg={() => setActiveTab('organization')}
             docIds={documents.map(d => String(d.id))} levelName={{ MANAGER: orgTerms(currentWs).level.MANAGER, EXECUTIVE: orgTerms(currentWs).level.EXECUTIVE }} /> : undefined} />}
         {activeTab === 'settings' && user && <SettingsView user={user} theme={theme} onThemeChange={t => changeTheme(t)}
           onChangeAvatar={() => window.dispatchEvent(new Event('oq-open-avatar'))} onOpenMemory={() => setMemoryOpen(true)} memoryRev={memoryRev}
@@ -630,11 +644,11 @@ function DashboardWorkspace({
         </Suspense></PageBoundary>
         {officeMounted && <div className="office3d-keep" hidden={activeTab !== 'office'}><PageBoundary><Suspense fallback={<div className="office3d-page office3d-loading">Đang dựng văn phòng…</div>}><OfficeView docs={documents} workspaceName={currentWs?.name} domainPack={currentWs?.domain_pack} /></Suspense></PageBoundary></div>}
         <PageBoundary key={`b-${activeTab}`}><Suspense fallback={<div className="page-loading" role="status">Đang mở trang…</div>}>
-        {activeTab === 'toolkit' && <ToolkitView key={`tk-${currentWorkspaceId}`} pack={currentWs?.domain_pack} workspaceId={currentWorkspaceId} docs={documents} initialTool={toolTarget} onGo={setActiveTab}
+        {activeTab === 'toolkit' && <ToolkitView key={`tk-${currentWorkspaceId}`} pack={currentWs?.domain_pack} workspaceId={currentWorkspaceId} docs={documents} initialTool={toolTarget} onGo={setActiveTab} onOpenReport={r => openReport(r.kind === 'compare' ? 'compare' : 'toolkit', r)}
           onAsk={q => { setActiveConversationId(null); setPrefill({ text: q, key: Date.now() }); setActiveTab('orchestration'); }} />}
         {activeTab === 'notifications' && user && <NotificationsView workspaces={workspaces} onGo={setActiveTab} onOrgChanged={() => { void refreshState(); }} />}
         {activeTab === 'compare' && <CompareView key={`cmp-${currentWorkspaceId}`} docs={documents} workspaceId={currentWorkspaceId} initial={comparePair} />}
-        {activeTab === 'consistency' && <ConsistencyView key={`cons-${currentWorkspaceId}`} workspaceId={currentWorkspaceId} docs={documents} />}
+        {activeTab === 'consistency' && <ConsistencyView key={`cons-${currentWorkspaceId}`} workspaceId={currentWorkspaceId} docs={documents} initialIds={conflictIds} />}
         {activeTab === 'rating' && <BlindRatingView />}
         {activeTab === 'evaluation' && <EvaluationView key={`eval-${currentWorkspaceId}`} docs={documents} />}
         {activeTab === 'benchmarks' && <div className="st-legacy"><BenchmarkLab resultsMap={resultsMap} telemetryLogs={telemetryLogs} onRefreshTelemetry={refreshTelemetry} onRunAblation={handleRunAblation} isAblationRunning={isAblationRunning} /></div>}

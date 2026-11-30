@@ -1,5 +1,6 @@
 // Pháp lý · Hiệu lực văn bản: đọc số hiệu, ngày ban hành, ngày có hiệu lực, văn bản bị thay thế trong kho bằng luật
 // nhận dạng cố định (không dùng mô hình), nên kết quả tức thì và lặp lại được.
+import { RunBar, useRun } from './useRun';
 import React, { useState } from 'react';
 import { AlertCircle, Download, Scale } from 'lucide-react';
 import { documentValidity, DocValidity } from '../../services/api';
@@ -21,6 +22,7 @@ export const DocumentValidity: React.FC<{ docs: Doc[] }> = ({ docs }) => {
     setBusy(true); setError(null);
     try { setResult(await documentValidity(ids)); } catch (e: any) { setError(e.message); } finally { setBusy(false); }
   };
+  const saved = useRun({ tool: 'legal_admin:validity', ready: !!result && !busy, title: `Hiệu lực ${result?.documents.length ?? 0} văn bản`, state: { result }, ids, restore: (s, src) => { setPicked(new Set(src)); setResult(s.result); } });
   const exportCsv = () => result && download('hieu-luc-van-ban.csv', '﻿' + [['Tài liệu', 'Số hiệu', 'Loại', 'Ngày ban hành', 'Ngày hiệu lực', 'Tình trạng', 'Ghi chú', 'Thay thế/bãi bỏ', 'Dẫn chiếu'].map(csvCell).join(','),
     ...result.documents.map(d => [d.source_name, d.number ?? '', d.kind, vnDate(d.issued), vnDate(d.effective), STATUS[d.status][0], d.status_note, d.replaces.join('; '), d.references.join('; ')].map(csvCell).join(','))].join('\r\n'), 'text/csv;charset=utf-8');
   const count = (s: DocValidity['status']) => result?.documents.filter(d => d.status === s).length ?? 0;
@@ -47,6 +49,7 @@ export const DocumentValidity: React.FC<{ docs: Doc[] }> = ({ docs }) => {
           <p className="is-muted">Đọc theo mẫu trình bày văn bản (“Số: …”, “có hiệu lực từ ngày …”, “thay thế …”) và đối chiếu với ngày hôm nay ({vnDate(result.today)}); chỉ biết văn bản bị thay thế khi văn bản thay thế cũng nằm trong kho.</p>
           <div className="tv-actions is-end"><button className="btn btn-ghost" onClick={exportCsv}><Download size={15} />Xuất CSV</button></div>
         </section>}
+        <RunBar run={saved} tool="legal_admin:validity" />
       </div>
     </main>
   );

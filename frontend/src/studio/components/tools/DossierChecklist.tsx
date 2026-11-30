@@ -1,6 +1,7 @@
 // Pháp lý · Hồ sơ thủ tục: giấy tờ cần nộp (người dùng đánh dấu đã có -> biết còn thiếu gì), các bước, thời hạn, lệ phí.
 // Mỗi mục có trích dẫn; mục không có căn cứ đã bị máy chủ bỏ.
 import { skillSeed } from '../../utils/skillSeed';
+import { RunBar, useRun } from './useRun';
 import React, { useState } from 'react';
 import { AlertCircle, CheckCircle2, ClipboardList, Download, FolderCheck } from 'lucide-react';
 import { extractProcedure, ProcedureResult } from '../../services/api';
@@ -21,6 +22,8 @@ export const DossierChecklist: React.FC<{ docs: Doc[] }> = ({ docs }) => {
     try { setResult(await extractProcedure(topic.trim(), ids)); } catch (e: any) { setError(e.message); } finally { setBusy(false); }
   };
   const docsList = result?.documents ?? [];
+  const saved = useRun({ tool: 'legal_admin:dossier', ready: !!result, title: `Hồ sơ: ${topic.trim()}`, state: { topic, result, have: [...have] }, ids,
+    restore: (s, src) => { setPicked(new Set(src)); setTopic(s.topic); setResult(s.result); setHave(new Set(s.have)); } });
   const missing = docsList.filter((_, i) => !have.has(i));
   const exportMd = () => result && download('ho-so-thu-tuc.md', [`# Hồ sơ: ${topic}`, '', '## Giấy tờ cần nộp', ...docsList.map((d, i) => `- [${have.has(i) ? 'x' : ' '}] ${d.name}`),
     '', '## Các bước', ...result.steps.map(s => `${s.order}. ${s.action}${s.actor ? ` — ${s.actor}` : ''}${s.deadline ? ` (thời hạn: ${s.deadline})` : ''}`),
@@ -56,6 +59,7 @@ export const DossierChecklist: React.FC<{ docs: Doc[] }> = ({ docs }) => {
           <Meta r={result} what="mục" />
           <div className="tv-actions is-end"><button className="btn btn-ghost" onClick={exportMd}><Download size={15} />Xuất danh mục</button></div>
         </>}
+        <RunBar run={saved} tool="legal_admin:dossier" seed={topic} />
       </div>
       {viewer.modal}
     </main>

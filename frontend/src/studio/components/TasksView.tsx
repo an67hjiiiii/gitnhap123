@@ -1,11 +1,12 @@
-// Việc cần làm (đợt 6 + đợt 10): chỉ hiện khi đang mở một tổ chức. Đơn từ và duyệt theo cấp, thông báo của tổ chức.
+// Đơn từ: chỉ hiện khi đang mở một tổ chức. Gửi và duyệt theo cấp; thông báo nằm ở trang Thông báo.
 // Kiểm tra theo quy định dùng kỹ năng sẵn có (Ai duyệt, Kiểm tra điều kiện); kết luận do luật, người có thẩm quyền quyết định.
 import React, { useEffect, useState } from 'react';
 import { CheckCheck, FilePlus2, Inbox, Send, ShoppingCart, Plane, FileText, ShieldCheck, Undo2 } from 'lucide-react';
 import {
-  createRequest, decideRequest, requestApprovers, getNotifications, listRequests, markNotificationsRead, OrgNotification, OrgRequest, runSkill, withdrawRequest, checkConditions,
+  createRequest, decideRequest, requestApprovers, listRequests, OrgRequest, runSkill, withdrawRequest, checkConditions,
 } from '../services/api';
 import { suggestLevel } from '../utils/approverLevel';
+import { clearRequestDraft, peekRequestDraft } from '../utils/requestDraft';
 
 const LEAVE_QUESTION = 'Đơn nghỉ phép này có đủ điều kiện theo nội quy và quy định của đơn vị không: thời hạn gửi đơn trước bao nhiêu ngày, số ngày nghỉ, thâm niên, bàn giao công việc, mùa hạn chế nghỉ?';
 import { hue } from './library/LibraryParts';
@@ -18,16 +19,16 @@ const STATUS: Record<string, { text: string; tone: string }> = {
 const ACTION: Record<string, string> = { SUBMITTED: 'Gửi đơn', APPROVED: 'Duyệt', REJECTED: 'Từ chối', WITHDRAWN: 'Rút đơn' };
 
 type Props = {
-  spaceId: string; spaceName?: string; docIds: string[]; levelName: { MANAGER: string; EXECUTIVE: string };
-  onOpenOrg: () => void; noteText: (n: OrgNotification) => string;
+  spaceId: string; docIds: string[]; levelName: { MANAGER: string; EXECUTIVE: string };
+  onOpenOrg: () => void;
 };
 
-export const TasksView: React.FC<Props> = ({ spaceId, docIds, levelName, onOpenOrg, noteText }) => {
-  const [items, setItems] = useState<OrgNotification[] | null>(null);
+export const TasksView: React.FC<Props> = ({ spaceId, docIds, levelName, onOpenOrg }) => {
   const [reqs, setReqs] = useState<{ mine: OrgRequest[]; to_me: OrgRequest[] } | null>(null);
   const [error, setError] = useState('');
-  const [form, setForm] = useState({ kind: 'leave', title: '', details: '', days: '', level: '' as '' | 'MANAGER' | 'EXECUTIVE' });
-  const [check, setCheck] = useState<Record<string, any> | null>(null);
+  const [form, setForm] = useState(() => { const d = peekRequestDraft(); return { kind: d?.kind ?? 'leave', title: d?.title ?? '', details: d?.details ?? '', days: d?.days ?? '', level: (d ? suggestLevel(d.check.approver) ?? '' : '') as '' | 'MANAGER' | 'EXECUTIVE' }; });
+  const [check, setCheck] = useState<Record<string, any> | null>(() => peekRequestDraft()?.check ?? null);
+  useEffect(() => clearRequestDraft, []);
   const [busy, setBusy] = useState('');
   const [notes, setNotes] = useState<Record<string, string>>({});
   // P1-4: cấp duyệt đã chọn có ai khác duyệt được không (người duy nhất ở cấp đó tự gửi thì đơn treo)
@@ -39,12 +40,9 @@ export const TasksView: React.FC<Props> = ({ spaceId, docIds, levelName, onOpenO
 
   const load = () => {
     setError('');
-    getNotifications().then(r => setItems(r.items.filter(n => !n.space_id || n.space_id === spaceId))).catch(e => setError(e.message));
     listRequests(spaceId).then(setReqs).catch(e => setError(e.message));
   };
   useEffect(load, [spaceId]);
-  const unread = (items ?? []).filter(n => !n.read);
-  const readAll = async () => { await markNotificationsRead(unread.map(n => n.notification_id)); load(); };
   const askText = () => [form.title, form.details, form.days ? `${form.days} ngày` : ''].filter(Boolean).join('. ');
 
   const runCheck = async () => {
@@ -169,15 +167,6 @@ export const TasksView: React.FC<Props> = ({ spaceId, docIds, levelName, onOpenO
           <small className="req-hint">Kết quả kiểm tra là gợi ý theo quy định, người có thẩm quyền quyết định cuối cùng.</small>
         </section>
       </div>
-
-      <section className="rz-card tsk-card">
-        <header><h3>Thông báo {unread.length > 0 && <span className="og-count is-alert">{unread.length}</span>}</h3>
-          {unread.length > 0 && <button className="btn btn-ghost is-sm" onClick={readAll}><CheckCheck size={14} />Đánh dấu đã đọc</button>}</header>
-        {items && items.length === 0 && <p className="lib-empty">Không có thông báo.</p>}
-        {items && items.length > 0 && <ul className="tsk-list">{items.slice(0, 30).map(n => <li key={n.notification_id} className={n.read ? '' : 'is-new'}>
-          <b>{noteText(n)}</b><time>{new Date(n.created_at).toLocaleString('vi-VN')}</time></li>)}</ul>}
-        <button className="btn btn-ghost is-sm tsk-org" onClick={onOpenOrg}>Duyệt thành viên mới ở trang Tổ chức</button>
-      </section>
     </div>
   );
 };

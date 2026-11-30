@@ -1,6 +1,7 @@
 // Trang Chất lượng yêu cầu: soát từng yêu cầu (FR, NFR, UC...) theo các đặc tính của ISO/IEC/IEEE 29148 bằng luật xác định
 // (cùng tài liệu luôn cho cùng kết quả, chỉ rõ cụm chữ vi phạm). Nút "Đề xuất viết lại" mới gọi mô hình cục bộ; mô hình bị cấm
 // tự đặt con số, chỗ thiếu số để [cần xác định: ...], và số nào mô hình tự thêm được tô đỏ để người dùng soát.
+import { RunBar, useRun } from './tools/useRun';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, CheckCircle2, ChevronDown, Download, Highlighter, Info, LayoutGrid, Layers, ListChecks, Save, Sparkles, SpellCheck, XCircle } from 'lucide-react';
 import { ProfilePreview, useProfileMotion } from './profile/ProfileParts';
@@ -41,7 +42,7 @@ export function ReqQualityView({ workspaceId, docs }: { workspaceId: number | st
 
   useEffect(() => {
     if (sourceId || !pickable.length) return;
-    setSourceId(docId(pickable.find(d => REQ_DOC.test(d.source_file)) ?? pickable[0]));
+    setSourceId(docId(pickable.find(d => docs.length === 1 && docId(d) === docId(docs[0])) ?? pickable.find(d => REQ_DOC.test(d.source_file)) ?? pickable[0]));
   }, [pickable]);
 
   const run = async () => {
@@ -50,14 +51,14 @@ export function ReqQualityView({ workspaceId, docs }: { workspaceId: number | st
     try { const r = await reviewRequirements(sourceId); setResult(r); setFilter(r.requirements.some(x => x.issues.length) ? 'problems' : 'all'); } catch (e: any) { setError(e.message); } finally { setBusy(false); }
   };
   const load = async (id: string) => {
-    try { const r = await getReport(id); setResult(r.payload.result); setRewrites(r.payload.rewrites || {}); setNotice(`Đã mở báo cáo "${r.title}".`); } catch (e: any) { setError(e.message); }
+    try { const r = await getReport(id); auto.adopt(id); setResult(r.payload.result); setRewrites(r.payload.rewrites || {}); setNotice(`Đã mở báo cáo "${r.title}".`); } catch (e: any) { setError(e.message); }
   };
+  const auto = useRun({ tool: 'software:req_quality', kind: 'req_quality', ready: !!result && !busy, title: `Chất lượng yêu cầu · ${result ? baseName(result.source_name) : ''}`, workspaceId,
+    state: {}, payload: { source_id: sourceId, result, rewrites: Object.fromEntries(Object.entries(rewrites).filter(([, v]) => typeof v === 'object')) } });
   const save = async () => {
     if (!result) return;
-    const done = Object.fromEntries(Object.entries(rewrites).filter(([, v]) => typeof v === 'object'));
     try {
-      if (canSaveReports()) await saveReport({ kind: 'req_quality', title: `Chất lượng yêu cầu · ${baseName(result.source_name)}`, workspace_id: String(workspaceId),
-        payload: { result, rewrites: done } });
+      await auto.saveNow();
       setNotice('Đã lưu báo cáo.'); void refreshSaved();
     } catch (e: any) { setError(e.message); }
   };
@@ -203,6 +204,7 @@ export function ReqQualityView({ workspaceId, docs }: { workspaceId: number | st
               </div>}
           </section>
         </>)}
+        <RunBar run={auto} tool="software:req_quality" />
       </div>
     </main>
   );

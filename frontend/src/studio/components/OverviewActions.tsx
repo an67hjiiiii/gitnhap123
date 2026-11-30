@@ -2,7 +2,7 @@
 // Mỗi thẻ dẫn tới đúng chỗ xử lý; số lấy từ máy chủ; không có gì thì thẻ nói rõ "không có", không bịa.
 import React, { useEffect, useState } from 'react';
 import { ArrowRight, ClipboardList, FileWarning, GitCompareArrows, MessageSquareText } from 'lucide-react';
-import { getNotifications, libraryQuality, listRequests, realIssues } from '../services/api';
+import { listRequests, listWorkItems } from '../services/api';
 import type { NavigationTab } from '../types';
 import { serverDate } from '../utils/time';
 
@@ -18,8 +18,9 @@ export const OverviewActions: React.FC<{ recent: Conv[]; spaceId?: string; works
   const [watch, setWatch] = useState<number | null>(null);
   useEffect(() => {
     let alive = true;
-    libraryQuality().then(q => alive && setIssues(new Set([...q.docs.filter(d => realIssues(q, d).length > 0).map(d => d.source_id), ...q.duplicates.filter(p => !p.numbers_differ).flatMap(p => [p.a_id, p.b_id])]).size)).catch(() => alive && setIssues(null));
-    getNotifications().then(r => alive && setWatch(r.items.filter(n => n.kind === 'doc_watch' && !n.read).length)).catch(() => alive && setWatch(null));
+    listWorkItems().then(w => { if (!alive) return; const docs = (k: string[]) => new Set(w.open.filter(i => k.includes(i.kind)).flatMap(i => i.source_ids)).size;
+      setIssues(docs(['quality', 'duplicate'])); setWatch(w.open.filter(i => i.kind === 'replace' || i.kind === 'conflict').length); })
+      .catch(() => { if (alive) { setIssues(null); setWatch(null); } });
     if (spaceId) listRequests(spaceId).then(r => alive && setPending(r.to_me.filter(x => x.status === 'PENDING' && x.can_decide).length)).catch(() => alive && setPending(null));
     else setPending(null);
     return () => { alive = false; };
@@ -41,8 +42,8 @@ export const OverviewActions: React.FC<{ recent: Conv[]; spaceId?: string; works
         pending === null ? 'Chưa tải được.' : pending ? `${pending} đơn đang chờ.` : 'Không có đơn nào chờ bạn.',
         'Mở Đơn từ', () => onGo('tasks'), !pending)}
       {card('watch', GitCompareArrows, watch ? 'teal' : 'green', 'Tài liệu mới thay bản cũ',
-        watch === null ? 'Chưa tải được.' : watch ? `${watch} thông báo chưa xem: bản mới thay thế hoặc mâu thuẫn với tài liệu cũ.` : 'Không có thông báo mới.',
-        'So sánh phiên bản', () => onGo(watch ? 'results' : 'compare'), !watch)}
+        watch === null ? 'Chưa tải được.' : watch ? `${watch} việc: bản mới thay thế hoặc nghi mâu thuẫn với tài liệu khác.` : 'Không có việc nào.',
+        watch ? 'Xem việc cần làm' : 'So sánh phiên bản', () => onGo(watch ? 'results' : 'compare'), !watch)}
     </section>
   );
 };

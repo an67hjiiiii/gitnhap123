@@ -76,3 +76,19 @@
   .st-app .tk .sk-crumb{padding:10px 14px}.st-app .sk-crumb .tk-switch{margin:0;flex:1 0 100%}.st-app .sk-crumb .tk-switch button{min-height:44px}.st-app .tk .sk-backbtn{width:44px;height:44px}}
 .sk-pre .sp-chain span{padding:6px;font-size:11px;letter-spacing:-.01em}.sk-pre .sp-chain i{min-width:3px}
 @media (min-width:1280px) and (min-height:860px){.sk-pre{height:236px;padding:24px 16px 0}.sk-pre .sp{zoom:.92}.sk-side{min-height:min(694px,calc(100dvh - 172px))}}
+
+/* lần gần nhất ở cột xem trước; dải "đã tự lưu, làm gì tiếp" dưới kết quả mọi kỹ năng */
+.st-app main.sk .sk-last{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:10px;width:100%;min-height:36px;margin-top:3px;padding:5px 12px;border:0;border-radius:12px;background:var(--x-s2);color:var(--x-ink);text-align:left;font-size:13px}
+.st-app main.sk .sk-last:hover{background:var(--x-on);color:var(--x-a)}
+.sk-last span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.sk-last small{color:var(--x-m);font-size:12px}
+.rb{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px 20px;margin-top:18px;padding:12px 14px 12px 18px;border-radius:18px;background:var(--surface,#fff);box-shadow:0 0 0 1px rgba(20,60,120,.08),0 14px 26px -22px rgba(20,50,100,.5)}
+.st-app .rb .rb-s{display:flex;align-items:center;gap:10px;margin:0;font-size:13.5px;font-weight:500;color:var(--text)}
+.rb-s.is-saved svg{color:#1c9a5e}.rb-s.is-error svg{color:#d4434f}
+.st-app .rb .rb-s button{padding:4px 6px;border:0;background:transparent;color:#1d66c9;font:inherit;font-weight:600;cursor:pointer}
+.rb-n{display:flex;flex-wrap:wrap;gap:8px}
+.st-app .rb .rb-b{display:inline-flex;align-items:center;gap:8px;height:40px;padding:0 15px;border:0;border-radius:13px;background:rgba(29,102,201,.08);color:#1d66c9;font:inherit;font-size:13.5px;font-weight:600;cursor:pointer}
+.st-app .rb .rb-b:hover{background:rgba(29,102,201,.15)}
+.st-app .rb .rb-b.is-main{background:linear-gradient(180deg,#3580e6,#1d66c9);color:#fff}
+.st-app .rb button:focus-visible{outline:2px solid #1d66c9;outline-offset:2px}
+.st-app[data-theme="dark"] .rb :is(.rb-b:not(.is-main),.rb-s button){color:#8fbcf7}.st-app[data-theme="dark"] .rb{box-shadow:0 0 0 1px rgba(255,255,255,.08)}
+@media (max-width:767px){.st-app .rb .rb-b{height:44px}}

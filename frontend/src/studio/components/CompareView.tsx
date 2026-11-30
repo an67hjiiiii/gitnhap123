@@ -1,5 +1,6 @@
 // So sánh phiên bản (Đợt 4): chọn hai tài liệu, đối chiếu theo Chương/Điều/Khoản bằng mã, lọc loại thay đổi,
 // xem song song có tô chỗ khác, mở nguồn, xuất Word/Excel, lưu vào Kết quả. Không gọi mô hình; quyền kiểm ở máy chủ.
+import { RunBar, useRun } from './tools/useRun';
 import React, { useEffect, useMemo, useState } from 'react';
 import { AlertTriangle, ArrowLeftRight, Archive, BookOpen, CheckCircle2, ChevronDown, FileDown, FilePlus2, FileSpreadsheet, Filter, GitCompareArrows, Info, Sparkles } from 'lucide-react';
 import { FileIcon } from './FileIcon';
@@ -53,9 +54,10 @@ export const CompareView: React.FC<{ docs: Doc[]; workspaceId?: number | string;
   const base = result ? `so-sanh_${result.old.source_name.replace(/\.\w+$/, '')}_${result.new.source_name.replace(/\.\w+$/, '')}`.slice(0, 80) : 'so-sanh';
   const word = async () => { if (!result) return; try { saveBlob(`${base}.docx`, await exportDocx(compareMarkdown(result.old.source_name, result.new.source_name, result.items))); } catch (e: any) { setError(e.message); } };
   const csv = () => { if (result) saveBlob(`${base}.csv`, new Blob([compareCsv(result.items)], { type: 'text/csv;charset=utf-8' })); };
+  const auto = useRun({ tool: 'legal_admin:compare', kind: 'compare', ready: !!result && !busy, title: result ? `${result.old.source_name} → ${result.new.source_name}` : '', workspaceId, state: {}, payload: { ...result } });
   const save = async () => {
     if (!result) return;
-    try { await saveReport({ kind: 'compare', title: `${result.old.source_name} → ${result.new.source_name}`, workspace_id: workspaceId ? String(workspaceId) : null, payload: result }); setSaved('Đã lưu vào Kết quả'); }
+    try { await auto.saveNow(); setSaved('Đã lưu vào Kết quả'); }
     catch (e: any) { setError(e.message); }
   };
 
@@ -139,6 +141,7 @@ export const CompareView: React.FC<{ docs: Doc[]; workspaceId?: number | string;
           </div>
           <p className="cv-note"><Info size={14} />Văn bản không có "Điều N" thì so theo tiêu đề mục. Chưa hỗ trợ bảng biểu và văn bản scan chưa nhận dạng chữ.</p>
         </section>}
+        <RunBar run={auto} tool="legal_admin:compare" />
       </div>
       {reader && <DocumentReader sourceId={reader.id} sourceName={reader.name} onClose={() => setReader(null)} />}
     </main>

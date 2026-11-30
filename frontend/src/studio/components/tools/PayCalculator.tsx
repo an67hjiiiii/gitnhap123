@@ -1,5 +1,8 @@
 // Nhân sự · Tính phép năm và tiền làm thêm giờ: hệ số lấy từ nội quy (có trích dẫn, sửa được) -> nhập nhân viên
 // -> máy chủ tính bằng công thức cố định; thiếu hệ số thì để trống kèm lý do, không giả định.
+import { RunBar, useRun } from './useRun';
+import { skillSeed } from '../../utils/skillSeed';
+import { parseSay } from '../../utils/say';
 import React, { useState } from 'react';
 import { AlertCircle, Calculator, Download, FileSpreadsheet, Plus, Sparkles, Trash2 } from 'lucide-react';
 import { computePay, extractPayRates, parseTable, PayRow } from '../../services/api';
@@ -32,7 +35,7 @@ export const PayCalculator: React.FC<{ docs: Doc[] }> = ({ docs }) => {
   const [rates, setRates] = useState<Record<string, string>>({});
   const [cites, setCites] = useState<Record<string, string>>({});
   const [meta, setMeta] = useState<any>(null);
-  const [emps, setEmps] = useState<Emp[]>([blank()]);
+  const [emps, setEmps] = useState<Emp[]>(() => { const s = parseSay(skillSeed()), e = blank(); if (s.months) e.months = s.months; else if (s.years) e.months = String(Number(s.years) * 12 || ''); if (s.hours) e[s.dayType === 'holiday' ? 'holiday_hours' : s.dayType === 'rest' ? 'rest_hours' : 'weekday_hours'] = s.hours; return [e]; });
   const [rows, setRows] = useState<PayRow[] | null>(null);
   const [busy, setBusy] = useState('');
   const [error, setError] = useState<string | null>(null);
@@ -69,6 +72,8 @@ export const PayCalculator: React.FC<{ docs: Doc[] }> = ({ docs }) => {
       setRows(r.employees);
     } catch (e: any) { setError(e.message); } finally { setBusy(''); }
   };
+  const saved = useRun({ tool: 'business_hr:pay', ready: !!rows, title: `Phép, làm thêm: ${emps.length} nhân viên`, state: { rates, cites, meta, emps, rows }, ids,
+    restore: (s, src) => { setPicked(new Set(src)); setRates(s.rates); setCites(s.cites); setMeta(s.meta); setEmps(s.emps); setRows(s.rows); } });
   const exportCsv = () => rows && download('phep-nam-lam-them.csv', '﻿' + [['Nhân viên', 'Ngày phép năm', 'Phép còn lại', 'Giờ làm thêm', 'Tiền làm thêm (đ)', 'Ghi chú'].map(csvCell).join(','),
     ...rows.map(r => [r.name, r.leave_days ?? '', r.leave_left ?? '', r.overtime_hours, r.overtime_pay ?? '', r.notes.join(' ')].map(csvCell).join(','))].join('\r\n'), 'text/csv;charset=utf-8');
 
@@ -114,6 +119,7 @@ export const PayCalculator: React.FC<{ docs: Doc[] }> = ({ docs }) => {
           <p className="is-muted">Phép năm dưới 12 tháng tính theo tỷ lệ số tháng (làm tròn xuống); tiền làm thêm = lương giờ × số giờ × tỷ lệ. Kiểm lại với bộ phận nhân sự trước khi chi trả.</p>
           <div className="tv-actions is-end"><button className="btn btn-ghost" onClick={exportCsv}><Download size={15} />Xuất CSV</button></div>
         </section>}
+        <RunBar run={saved} tool="business_hr:pay" />
       </div>
       {viewer.modal}
     </main>

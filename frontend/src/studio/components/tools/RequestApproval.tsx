@@ -1,8 +1,12 @@
 // Nhân sự · Duyệt đơn từ: điền đơn theo mẫu -> kiểm điều kiện theo nội quy (luật cố định suy ra kết luận) và tìm cấp duyệt
 // (tên người/đơn vị duyệt phải có nguyên văn trong nội quy).
+import { RunBar, useRun } from './useRun';
+import { skillSeed } from '../../utils/skillSeed';
+import { parseSay } from '../../utils/say';
+import { setRequestDraft } from '../../utils/requestDraft';
 import React, { useState } from 'react';
 import { AlertCircle, CheckCircle2, CircleHelp, FileSignature, UserCheck, XCircle } from 'lucide-react';
-import { checkConditions, ConditionResult, findApprover } from '../../services/api';
+import { canSaveReports, checkConditions, ConditionResult, findApprover } from '../../services/api';
 import { Doc, DocPicker, ToolHeader, useChunkViewer } from '../analysis/shared';
 import { Meta, useDocs } from '../CaseworkViews';
 
@@ -23,8 +27,14 @@ const OVERALL: Record<string, [string, string, typeof CheckCircle2]> = {
 export const RequestApproval: React.FC<{ docs: Doc[] }> = ({ docs }) => {
   const { pickable, picked, setPicked, ids, nameOf } = useDocs(docs);
   const viewer = useChunkViewer();
-  const [kind, setKind] = useState<Kind>('leave');
-  const [form, setForm] = useState<Record<string, string>>({});
+  const [kind, setKind] = useState<Kind>(() => parseSay(skillSeed()).kind ?? 'leave');
+  const [form, setForm] = useState<Record<string, string>>(() => {
+    const s = parseSay(skillSeed());
+    const got: Record<string, string | undefined> = s.kind === 'advance' || s.kind === 'purchase' ? { amount: s.amount }
+      : s.kind === 'overtime' ? { hours: s.hours, day: s.dayType === 'holiday' ? 'ngày lễ' : s.dayType === 'rest' ? 'ngày nghỉ tuần' : s.dayType === 'weekday' ? 'ngày thường' : undefined }
+      : { days: s.days, notice: s.notice, left: s.left, years: s.years };
+    return Object.fromEntries(Object.entries(got).filter((e): e is [string, string] => !!e[1]));
+  });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [check, setCheck] = useState<ConditionResult | null>(null);
@@ -42,6 +52,14 @@ export const RequestApproval: React.FC<{ docs: Doc[] }> = ({ docs }) => {
     } catch (e: any) { setError(e.message); } finally { setBusy(false); }
   };
   const o = check ? OVERALL[check.overall] : null;
+  const saved = useRun({ tool: 'business_hr:approval', ready: !!check && !busy, title: `${request}`, state: { kind, form, check, approver }, ids,
+    restore: (s, src) => { setPicked(new Set(src)); setKind(s.kind); setForm(s.form); setCheck(s.check); setApprover(s.approver); } });
+  // trong tổ chức: chuyển thẳng sang thẻ Đơn từ với nội dung và kết quả kiểm vừa có, người dùng xem lại rồi gửi
+  const toRequest = () => {
+    setRequestDraft({ kind: kind === 'leave' ? 'leave' : kind === 'advance' || kind === 'purchase' ? 'purchase' : 'other', title: `${KINDS[kind].label}${form.days ? ` ${form.days} ngày` : form.amount ? ` ${form.amount} đồng` : ''}`, details: caseText, days: form.days ?? '',
+      check: { approver: approver?.approver ?? '', rule: approver?.rule ?? '', approver_citation: approver?.citation ?? null, overall: check?.overall ?? null, conditions: (check?.conditions ?? []).map(c => ({ condition: c.condition, verdict: c.verdict, citation: c.citation })) } });
+    window.dispatchEvent(new CustomEvent('oq-go', { detail: 'tasks' }));
+  };
 
   return (
     <main className="pg tl tone-security">
@@ -70,6 +88,7 @@ export const RequestApproval: React.FC<{ docs: Doc[] }> = ({ docs }) => {
           </table></div>}
           <Meta r={check} what="điều kiện" />
         </>}
+        <RunBar run={saved} tool="business_hr:approval" seed={request}>{!canSaveReports() && <button type="button" className="rb-b is-main" onClick={toRequest}>Gửi thành đơn</button>}</RunBar>
       </div>
       {viewer.modal}
     </main>

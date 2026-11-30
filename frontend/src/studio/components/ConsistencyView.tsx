@@ -24,7 +24,7 @@ const FLAG: Record<string, string> = {
 };
 type Result = Omit<Partial<ConsistencyVerdict>, 'verdict'> & { verdict: Verdict | 'ERROR'; error?: string };
 
-export const ConsistencyView: React.FC<{ workspaceId: number | string; docs: Doc[] }> = ({ workspaceId, docs }) => {
+export const ConsistencyView: React.FC<{ workspaceId: number | string; docs: Doc[]; initialIds?: string[] }> = ({ workspaceId, docs, initialIds }) => {
   const { allDocs, saved, refreshSaved } = useAnalysisData('consistency');
   const viewer = useChunkViewer();
   const [selected, setSelected] = useState<Set<string>>(new Set());
@@ -39,7 +39,7 @@ export const ConsistencyView: React.FC<{ workspaceId: number | string; docs: Doc
   const [filter, setFilter] = useState<'all' | Verdict>('all');
   const stop = useRef(false);
 
-  useEffect(() => { if (selected.size === 0 && docs.length) setSelected(new Set(docs.map(docId))); }, [docs]);
+  useEffect(() => { if (selected.size === 0 && docs.length) setSelected(new Set(initialIds?.length ? initialIds : docs.map(docId))); }, [docs]);
   const pickable = allDocs.length ? allDocs : docs;
   const ids = [...selected].filter(Boolean);
   const finalOf = (id: string) => review[id] ?? results[id]?.verdict;

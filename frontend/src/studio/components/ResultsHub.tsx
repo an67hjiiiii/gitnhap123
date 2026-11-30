@@ -1,8 +1,8 @@
-// Kết quả & công việc: trạm làm việc hợp nhất 3 tab — Đã lưu, Cần xem xét, Đơn từ.
-// Thông báo vẫn đi qua đầu mối tập trung tại trang Thông báo.
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Archive, ArrowUpRight, CheckCircle2, ClipboardList, FilePlus2, FileWarning, GitCompareArrows, ListChecks, RefreshCw, Send, ShieldCheck } from 'lucide-react';
-import { getNotifications, libraryQuality, realIssues, listRequests, OrgNotification, OrgRequest } from '../services/api';
+// Kết quả & công việc: ba thẻ bìa — Đã lưu, Cần xem xét, Đơn từ.
+// "Cần xem xét" tính từ tình trạng thật của kho và đơn đang chờ (máy chủ), không phụ thuộc thông báo đã đọc hay chưa.
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { Archive, ArrowUpRight, Check, CheckCircle2, ClipboardList, Copy, EyeOff, FilePlus2, FileWarning, GitCompareArrows, ListChecks, RefreshCw, RotateCcw, Scale, Send, ShieldCheck } from 'lucide-react';
+import { listRequests, listWorkItems, OrgRequest, setWorkItemState, WorkItem, WorkKind } from '../services/api';
 import type { NavigationTab } from '../types';
 import { hue } from './library/LibraryParts';
 import '../styles/results-hub.css';
@@ -11,141 +11,65 @@ import '../styles/skills-2026.css';
 import '../styles/results-2026.css';
 
 export type HubTab = 'saved' | 'review' | 'requests';
-type ReviewKind = 'approval' | 'quality' | 'watch';
-type Review = {
-  id: string;
-  kind: ReviewKind;
-  title: string;
-  detail: string;
-  go: NavigationTab;
-  action: string;
-};
+type Kind = WorkKind | 'approval';
+type Review = { key: string; kind: Kind; title: string; detail: string; item?: WorkItem };
 
-const REVIEW_META: Record<ReviewKind, { label: string; hue: string; Icon: typeof ClipboardList }> = {
-  approval: { label: 'Chờ duyệt', hue: 'violet', Icon: ClipboardList },
-  quality: { label: 'Tài liệu cần xem', hue: 'orange', Icon: FileWarning },
-  watch: { label: 'Tài liệu mới', hue: 'teal', Icon: GitCompareArrows },
+const LANE: Record<Kind, { label: string; hue: string; Icon: typeof ClipboardList; action: string }> = {
+  approval: { label: 'Chờ bạn duyệt', hue: 'violet', Icon: ClipboardList, action: 'Mở đơn' },
+  replace: { label: 'Bản mới thay bản cũ', hue: 'teal', Icon: GitCompareArrows, action: 'So sánh hai bản' },
+  conflict: { label: 'Nghi mâu thuẫn', hue: 'pink', Icon: Scale, action: 'Kiểm tra hai tệp' },
+  duplicate: { label: 'Nghi trùng nhau', hue: 'blue', Icon: Copy, action: 'So sánh hai tệp' },
+  quality: { label: 'Tài liệu cần xem', hue: 'orange', Icon: FileWarning, action: 'Mở tài liệu' },
 };
-
-// thẻ đã có tên tệp và nút hành động, chỉ giữ phần nội dung của thông báo
-const tidy = (v: string) => { const t = v.replace(/^Tài liệu mới "[^"]+": /, '').replace(/, mở Kiểm tra mâu thuẫn để xác nhận/, '').trim(); return t.charAt(0).toUpperCase() + t.slice(1); };
+const ORDER: Kind[] = ['approval', 'replace', 'conflict', 'duplicate', 'quality'];
+const FIRST = 6; // số thẻ hiện trước trong một làn
+const bare = (v: string) => v.replace(/\.(md|txt|pdf|docx?|xlsx?|csv)\b/gi, '');
 
 export const ResultsHub: React.FC<{
   tab: HubTab;
   onTab: (t: HubTab) => void;
   spaceId?: string;
   onGo: (t: NavigationTab) => void;
-  noteText: (n: OrgNotification) => string;
+  onOpenItem: (item: WorkItem) => void;
   saved: React.ReactNode;
   requests?: React.ReactNode;
-}> = ({ tab, onTab, spaceId, onGo, noteText, saved, requests }) => {
+}> = ({ tab, onTab, spaceId, onGo, onOpenItem, saved, requests }) => {
   const [review, setReview] = useState<Review[] | null>(null);
+  const [handled, setHandled] = useState<(WorkItem & { state: 'done' | 'ignored' })[]>([]);
+  const [showHandled, setShowHandled] = useState(false);
+  const [more, setMore] = useState<Set<Kind>>(new Set());
+  const [busy, setBusy] = useState('');
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState('');
-  const noteTextRef = useRef(noteText);
-  noteTextRef.current = noteText;
-  const reqSeqRef = useRef(0);
-  const mountedRef = useRef(true);
+  const seq = useRef(0);
+  const alive = useRef(true);
+  useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
 
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-    };
-  }, []);
+  const load = useCallback((spin = false) => {
+    const me = ++seq.current;
+    setError('');
+    if (spin) setRefreshing(true);
+    Promise.all([spaceId ? listRequests(spaceId) : Promise.resolve(null), listWorkItems()]).then(([reqs, work]) => {
+      if (!alive.current || me !== seq.current) return;
+      const out: Review[] = (reqs?.to_me ?? []).filter((r: OrgRequest) => r.status === 'PENDING' && r.can_decide)
+        .map((r) => ({ key: r.request_id, kind: 'approval' as Kind, title: r.title, detail: `${r.requester}${r.days != null ? `, ${r.days} ngày` : ''}` }));
+      work.open.forEach((i) => out.push({ key: i.key, kind: i.kind, title: i.title, detail: i.detail, item: i }));
+      setReview(out); setHandled(work.handled);
+    }).catch((e) => { if (alive.current && me === seq.current) { setError(e.message); setReview((v) => v ?? []); } })
+      .finally(() => { if (alive.current && me === seq.current) setRefreshing(false); });
+  }, [spaceId]);
+  useEffect(() => { load(); }, [load]);
 
-  // "Cần xem xét": đơn chờ tôi duyệt, tài liệu có vấn đề chất lượng, thông báo tài liệu mới thay thế/mâu thuẫn chưa đọc
-  const loadReview = useCallback(
-    (showSpin = false) => {
-      const seq = ++reqSeqRef.current;
-      setError('');
-      if (showSpin) setRefreshing(true);
-      Promise.all([
-        spaceId ? listRequests(spaceId).catch(() => null) : Promise.resolve(null),
-        libraryQuality().catch(() => null),
-        getNotifications().catch(() => null),
-      ])
-        .then(([reqs, q, notes]) => {
-          if (!mountedRef.current || seq !== reqSeqRef.current) return;
-          const out: Review[] = [];
-          (reqs?.to_me ?? [])
-            .filter((r: OrgRequest) => r.status === 'PENDING' && r.can_decide)
-            .forEach((r) =>
-              out.push({
-                id: r.request_id,
-                kind: 'approval',
-                title: `Đơn chờ bạn duyệt: ${r.title}`,
-                detail: `${r.requester}${r.days != null ? ` · ${r.days} ngày` : ''}`,
-                go: 'results',
-                action: 'Mở Đơn từ',
-              }),
-            );
-          (notes?.items ?? [])
-            .filter((n) => n.kind === 'doc_watch' && !n.read)
-            .forEach((n) =>
-              out.push({
-                id: n.notification_id,
-                kind: 'watch',
-                title: `Tài liệu mới "${n.payload.source_name}"`,
-                detail: noteTextRef.current(n),
-                go: n.payload.conflicts ? 'consistency' : 'compare',
-                action: n.payload.conflicts ? 'Kiểm tra mâu thuẫn' : 'So sánh phiên bản',
-              }),
-            );
-          (q?.docs ?? []).forEach((d) =>
-            realIssues(q!, d)
-              .forEach((i, k) =>
-                out.push({
-                  id: `${d.source_id}-${k}`,
-                  kind: 'quality',
-                  title: d.source_name,
-                  detail: i.message,
-                  go: 'library',
-                  action: 'Mở Tài liệu',
-                }),
-              ),
-          );
-          (q?.duplicates ?? []).filter((dup) => !dup.numbers_differ).forEach((dup) =>
-            out.push({
-              id: `dup-${dup.a_id}-${dup.b_id}`,
-              kind: 'quality',
-              title: `Có thể trùng: ${dup.a} và ${dup.b}`,
-              detail: `Độ tương đồng ${Math.round(dup.score * 100)}%`,
-              go: 'library',
-              action: 'Mở Tài liệu',
-            }),
-          );
-          setReview(out);
-        })
-        .catch((e) => {
-          if (mountedRef.current && seq === reqSeqRef.current) setError(e.message);
-        })
-        .finally(() => {
-          if (mountedRef.current && seq === reqSeqRef.current) setRefreshing(false);
-        });
-    },
-    [spaceId],
-  );
-
-  useEffect(() => {
-    loadReview(false);
-  }, [loadReview]);
-
-  const reviewCounts = useMemo(() => {
-    const map: Record<ReviewKind, number> = { approval: 0, quality: 0, watch: 0 };
-    (review ?? []).forEach((r) => {
-      map[r.kind] += 1;
-    });
-    return map;
-  }, [review]);
-
+  const mark = async (key: string, state: 'done' | 'ignored' | 'open') => {
+    setBusy(key); setError('');
+    try { await setWorkItemState(key, state); load(); } catch (e: any) { setError(e.message); } finally { setBusy(''); }
+  };
+  const count = (k: Kind) => (review ?? []).filter((r) => r.kind === k).length;
   const TABS: { id: HubTab; label: string; hint: string; hue: string; Icon: typeof Archive; count?: number }[] = [
     { id: 'saved', label: 'Đã lưu', hint: 'Kết quả AI của bạn', hue: 'green', Icon: Archive },
     { id: 'review', label: 'Cần xem xét', hint: 'Việc đang chờ bạn', hue: 'orange', Icon: ListChecks, count: review?.length },
-    { id: 'requests', label: 'Đơn từ', hint: 'Gửi và duyệt đơn', hue: 'violet', Icon: ClipboardList, count: reviewCounts.approval },
+    { id: 'requests', label: 'Đơn từ', hint: 'Gửi và duyệt đơn', hue: 'violet', Icon: ClipboardList, count: count('approval') },
   ];
-  const lanes = (['approval', 'watch', 'quality'] as ReviewKind[]).filter((k) => reviewCounts[k] > 0);
-  const open = (r: Review) => (r.kind === 'approval' ? onTab('requests') : onGo(r.go));
 
   return (
     <div className="rz">
@@ -161,7 +85,7 @@ export const ResultsHub: React.FC<{
           ))}
         </nav>
         <div id="rz-body" className={`rz-folder is-${tab}`} role="tabpanel">
-          {error && <p className="note is-error" role="alert">{error}</p>}
+          {error && <p className="note is-error" role="alert">{error} <button type="button" className="rz-link" onClick={() => load(true)}>Thử lại</button></p>}
           {tab === 'saved' && saved}
 
           {tab === 'requests' && (requests ?? (
@@ -180,28 +104,37 @@ export const ResultsHub: React.FC<{
           {tab === 'review' && (
             <section className="rz-review" aria-label="Cần xem xét">
               <header>
-                <h2>{review === null ? 'Đang kiểm tra kho và đơn từ…' : review.length ? `${review.length} mục cần bạn xem` : 'Không còn việc nào chờ bạn'}</h2>
-                <button type="button" className="rz-open" onClick={() => loadReview(true)} disabled={refreshing}><RefreshCw size={16} className={refreshing ? 'is-spinning' : ''} aria-hidden="true" />Tải lại</button>
+                <h2>{review === null ? 'Đang kiểm tra kho và đơn từ…' : review.length ? `${review.length} việc cần bạn xem` : 'Không còn việc nào chờ bạn'}</h2>
+                <button type="button" className="rz-open" onClick={() => load(true)} disabled={refreshing}><RefreshCw size={16} className={refreshing ? 'is-spinning' : ''} aria-hidden="true" />Tải lại</button>
               </header>
               {review === null ? <div className="rz-skel" aria-hidden="true"><i /><i /><i /></div>
-                : review.length === 0 ? (
+                : review.length === 0 && !error ? (
                   <div className="rz-empty"><span className="rz-ok" aria-hidden="true"><CheckCircle2 size={30} /></span><b>Mọi thứ đã ổn</b>
-                    <p>Đơn chờ duyệt, tài liệu trùng hoặc có vấn đề sẽ hiện ở đây.</p>
+                    <p>Đơn chờ duyệt, văn bản thay thế, tài liệu trùng hoặc nghi mâu thuẫn sẽ hiện ở đây.</p>
                     <button type="button" className="rz-open" onClick={() => onGo('library')}>Mở Tài liệu</button></div>
                 ) : (
-                  <div className="rz-lanes">{lanes.map((k) => {
-                    const { label, hue: h, Icon } = REVIEW_META[k];
+                  <div className="rz-lanes">{ORDER.filter((k) => count(k) > 0).map((k) => {
+                    const { label, hue: h, Icon, action } = LANE[k];
+                    const list = review.filter((r) => r.kind === k), shown = more.has(k) ? list : list.slice(0, FIRST);
                     return (
                       <section key={k} aria-label={label}>
-                        <header><span className="lx-tile" style={hue(h)} aria-hidden="true"><Icon size={16} /></span><h3>{label}</h3><em>{reviewCounts[k]}</em></header>
-                        <ul>{review.filter((r) => r.kind === k).map((r) => (
-                          <li key={r.id}><b title={r.title}>{r.title.replace(/^Đơn chờ bạn duyệt: /, '').replace(/^Tài liệu mới "(.+)"$/, '$1')}</b><small>{r.kind === 'watch' ? tidy(r.detail) : r.detail}</small>
-                            <button type="button" className="rz-open" onClick={() => open(r)}>{r.action}</button></li>
+                        <header><span className="lx-tile" style={hue(h)} aria-hidden="true"><Icon size={16} /></span><h3>{label}</h3><em>{list.length}</em></header>
+                        <ul>{shown.map((r) => (
+                          <li key={r.key}><b title={r.title}>{bare(r.title)}</b><small>{bare(r.detail)}</small>
+                            <span className="rz-item-acts"><button type="button" className="rz-open" onClick={() => (r.item ? onOpenItem(r.item) : onTab('requests'))}>{action}</button>
+                              {r.item && <><button type="button" className="rz-ic" disabled={busy === r.key} title="Đã xử lý" aria-label={`Đã xử lý: ${r.title}`} onClick={() => mark(r.key, 'done')}><Check size={18} /></button>
+                                <button type="button" className="rz-ic" disabled={busy === r.key} title="Bỏ qua" aria-label={`Bỏ qua: ${r.title}`} onClick={() => mark(r.key, 'ignored')}><EyeOff size={17} /></button></>}</span></li>
                         ))}</ul>
+                        {list.length > FIRST && !more.has(k) && <button type="button" className="rz-link rz-more" onClick={() => setMore((m) => new Set(m).add(k))}>Hiện thêm {list.length - FIRST} việc</button>}
                       </section>
                     );
                   })}</div>
                 )}
+              {handled.length > 0 && <div className="rz-done">
+                <button type="button" className="rz-link" aria-expanded={showHandled} onClick={() => setShowHandled((v) => !v)}>{showHandled ? 'Ẩn' : 'Xem'} {handled.length} việc đã xử lý hoặc bỏ qua</button>
+                {showHandled && <ul>{handled.map((i) => <li key={i.key}><span><b>{bare(i.title)}</b><small>{i.state === 'done' ? 'Đã xử lý' : 'Đã bỏ qua'}, {bare(i.detail).charAt(0).toLowerCase() + bare(i.detail).slice(1)}</small></span>
+                  <button type="button" className="rz-open" disabled={busy === i.key} onClick={() => mark(i.key, 'open')}><RotateCcw size={15} />Đưa lại</button></li>)}</ul>}
+              </div>}
             </section>
           )}
         </div>

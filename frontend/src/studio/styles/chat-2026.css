@@ -53,3 +53,8 @@
 .st-app .ws-ocr{margin-top:6px;font-size:12px}
 .st-app .ws-ocr summary{cursor:pointer;opacity:.8}
 .st-app .ws-ocr p{white-space:pre-wrap;max-height:160px;overflow:auto;margin:6px 0 0;opacity:.85}
+
+/* gợi ý kỹ năng dưới câu trả lời (30/11) */
+.st-app .ws-offer{display:inline-flex;align-items:center;gap:10px;min-height:40px;margin:10px 0 4px;padding:0 15px;border:0;border-radius:13px;background:rgba(29,102,201,.08);color:#1d66c9;font:inherit;font-size:13.5px;cursor:pointer}
+.st-app .ws-offer:hover{background:rgba(29,102,201,.15)}.st-app .ws-offer:focus-visible{outline:2px solid #1d66c9;outline-offset:2px}
+.st-app[data-theme="dark"] .ws-offer{color:#8fbcf7}

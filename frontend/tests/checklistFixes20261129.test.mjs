@@ -12,11 +12,11 @@ test('Ô tài liệu trong không gian không có ô tích: luôn hỏi trên m�
   }
 });
 
-test('ResultsHub không đưa noteText vào dependency của loadReview (tránh gọi lại 3 API)', () => {
+test('Cần xem xét tính từ tình trạng thật, không theo thông báo đã đọc', () => {
   const src = fs.readFileSync(path.join(STUDIO_DIR, 'components', 'ResultsHub.tsx'), 'utf8');
-  assert.match(src, /noteTextRef/);
-  assert.match(src, /noteTextRef\.current\(n\)/);
-  assert.doesNotMatch(src, /\[spaceId,\s*noteText\]/);
+  assert.match(src, /listWorkItems\(\)/);
+  assert.doesNotMatch(src, /getNotifications|\.read\b/);
+  assert.match(src, /\}, \[spaceId\]\);/); // không gọi lại API mỗi lần vẽ
 });
 
 test('SavedResultsView không gắn onClick lên thẻ li lồng button', () => {

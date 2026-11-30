@@ -1,4 +1,5 @@
 import { skillSeed } from '../utils/skillSeed';
+import { RunBar, useRun } from './tools/useRun';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle, CheckCircle2, Circle, Copy, Download, KeyRound, ListTree, Loader2, PencilRuler, Save, Square, StickyNote, X, XCircle, Workflow } from 'lucide-react';
 import './profile/tools.css';
@@ -110,11 +111,12 @@ export const DesignView: React.FC<{ workspaceId: number | string; docs: Doc[] }>
     return L.join('\n');
   };
   const fileBase = `thiet-ke-${baseName(request.trim().slice(0, 40).normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/đ/gi, 'd').replace(/[^\w]+/g, '-').toLowerCase())}`;
+  const auto = useRun({ tool: 'software:design', kind: 'design', ready: !running && Object.keys(sections).length > 0, hold: running, title: `Thiết kế · ${request.trim().slice(0, 60)}${request.trim().length > 60 ? '…' : ''}`, workspaceId,
+    state: {}, payload: { request, refs: refIds, points, sections, coverage, steps } });
   const save = async () => {
     setError(null);
     try {
-      if (canSaveReports()) await saveReport({ kind: 'design', title: `Thiết kế · ${request.trim().slice(0, 60)}${request.trim().length > 60 ? '…' : ''}`, workspace_id: typeof workspaceId === 'string' && workspaceId ? workspaceId : null,
-        payload: { request, refs: refIds, points, sections, coverage, steps } });
+      await auto.saveNow();
       await refreshSaved(); setNote('Đã lưu gói thiết kế.');
     } catch (e: any) { setError(e.message); }
   };
@@ -122,7 +124,7 @@ export const DesignView: React.FC<{ workspaceId: number | string; docs: Doc[] }>
     setError(null);
     try {
       const p = (await getReport(id)).payload;
-      setRequest(p.request); setRefs(new Set(p.refs)); setPoints(p.points); setSections(p.sections); setCoverage(p.coverage); setSteps(p.steps); setTab('overview'); setNote('Đã mở gói thiết kế đã lưu.');
+      auto.adopt(id); setRequest(p.request); setRefs(new Set(p.refs)); setPoints(p.points); setSections(p.sections); setCoverage(p.coverage); setSteps(p.steps); setTab('overview'); setNote('Đã mở gói thiết kế đã lưu.');
     } catch (e: any) { setError(e.message); }
   };
   const copy = async (key: string, text: string) => { try { await navigator.clipboard.writeText(text); setCopied(key); setTimeout(() => setCopied(null), 1500); } catch { setError('Trình duyệt chặn sao chép; hãy dùng nút tải tệp.'); } };
@@ -236,6 +238,7 @@ export const DesignView: React.FC<{ workspaceId: number | string; docs: Doc[] }>
 
         {points.length === 0 && !running && <EmptyState Icon={PencilRuler} title="Bắt đầu từ một yêu cầu tính năng"
           text="Nhập yêu cầu (hoặc chọn một ví dụ), chọn tài liệu tham chiếu rồi bấm Tạo gói thiết kế. Cả quy trình chạy cục bộ, thường dưới một phút." />}
+        <RunBar run={auto} tool="software:design" />
       </div>
       {viewer.modal}
     </main>

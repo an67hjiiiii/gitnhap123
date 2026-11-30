@@ -20,9 +20,11 @@ import { ContractReview } from './tools/ContractReview';
 import { DossierChecklist } from './tools/DossierChecklist';
 import { DocumentValidity } from './tools/DocumentValidity';
 import { Doc } from './analysis/shared';
-import { suggestSkill } from '../services/api';
-import { setSkillSeed } from '../utils/skillSeed';
-import { pendingKind } from '../utils/pendingReport';
+import { canSaveReports, listAllReports, SavedReport, suggestSkill } from '../services/api';
+import { setSkillSeed, skillSeed } from '../utils/skillSeed';
+import { FITS, SKILL_NAME } from '../utils/skillNames';
+import { namedDoc } from '../utils/say';
+import { REPORT_TOOL, pendingKind } from '../utils/pendingReport';
 import { FileIcon } from './FileIcon';
 import { hue, titleOf } from './library/LibraryParts';
 import { Specimen } from './tools/Specimens';
@@ -85,41 +87,34 @@ const GROUPS: { id: string; label: string; from: string; hue: string }[] = [
   { id: 'make', label: 'Tạo nội dung', from: 'Từ tài liệu có sẵn', hue: 'amber' },
 ];
 // nhóm, tài liệu cần, phần do mã tính / do AI, mô tả ngắn. Thứ tự ở đây là thứ tự hiện.
-const META: Record<string, { name: string; group: string; needs: string; how: string; short: string }> = {
-  'education:lookup': { name: 'Tra cứu theo Điều', group: 'ask', needs: 'Quy chế chia theo Điều', how: 'Mã tìm Điều, AI tóm câu trả lời', short: 'Đúng Điều, Khoản, nguyên văn' },
-  'general:procedure': { name: 'Quy trình từng bước', group: 'ask', needs: 'Quy định có quy trình', how: 'AI trích bước, mã kiểm căn cứ', short: 'Các bước, ai làm, thời hạn' },
-  'legal_admin:dossier': { name: 'Hồ sơ thủ tục', group: 'ask', needs: 'Văn bản hướng dẫn thủ tục', how: 'AI trích giấy tờ, bước, lệ phí', short: 'Giấy tờ cần nộp, còn thiếu gì' },
-  'business_hr:approval': { name: 'Duyệt đơn từ', group: 'ask', needs: 'Nội quy có cấp duyệt', how: 'AI đọc, mã chọn cấp duyệt theo ngưỡng', short: 'Đơn này hợp lệ không, ai ký' },
-  'general:conditions': { name: 'Kiểm tra điều kiện', group: 'judge', needs: 'Quy định', how: 'AI trích điều kiện, mã so con số', short: 'Một trường hợp có đủ điều kiện' },
-  'education:roster': { name: 'Xét cả danh sách', group: 'judge', needs: 'Quy chế có ngưỡng', how: 'AI trích ngưỡng, mã chấm từng dòng', short: 'Chấm cả bảng Excel theo ngưỡng' },
-  'general:criteria': { name: 'Rà theo tiêu chí', group: 'judge', needs: 'Tài liệu', how: 'AI đối chiếu từng tiêu chí, có trích dẫn', short: 'Tài liệu đủ mục bắt buộc chưa' },
-  'business_hr:pay': { name: 'Tính phép, làm thêm', group: 'judge', needs: 'Nội quy có hệ số', how: 'AI trích hệ số, mã tính tiền và ngày', short: 'Ngày phép, tiền làm thêm giờ' },
-  'legal_admin:contract': { name: 'Rà soát hợp đồng', group: 'review', needs: 'Hợp đồng', how: 'Luật cố định + AI nhận định rủi ro', short: 'Điều khoản rủi ro, còn thiếu' },
-  'legal_admin:compare': { name: 'So sánh phiên bản', group: 'review', needs: 'Hai phiên bản', how: 'Mã tính toàn bộ', short: 'Bản mới thêm, sửa, bỏ gì' },
-  'legal_admin:validity': { name: 'Hiệu lực văn bản', group: 'review', needs: 'Văn bản có số hiệu', how: 'Mã tính toàn bộ', short: 'Còn hiệu lực hay bị thay thế' },
-  'software:criteria': { name: 'Truy vết yêu cầu', group: 'review', needs: 'Đặc tả phần mềm', how: 'AI đối chiếu, mã kiểm mã yêu cầu', short: 'Thiết kế đã đáp ứng yêu cầu chưa' },
-  'business_hr:faq': { name: 'Hỏi đáp chính sách', group: 'make', needs: 'Nội quy, chính sách', how: 'AI viết, mã chặn số liệu bịa', short: 'Bộ hỏi đáp có trích dẫn' },
-  'education:quiz': { name: 'Câu hỏi ôn tập', group: 'make', needs: 'Bài giảng', how: 'AI viết câu hỏi, mã kiểm đáp án có trong tài liệu', short: 'Trắc nghiệm có đáp án, nguồn' },
-  'software:design': { name: 'Gói thiết kế', group: 'make', needs: 'Đặc tả phần mềm', how: 'AI viết bản nháp thiết kế', short: 'Nháp CSDL, API, bảo mật' },
-  'software:req_quality': { name: 'Chất lượng yêu cầu', group: 'make', needs: 'Đặc tả phần mềm', how: 'Luật ISO 29148 + AI gợi ý viết lại', short: 'Tìm câu mơ hồ và viết lại' },
+const META: Record<string, { group: string; needs: string; how: string; short: string }> = {
+  'education:lookup': { group: 'ask', needs: 'Quy chế chia theo Điều', how: 'Mã tìm Điều, AI tóm câu trả lời', short: 'Đúng Điều, Khoản, nguyên văn' },
+  'general:procedure': { group: 'ask', needs: 'Quy định có quy trình', how: 'AI trích bước, mã kiểm căn cứ', short: 'Các bước, ai làm, thời hạn' },
+  'legal_admin:dossier': { group: 'ask', needs: 'Văn bản hướng dẫn thủ tục', how: 'AI trích giấy tờ, bước, lệ phí', short: 'Giấy tờ cần nộp, còn thiếu gì' },
+  'business_hr:approval': { group: 'ask', needs: 'Nội quy có cấp duyệt', how: 'AI đọc, mã chọn cấp duyệt theo ngưỡng', short: 'Đơn này hợp lệ không, ai ký' },
+  'general:conditions': { group: 'judge', needs: 'Quy định', how: 'AI trích điều kiện, mã so con số', short: 'Một trường hợp có đủ điều kiện' },
+  'education:roster': { group: 'judge', needs: 'Quy chế có ngưỡng', how: 'AI trích ngưỡng, mã chấm từng dòng', short: 'Chấm cả bảng Excel theo ngưỡng' },
+  'general:criteria': { group: 'judge', needs: 'Tài liệu', how: 'AI đối chiếu từng tiêu chí, có trích dẫn', short: 'Tài liệu đủ mục bắt buộc chưa' },
+  'business_hr:pay': { group: 'judge', needs: 'Nội quy có hệ số', how: 'AI trích hệ số, mã tính tiền và ngày', short: 'Ngày phép, tiền làm thêm giờ' },
+  'legal_admin:contract': { group: 'review', needs: 'Hợp đồng', how: 'Luật cố định + AI nhận định rủi ro', short: 'Điều khoản rủi ro, còn thiếu' },
+  'legal_admin:compare': { group: 'review', needs: 'Hai phiên bản', how: 'Mã tính toàn bộ', short: 'Bản mới thêm, sửa, bỏ gì' },
+  'legal_admin:validity': { group: 'review', needs: 'Văn bản có số hiệu', how: 'Mã tính toàn bộ', short: 'Còn hiệu lực hay bị thay thế' },
+  'software:criteria': { group: 'review', needs: 'Đặc tả phần mềm', how: 'AI đối chiếu, mã kiểm mã yêu cầu', short: 'Thiết kế đã đáp ứng yêu cầu chưa' },
+  'business_hr:faq': { group: 'make', needs: 'Nội quy, chính sách', how: 'AI viết, mã chặn số liệu bịa', short: 'Bộ hỏi đáp có trích dẫn' },
+  'education:quiz': { group: 'make', needs: 'Bài giảng', how: 'AI viết câu hỏi, mã kiểm đáp án có trong tài liệu', short: 'Trắc nghiệm có đáp án, nguồn' },
+  'software:design': { group: 'make', needs: 'Đặc tả phần mềm', how: 'AI viết bản nháp thiết kế', short: 'Nháp CSDL, API, bảo mật' },
+  'software:req_quality': { group: 'make', needs: 'Đặc tả phần mềm', how: 'Luật ISO 29148 + AI gợi ý viết lại', short: 'Tìm câu mơ hồ và viết lại' },
 };
 // kỹ năng gọi được ngay trong ô chat (bộ định tuyến chọn hoặc gõ "/")
 const IN_CHAT: Record<string, string> = { procedure: 'procedure', conditions: 'conditions', quiz: 'quiz', validity: 'validity', contract: 'contract_review', compare: 'compare', approval: 'approver', lookup: 'lookup', faq: 'faq' };
 const fold = (v: string) => v.normalize('NFD').replace(/\p{M}/gu, '').replace(/đ/gi, 'd').toLowerCase();
-// loại tài liệu mỗi kỹ năng dùng được (khóa DOC_TYPES); 'any' = loại nào cũng được
-const RULES = ['regulation', 'internal_rules', 'internal_policy', 'legal_doc'];
-const FITS: Record<string, string[]> = {
-  'education:lookup': RULES, 'general:conditions': RULES, 'education:roster': RULES, 'general:criteria': ['any'], 'general:procedure': RULES, 'business_hr:approval': ['internal_rules', 'internal_policy'],
-  'legal_admin:dossier': RULES, 'legal_admin:compare': [...RULES, 'contract'], 'legal_admin:validity': ['legal_doc', 'regulation'], 'legal_admin:contract': ['contract'],
-  'software:criteria': ['software_spec'], 'software:req_quality': ['software_spec'], 'software:design': ['software_spec'], 'business_hr:pay': ['internal_rules', 'internal_policy'], 'education:quiz': ['lecture'], 'business_hr:faq': ['internal_rules', 'internal_policy'],
-};
 type Entry = Tool & { pack: string };
 const keyOf = (t: { pack: string; id: string }) => `${t.pack}:${t.id}`;
 const groupOf = (t: { pack: string; id: string }) => META[keyOf(t)]?.group ?? 'ask';
 // hai bản "Rà soát theo tiêu chí" (dùng chung / phần mềm) là hai kỹ năng khác nhau: giữ cả hai, khóa theo bộ:id
 const ALL: Entry[] = Object.keys(META).map(k => {
   const [pack, id] = k.split(':');
-  return { ...TOOLS[pack].tools.find(t => t.id === id)!, title: META[k].name, pack };
+  return { ...TOOLS[pack].tools.find(t => t.id === id)!, title: SKILL_NAME[k], pack };
 });
 const need = (t: Entry) => (t.id === 'compare' ? 2 : 1);
 
@@ -131,7 +126,7 @@ function pairOf(docs: Doc[]): Doc[] {
 }
 
 type Found = { text: string; key: string | null };
-export const ToolkitView: React.FC<{ pack?: string | null; initialTool?: { pack: string; id: string } | null; onAsk: (text: string) => void; onGo: (tab: 'library') => void } & Props> = ({ docs, workspaceId, initialTool, onAsk, onGo }) => {
+export const ToolkitView: React.FC<{ pack?: string | null; initialTool?: { pack: string; id: string; seed?: string; key?: number } | null; onAsk: (text: string) => void; onOpenReport: (r: SavedReport) => void; onGo: (tab: 'library') => void } & Props> = ({ docs, workspaceId, initialTool, onAsk, onGo, onOpenReport }) => {
   const [text, setText] = useState('');
   const [busy, setBusy] = useState(false);
   const [found, setFound] = useState<Found | null>(null);
@@ -140,7 +135,10 @@ export const ToolkitView: React.FC<{ pack?: string | null; initialTool?: { pack:
   const [open, setOpen] = useState<{ pack: string; id: string } | null>(initialTool ?? null);
   const [only, setOnly] = useState<Doc[] | null>(null); // tài liệu chọn sẵn khi mở từ gợi ý
   const ask = React.useRef(0);
-  React.useEffect(() => { if (initialTool) { setSkillSeed(''); setOnly(null); setOpen(initialTool); } }, [initialTool?.pack, initialTool?.id]);
+  const [nonce, setNonce] = useState(0);  // mở lại cùng kỹ năng với câu khác thì dựng mới
+  const [recent, setRecent] = useState<SavedReport[]>([]);
+  React.useEffect(() => { if (!open && canSaveReports()) listAllReports().then(l => setRecent([...l].sort((a, b) => (b.updated_at ?? '').localeCompare(a.updated_at ?? '')))).catch(() => undefined); }, [open]);
+  React.useEffect(() => { if (initialTool) { setSkillSeed(initialTool.seed ?? ''); setOnly(null); setOpen(initialTool); setNonce(n => n + 1); } }, [initialTool?.pack, initialTool?.id, initialTool?.key]);
   const fits = React.useMemo(() => Object.fromEntries(ALL.map(t => { const want = FITS[keyOf(t)] ?? []; return [keyOf(t), docs.filter(d => want[0] === 'any' || want.includes(d.doc_type ?? ''))]; })), [docs]);
   const tool = open ? ALL.find(t => t.pack === open.pack && t.id === open.id) : undefined;
   const start = (key: string, opts: { seed?: string; docs?: Doc[] } = {}) => {
@@ -159,7 +157,7 @@ export const ToolkitView: React.FC<{ pack?: string | null; initialTool?: { pack:
   if (tool && open) {
     const g = GROUPS.find(x => x.id === groupOf(tool))!, siblings = ALL.filter(t => groupOf(t) === g.id);
     // chỉ chọn sẵn tài liệu hợp với kỹ năng; không có thì để cả kho cho người dùng tự chọn
-    const fit = fits[keyOf(tool)], mine = only ?? (fit.length >= need(tool) ? fit : docs);
+    const fit = fits[keyOf(tool)], named = skillSeed() ? namedDoc(skillSeed(), fit) : undefined, mine = only ?? (named ? [named] : undefined) ?? (fit.length >= need(tool) ? fit : docs);
     // hai kỹ năng này chọn tệp từ chính danh sách truyền vào: đưa tệp hợp lên đầu, vẫn giữ cả kho (loại tự nhận có thể sai)
     const use = tool.id === 'contract' || tool.id === 'compare' ? [...mine, ...docs.filter(d => !mine.includes(d))] : mine;
     const pair = tool.id === 'compare' && only?.length === 2 ? { old: String(only[0].id), new: String(only[1].id) } : null;
@@ -167,18 +165,21 @@ export const ToolkitView: React.FC<{ pack?: string | null; initialTool?: { pack:
       <div className={`tk is-${open.pack}`}>
         <div className="tk-crumb sk-crumb">
           <button type="button" className="sk-backbtn" onClick={() => setOpen(null)} aria-label="Danh mục kỹ năng" title="Danh mục kỹ năng"><ArrowLeft size={18} /></button>
-          <span className="lx-tile" style={hue(g.hue)} aria-hidden="true"><tool.Icon size={17} /></span><span className="sk-where"><small>{g.label}</small><b>{META[keyOf(tool)].name}</b></span>
+          <span className="lx-tile" style={hue(g.hue)} aria-hidden="true"><tool.Icon size={17} /></span><span className="sk-where"><small>{g.label}</small><b>{SKILL_NAME[keyOf(tool)]}</b></span>
           {siblings.length > 1 && <nav className="tk-switch" aria-label="Chuyển kỹ năng cùng nhóm">{siblings.map(t => { const on = t === tool;
-            return <button key={keyOf(t)} className={on ? 'is-on' : ''} aria-current={on ? 'page' : undefined} onClick={() => start(keyOf(t))}>{META[keyOf(t)].name}</button>; })}</nav>}
+            return <button key={keyOf(t)} className={on ? 'is-on' : ''} aria-current={on ? 'page' : undefined} onClick={() => start(keyOf(t))}>{SKILL_NAME[keyOf(t)]}</button>; })}</nav>}
         </div>
-        <React.Fragment key={keyOf(tool)}>{tool.render({ docs: use, workspaceId, pair })}</React.Fragment>
+        <React.Fragment key={`${keyOf(tool)}-${nonce}`}>{tool.render({ docs: use, workspaceId, pair })}</React.Fragment>
       </div>
     );
   }
 
+  // bản lưu gần nhất của kỹ năng đang xem: báo cáo có loại riêng thì theo loại, còn lại theo khóa kỹ năng
+  const lastOf = (t: Entry) => recent.find(r => r.kind === 'skill' ? r.tool === keyOf(t) : r.kind === 'compare' ? keyOf(t) === 'legal_admin:compare' : REPORT_TOOL[r.kind] && `${REPORT_TOOL[r.kind].pack}:${REPORT_TOOL[r.kind].id}` === keyOf(t));
   const hit = found?.key ? ALL.find(t => keyOf(t) === found.key) : undefined;
   const cur = hit ?? ALL.find(t => keyOf(t) === seen) ?? ALL.find(t => fits[keyOf(t)].length >= need(t)) ?? ALL[0];
   const curMeta = META[keyOf(cur)], pairDocs = cur.id === 'compare' ? pairOf(docs) : [];
+  const last = lastOf(cur);
   const curDocs = pairDocs.length ? pairDocs : fits[keyOf(cur)], ready = curDocs.length >= need(cur);
   const begin = (t: Entry) => start(keyOf(t), { seed: hit === t ? found!.text : '', docs: t.id === 'compare' && pairOf(docs).length ? pairOf(docs) : undefined });
   // màn hình hẹp không có cột xem trước: bấm là mở luôn
@@ -204,17 +205,18 @@ export const ToolkitView: React.FC<{ pack?: string | null; initialTool?: { pack:
           <h2>{g.label}<small>{g.from}</small></h2>
           <ul className="tk-ways">{ALL.filter(t => groupOf(t) === g.id).map(t => { const ok = fits[keyOf(t)].length >= need(t); return <li key={keyOf(t)}>
             <button type="button" className={ok ? undefined : 'is-need'} aria-pressed={t === cur} title={ok ? META[keyOf(t)].short : `Kho chưa có: ${META[keyOf(t)].needs}`} onClick={() => pick(t)} onDoubleClick={() => begin(t)}>
-              <span className="lx-tile" style={hue(g.hue)} aria-hidden="true"><t.Icon size={28} strokeWidth={1.8} /></span><b>{META[keyOf(t)].name}</b></button></li>; })}</ul>
+              <span className="lx-tile" style={hue(g.hue)} aria-hidden="true"><t.Icon size={28} strokeWidth={1.8} /></span><b>{SKILL_NAME[keyOf(t)]}</b></button></li>; })}</ul>
         </section>)}</div>
 
-        <aside className="sk-side" aria-label={`Xem trước: ${META[keyOf(cur)].name}`}>
+        <aside className="sk-side" aria-label={`Xem trước: ${SKILL_NAME[keyOf(cur)]}`}>
           <div className="sk-pre" key={keyOf(cur)}><Specimen id={keyOf(cur)} /></div>
-          <h2>{curMeta.name}</h2><p>{cur.what}</p>
+          <h2>{SKILL_NAME[keyOf(cur)]}</h2><p>{cur.what}</p>
           <dl>
             <div><dt>{ready ? 'Tài liệu trong kho' : 'Cần có'}</dt><dd>{ready ? <ul>{curDocs.slice(0, 2).map(d => <li key={String(d.id)} title={d.source_file}><FileIcon name={d.source_file} size={18} /><span>{titleOf(d.source_file)}</span></li>)}{curDocs.length > 2 && <li className="is-more">và {curDocs.length - 2} tài liệu khác</li>}</ul>
               : <>{curMeta.needs}<button type="button" className="sk-add" onClick={() => onGo('library')}>Thêm tài liệu</button></>}</dd></div>
             <div><dt>Cách làm</dt><dd>{curMeta.how}</dd></div>
             <div><dt>Nhận được</dt><dd>{curMeta.short}</dd></div>
+            {last && <div><dt>Lần gần nhất</dt><dd><button type="button" className="sk-last" title={last.title} onClick={() => onOpenReport(last)}><span>{last.title}</span><small>{new Date(last.updated_at ?? last.created_at).toLocaleString('vi-VN', { hour: '2-digit', minute: '2-digit', day: '2-digit', month: '2-digit' })}</small></button></dd></div>}
           </dl>
           <div className="sk-acts"><button type="button" className="sk-go" onClick={() => begin(cur)}>Bắt đầu</button>
             {hit && IN_CHAT[hit.id] && <button type="button" className="sk-chat" onClick={() => onAsk(found!.text)}>Hỏi trong chat</button>}</div>

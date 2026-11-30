@@ -14,6 +14,8 @@ import {
   MessageSquareText,
   Network,
   Pencil,
+  Pin,
+  PinOff,
   Save,
   Search,
   ShieldAlert,
@@ -21,13 +23,14 @@ import {
   Wand2,
   X,
 } from 'lucide-react';
-import { deleteReport, exportDocx, getChunk, getReport, listAllReports, SavedReport, updateReport } from '../services/api';
+import { canSaveReports, deleteReport, exportDocx, getChunk, getReport, listAllReports, REPORT_PAGE, SavedReport, setReportMeta, staleReports, updateReport } from '../services/api';
 import { StudioModal } from './StudioModal';
 import { Markdown } from '../utils/markdown';
 import { saveBlob } from './analysis/exporters';
 import type { NavigationTab } from '../types';
 import '../styles/pages-2b.css';
 import { hue } from './library/LibraryParts';
+import { SKILL_HUE, SKILL_NAME } from '../utils/skillNames';
 import '../styles/results-hub.css';
 
 type KindMeta = {
@@ -62,6 +65,12 @@ const MAKERS: { tab: NavigationTab; title: string; desc: string; hue: string; Ic
   { tab: 'toolkit', title: 'Kỹ năng', desc: 'Xét duyệt, rà soát, thiết kế', hue: 'amber', Icon: Wand2 },
   { tab: 'evaluation', title: 'Phòng đánh giá', desc: 'Đo trên bộ câu hỏi chuẩn', hue: 'green', Icon: ClipboardCheck },
 ];
+
+// kết quả của kỹ năng mang tên và màu của chính kỹ năng đó
+const metaOf = (r: SavedReport): KindMeta | undefined => r.kind === 'skill' && r.tool ? { label: SKILL_NAME[r.tool] ?? 'Kỹ năng', tab: 'toolkit', hue: SKILL_HUE[r.tool] ?? 'amber', Icon: Wand2 } : KINDS[r.kind];
+const typeKey = (r: SavedReport) => (r.kind === 'skill' ? `skill:${r.tool}` : r.kind);
+// hồ sơ và sơ đồ tư duy mở lại theo tên tệp nên không đổi tên được
+const canRename = (r: SavedReport) => r.kind !== 'doc_profile' && r.kind !== 'mindmap';
 
 type SortMode = 'newest' | 'oldest' | 'name';
 
@@ -193,7 +202,7 @@ function AnswerViewer({ id, onClose }: { id: string; onClose: () => void }) {
 }
 
 /** Đoạn mở đầu thật của kết quả gần nhất (nếu loại đó có chữ để đọc). */
-const excerpt = (p: any): string => [p?.markdown, p?.summary, p?.request, p?.question].find(x => typeof x === 'string' && x.trim()) ?? '';
+const excerpt = (p: any): string => [p?.markdown, p?.summary, p?.request, p?.question, p?.state?.answer?.answer, p?.state?.result?.note, p?.state?.caseText, p?.state?.result?.steps?.map((x: any) => `${x.order}. ${x.action}`).join('\n'), p?.state?.result?.items?.map((x: any) => `- ${x.question}`).join('\n'), p?.state?.risks?.risks?.map((x: any) => `- ${x.reason}`).join('\n')].find(x => typeof x === 'string' && x.trim()) ?? '';
 
 export const SavedResultsView: React.FC<Props> = ({ onOpen, onGo }) => {
   const [viewing, setViewing] = useState<string | null>(null);
@@ -207,21 +216,44 @@ export const SavedResultsView: React.FC<Props> = ({ onOpen, onGo }) => {
   const [lead, setLead] = useState<{ id: string; text: string } | null>(null);
   const [error, setError] = useState('');
 
-  const load = () => { setError(''); listAllReports().then(setRows).catch(e => setError(e.message)); };
+  const [more, setMore] = useState(false);       // máy chủ còn trang sau
+  const [inside, setInside] = useState<{ q: string; ids: Set<string> } | null>(null); // kết quả có chữ đang tìm nằm TRONG nội dung
+  const [stale, setStale] = useState<Record<string, { missing: number; replaced: string[] }>>({});
+  const [renaming, setRenaming] = useState<{ id: string; title: string } | null>(null);
+
+  const load = () => {
+    setError('');
+    listAllReports().then(l => { setRows(l); setMore(l.length >= REPORT_PAGE); }).catch(e => setError(e.message));
+    staleReports().then(setStale).catch(() => undefined);
+  };
   useEffect(load, []);
+  const merge = (l: SavedReport[]) => setRows(v => [...(v ?? []), ...l.filter(x => !(v ?? []).some(y => y.report_id === x.report_id))]);
+  const loadMore = () => listAllReports('', all.length).then(l => { merge(l); setMore(l.length >= REPORT_PAGE); }).catch(e => setError(e.message));
+  // tìm cả trong nội dung ở máy chủ (kể cả kết quả chưa tải về)
+  useEffect(() => {
+    const k = q.trim();
+    if (k.length < 2) { setInside(null); return; }
+    let live = true;
+    const t = window.setTimeout(() => listAllReports(k).then(l => { if (live) { merge(l); setInside({ q: k, ids: new Set(l.map(r => r.report_id)) }); } }).catch(() => undefined), 300);
+    return () => { live = false; window.clearTimeout(t); };
+  }, [q]);
+  const patchMeta = async (r: SavedReport, m: { title?: string; pinned?: boolean }) => {
+    setError('');
+    try { await setReportMeta(r.report_id, m); setRows(v => (v ?? []).map(x => (x.report_id === r.report_id ? { ...x, ...m } : x))); setRenaming(null); } catch (e: any) { setError(e.message); }
+  };
 
   const all = rows ?? [];
-  const byKind = useMemo(() => Object.entries(all.reduce<Record<string, number>>((m, r) => ({ ...m, [r.kind]: (m[r.kind] || 0) + 1 }), {})).sort((a, b) => b[1] - a[1]), [all]);
+  const byKind = useMemo(() => Object.entries(all.reduce<Record<string, number>>((m, r) => ({ ...m, [typeKey(r)]: (m[typeKey(r)] || 0) + 1 }), {})).sort((a, b) => b[1] - a[1]), [all]);
   const shown = useMemo(() => {
     const k = q.trim().toLowerCase();
-    return all.filter(r => (!kind || r.kind === kind) && (!day || dayKey(when(r)) === day)
-      && (!k || r.title.toLowerCase().includes(k) || (KINDS[r.kind]?.label ?? r.kind).toLowerCase().includes(k)))
+    return all.filter(r => (!kind || typeKey(r) === kind) && (!day || dayKey(when(r)) === day)
+      && (!k || r.title.toLowerCase().includes(k) || (metaOf(r)?.label ?? r.kind).toLowerCase().includes(k) || (inside?.q === q.trim() && inside.ids.has(r.report_id))))
       .sort((a, b) => sort === 'name' ? a.title.localeCompare(b.title, 'vi') : (sort === 'oldest' ? 1 : -1) * (when(a).getTime() - when(b).getTime()));
-  }, [all, kind, day, q, sort]);
-  const groups = useMemo(() => shown.reduce<{ key: string; date: Date | null; list: SavedReport[] }[]>((acc, r) => {
-    const d = when(r), key = sort === 'name' ? 'name' : dayKey(d), last = acc[acc.length - 1];
+  }, [all, kind, day, q, sort, inside]);
+  const groups = useMemo(() => [...shown.filter(r => r.pinned), ...shown.filter(r => !r.pinned)].reduce<{ key: string; date: Date | null; list: SavedReport[] }[]>((acc, r) => {
+    const d = when(r), key = r.pinned ? 'pin' : sort === 'name' ? 'name' : dayKey(d), last = acc[acc.length - 1];
     if (last?.key === key) last.list.push(r);
-    else acc.push({ key, date: sort === 'name' ? null : d, list: [r] });
+    else acc.push({ key, date: key === 'pin' || sort === 'name' ? null : d, list: [r] });
     return acc;
   }, []), [shown, sort]);
   const latest = useMemo(() => all.length ? all.reduce((a, b) => (when(b) > when(a) ? b : a)) : null, [all]);
@@ -232,9 +264,9 @@ export const SavedResultsView: React.FC<Props> = ({ onOpen, onGo }) => {
     return () => { live = false; };
   }, [latestId]);
 
-  const canOpen = (r: SavedReport) => r.kind === 'answer' || Boolean(KINDS[r.kind]?.tab);
+  const canOpen = (r: SavedReport) => r.kind === 'answer' || Boolean(metaOf(r)?.tab);
   const openReport = (r: SavedReport) => {
-    const k = KINDS[r.kind];
+    const k = metaOf(r);
     if (r.kind === 'answer') setViewing(r.report_id);
     else if (k?.tab) onOpen(k.tab, r);
   };
@@ -246,17 +278,23 @@ export const SavedResultsView: React.FC<Props> = ({ onOpen, onGo }) => {
   const clear = () => { setKind(''); setDay(''); setQ(''); };
 
   const row = (r: SavedReport) => {
-    const meta = KINDS[r.kind], Icon = meta?.Icon ?? FileSearch, asking = confirmId === r.report_id, dt = when(r);
+    const meta = metaOf(r), Icon = meta?.Icon ?? FileSearch, asking = confirmId === r.report_id, dt = when(r), old = stale[r.report_id];
+    const oldText = old ? [old.missing && `${old.missing} tài liệu nguồn không còn trong kho`, old.replaced.length && `Đã có bản thay thế: ${old.replaced.join(', ')}`].filter(Boolean).join('. ') + '. Nên chạy lại trước khi dùng.' : '';
+    if (renaming?.id === r.report_id) return <li key={r.report_id} className="rz-row is-asking"><form className="rz-rename" onSubmit={e => { e.preventDefault(); if (renaming.title.trim()) void patchMeta(r, { title: renaming.title.trim() }); }}>
+      <input autoFocus value={renaming.title} maxLength={200} aria-label={`Tên mới của ${r.title}`} onChange={e => setRenaming({ ...renaming, title: e.target.value })} onKeyDown={e => { if (e.key === 'Escape') setRenaming(null); }} />
+      <button type="submit" className="rz-open" disabled={!renaming.title.trim()}>Lưu tên</button><button type="button" className="rz-open" onClick={() => setRenaming(null)}>Hủy</button></form></li>;
     return (
       <li key={r.report_id} className={`rz-row${asking ? ' is-asking' : ''}`}>
         <button type="button" className="rz-row-main" disabled={!canOpen(r) || asking} onClick={() => openReport(r)}>
           <span className="lx-tile" style={hue(meta?.hue ?? 'slate')} aria-hidden="true"><Icon size={18} /></span>
-          <span className="rz-txt"><b title={r.title}>{r.title}</b><small>{meta?.label ?? r.kind}<time dateTime={dt.toISOString()}>{sort === 'name' ? `${hour(dt)}, ${dayName(dt)}` : hour(dt)}</time></small></span>
+          <span className="rz-txt"><b title={r.title}>{r.title}</b><small>{meta?.label ?? r.kind}<time dateTime={dt.toISOString()}>{sort === 'name' || r.pinned ? `${hour(dt)}, ${dayName(dt)}` : hour(dt)}</time>{old && <em className="rz-old" title={oldText}>{old.missing ? 'Nguồn đã xóa' : 'Nguồn đã có bản mới'}</em>}</small></span>
         </button>
         <span className="rz-acts">{asking ? <span className="rz-confirm" role="group" aria-label={`Xác nhận xóa ${r.title}`}>
             <button type="button" className="is-del" disabled={deletingId === r.report_id} onClick={() => confirmDelete(r)}>{deletingId === r.report_id ? 'Đang xóa…' : 'Xóa'}</button>
             <button type="button" disabled={deletingId === r.report_id} onClick={() => setConfirmId(null)}>Hủy</button></span>
           : <>{canOpen(r) && <button type="button" className="rz-open" onClick={() => openReport(r)}>Mở</button>}
+            <button type="button" className="rz-ic" aria-pressed={!!r.pinned} onClick={() => void patchMeta(r, { pinned: !r.pinned })} aria-label={`${r.pinned ? 'Bỏ ghim' : 'Ghim'} ${r.title}`} title={r.pinned ? 'Bỏ ghim' : 'Ghim'}>{r.pinned ? <PinOff size={17} aria-hidden="true" /> : <Pin size={17} aria-hidden="true" />}</button>
+            {canRename(r) && <button type="button" className="rz-ic" onClick={() => setRenaming({ id: r.report_id, title: r.title })} aria-label={`Đổi tên ${r.title}`} title="Đổi tên"><Pencil size={16} aria-hidden="true" /></button>}
             <button type="button" className="rz-ic" onClick={() => setConfirmId(r.report_id)} aria-label={`Xóa ${r.title}`} title="Xóa kết quả này"><Trash2 size={17} aria-hidden="true" /></button></>}</span>
       </li>);
   };
@@ -265,34 +303,37 @@ export const SavedResultsView: React.FC<Props> = ({ onOpen, onGo }) => {
     <div className="rz-cols">
       {viewing && <AnswerViewer id={viewing} onClose={() => setViewing(null)} />}
       <section className="rz-paper" aria-label="Danh sách kết quả đã lưu">
+        {!canSaveReports() && <p className="rz-own">Đây là kết quả cá nhân của bạn. Kết quả làm trong không gian tổ chức không được lưu, hãy xuất tệp nếu cần giữ.</p>}
         {error && <p className="note is-error" role="alert">{error} <button type="button" className="rz-link" onClick={load}>Thử lại</button></p>}
         {all.length > 0 && <>
           <div className="rz-beat">
-            <header><h2>Nhịp làm việc</h2><small>14 ngày gần đây{all.length >= 100 ? ', tính trên 100 kết quả mới nhất' : ''}</small></header>
+            <header><h2>Nhịp làm việc</h2><small>14 ngày gần đây{more ? `, tính trên ${all.length} kết quả đã tải` : ''}</small></header>
             <Rhythm rows={all} day={day} onDay={setDay} />
           </div>
           <div className="rz-tools">
-            <label className="rz-find"><Search size={17} aria-hidden="true" /><input value={q} onChange={e => setQ(e.target.value)} placeholder="Tìm kết quả…" aria-label="Tìm theo tên kết quả" />
+            <label className="rz-find"><Search size={17} aria-hidden="true" /><input value={q} onChange={e => setQ(e.target.value)} placeholder="Tìm theo tên hoặc nội dung…" aria-label="Tìm theo tên kết quả" />
               {q && <button type="button" className="rz-ic" onClick={() => setQ('')} aria-label="Xóa từ khóa tìm kiếm"><X size={15} /></button>}</label>
-            <select value={kind} onChange={e => setKind(e.target.value)} aria-label="Lọc theo loại"><option value="">Mọi loại</option>{byKind.map(([k, n]) => <option key={k} value={k}>{KINDS[k]?.label ?? k} ({n})</option>)}</select>
+            <select value={kind} onChange={e => setKind(e.target.value)} aria-label="Lọc theo loại"><option value="">Mọi loại</option>{byKind.map(([k, n]) => <option key={k} value={k}>{KINDS[k]?.label ?? SKILL_NAME[k.slice(6)] ?? k} ({n})</option>)}</select>
             <select value={sort} onChange={e => setSort(e.target.value as SortMode)} aria-label="Sắp xếp kết quả"><option value="newest">Mới nhất</option><option value="oldest">Cũ nhất</option><option value="name">Tên A–Z</option></select>
           </div>
           {Boolean(kind || day || q.trim()) && <p className="rz-meta"><span>{shown.length} trong {all.length} kết quả</span><button type="button" className="rz-link" onClick={clear}>Xóa lọc</button></p>}
         </>}
         {rows === null && !error && <div className="rz-skel" role="status" aria-label="Đang tải kết quả"><i /><i /><i /></div>}
         {rows && all.length === 0 && <div className="rz-empty"><span className="rz-empty-art" aria-hidden="true"><i /><i /><i><FileSearch size={24} /></i></span>
-          <b>Chưa lưu kết quả nào</b><p>Bấm “Lưu” ở ô chat, hồ sơ tài liệu hoặc một kỹ năng, kết quả sẽ nằm ở đây.</p>
+          <b>Chưa lưu kết quả nào</b><p>Kết quả của mọi kỹ năng tự vào đây khi chạy xong. Câu trả lời ở ô chat thì bấm “Lưu vào Kết quả”.</p>
           <button type="button" className="rz-cta" onClick={() => onGo('documents')}><FileSearch size={17} />Lập hồ sơ tài liệu</button></div>}
         {all.length > 0 && shown.length === 0 && <div className="rz-empty"><p>Không có kết quả khớp bộ lọc.</p><button type="button" className="rz-open" onClick={clear}>Hiện tất cả {all.length} kết quả</button></div>}
-        <ol className="rz-log">{groups.map(g => <li key={g.key}>
+        <ol className="rz-log">{groups.map(g => <li key={g.key} className={g.key === 'pin' ? 'is-pin' : undefined}>
+          {g.key === 'pin' && <h3 className="rz-pin-h"><Pin size={15} aria-hidden="true" />Đã ghim</h3>}
           {g.date && <span className={`rz-date${dayKey(g.date) === dayKey(ago(0)) ? ' is-today' : ''}`} title={dayName(g.date)}><b>{g.date.getDate()}</b><small>{WEEKDAY[g.date.getDay()]}</small><em className="sr">{dayName(g.date)}</em></span>}
           <ul>{g.list.map(row)}</ul></li>)}</ol>
+        {more && !kind && !day && !q.trim() && <button type="button" className="rz-open rz-next" onClick={() => void loadMore()}>Hiện thêm kết quả cũ hơn</button>}
       </section>
 
       <aside className="rz-side" aria-label="Mở lại và tạo mới">
         {latest && <section className="rz-last"><h2>Gần nhất</h2>
           <button type="button" disabled={!canOpen(latest)} onClick={() => openReport(latest)}><span className="rz-sheet"><b>{latest.title}</b>{lead?.id === latest.report_id && lead.text ? <span className="md"><Markdown text={lead.text} /></span> : <span className="rz-lines" aria-hidden="true"><i /><i /><i /><i /></span>}</span>
-            <span className="rz-last-ft"><span>{KINDS[latest.kind]?.label ?? latest.kind}<small>{hour(when(latest))}, {dayName(when(latest)).toLowerCase()}</small></span><i><ArrowUpRight size={18} /></i></span></button></section>}
+            <span className="rz-last-ft"><span>{metaOf(latest)?.label ?? latest.kind}<small>{hour(when(latest))}, {dayName(when(latest)).toLowerCase()}</small></span><i><ArrowUpRight size={18} /></i></span></button></section>}
         <section className="rz-make"><h2>Tạo kết quả mới</h2>
           <ul>{MAKERS.map(({ tab, title, desc, hue: h, Icon }) => <li key={tab}><button type="button" title={title} onClick={() => onGo(tab)}><span className="lx-tile" style={hue(h)} aria-hidden="true"><Icon size={17} /></span><span><b>{title}</b><small>{desc}</small></span></button></li>)}</ul></section>
       </aside>

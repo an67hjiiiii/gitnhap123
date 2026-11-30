@@ -654,7 +654,7 @@ export interface TraceResult {
   covered_points: string[]; missing_points: string[]; note: string; flags: string[];
   input_tokens: number; output_tokens: number; latency_ms: number;
 }
-export interface SavedReport { report_id: string; workspace_id: string | null; kind: string; title: string; created_at: string; updated_at?: string; payload?: any }
+export interface SavedReport { report_id: string; workspace_id: string | null; kind: string; title: string; created_at: string; updated_at?: string; pinned?: boolean; tool?: string | null; payload?: any }
 
 /** coded: yêu cầu có mã FR-/NFR-…; list: dòng gạch đầu dòng/đánh số của một tài liệu danh mục. */
 export const extractRequirements = (sourceId: string, mode: 'coded' | 'list' = 'coded') =>
@@ -684,7 +684,11 @@ export const extractProcedure = (topic: string, sourceIds: string[]) =>
   post<ProcedureResult>('/studio/casework/procedure', { topic, source_ids: sourceIds, domain_pack: domainPack ?? undefined });
 export const getSecurityControls = () => call<{ standard: string; controls: TraceRequirement[] }>('/studio/security/controls');
 export const listReports = (kind: string) => call<SavedReport[]>(`/studio/reports?kind=${encodeURIComponent(kind)}`);
-export const listAllReports = () => call<SavedReport[]>('/studio/reports');
+export const REPORT_PAGE = 100;
+export const listAllReports = (q = '', offset = 0) => call<SavedReport[]>(`/studio/reports?offset=${offset}${q ? `&q=${encodeURIComponent(q)}` : ''}`);
+/** Kết quả có nguồn đã bị xóa hoặc đã có bản thay thế. */
+export const staleReports = () => call<Record<string, { missing: number; replaced: string[] }>>('/studio/reports-stale');
+export const setReportMeta = (id: string, meta: { title?: string; pinned?: boolean }) => call<{ report_id: string }>(`/studio/reports/${encodeURIComponent(id)}/meta`, { method: 'PATCH', body: JSON.stringify(meta) });
 export const getReport = (id: string) => call<SavedReport>(`/studio/reports/${encodeURIComponent(id)}`);
 // Báo cáo đã lưu là của cá nhân: trong không gian tổ chức backend không lưu (tránh giữ nội dung tổ chức sau khi rời đi).
 export const canSaveReports = () => !orgScope;
@@ -836,6 +840,11 @@ export const realIssues = (q: LibraryQuality, d: LibraryQuality['docs'][number])
 };
 // chỉ xét tài liệu của không gian đang mở (tổ chức: space_id do scoped() gắn)
 export const libraryQuality = () => call<LibraryQuality>(`/studio/library-quality${personalWs ? `?workspace_id=${encodeURIComponent(personalWs)}` : ''}`);
+// Việc cần xem xét: máy chủ tính từ tình trạng thật của kho; trạng thái "đã xử lý / bỏ qua" lưu theo người dùng
+export type WorkKind = 'replace' | 'conflict' | 'duplicate' | 'quality';
+export interface WorkItem { key: string; kind: WorkKind; source_ids: string[]; title: string; detail: string; count?: number }
+export const listWorkItems = () => call<{ open: WorkItem[]; handled: (WorkItem & { state: 'done' | 'ignored' })[] }>(`/studio/work-items${personalWs ? `?workspace_id=${encodeURIComponent(personalWs)}` : ''}`);
+export const setWorkItemState = (key: string, state: 'done' | 'ignored' | 'open') => call<{ key: string }>('/studio/work-items/state', { method: 'PUT', body: JSON.stringify({ key, state }) });
 export interface AdminFeedbackItem { run_id: string; rating: 1 | -1; note: string; created_at: string; user: string; query: string; answer: string; status: string; condition: string }
 // ---------------- Chấm mù nhiều người
 export interface RatingStudy { study_id: string; title: string; code: string; created_at: string; items: number; failed: number; ratings: number; raters: number }

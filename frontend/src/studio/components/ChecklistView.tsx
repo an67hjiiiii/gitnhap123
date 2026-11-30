@@ -1,5 +1,6 @@
 // Trang danh mục kiểm tra dùng chung: đối chiếu yêu cầu (trích từ tài liệu đặc tả), rà soát bảo mật (OWASP ASVS)
 // và rà soát theo tiêu chí cho mọi ngành (danh mục tự nhập hoặc lấy từ tài liệu danh mục).
+import { RunBar, useRun } from './tools/useRun';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle, ArrowRight, CheckCircle2, ChevronDown, ChevronRight, Columns3, Cpu, Download, Files, FileSearch, LayoutGrid, ListChecks, Quote, Rows3, Save, Search, Shield, ShieldAlert, ShieldCheck, Square, Trash2, UserCheck, X } from 'lucide-react';
 import { ProfilePreview, useProfileMotion } from './profile/ProfileParts';
@@ -145,11 +146,13 @@ export const ChecklistView: React.FC<{ mode: ChecklistMode; workspaceId: number 
   };
 
   const summary = () => ({ total: reqs.length, checked: checked.length, covered: count('COVERED'), partial: count('PARTIAL'), missing: count('MISSING'), errors: count('ERROR'), reviewed: Object.keys(review).length, tokens, seconds: ms / 1000 });
+  const [stamp] = useState(() => new Date().toLocaleString('vi-VN'));
+  const auto = useRun({ tool: mode === 'criteria' ? 'general:criteria' : 'software:criteria', kind: M.kind, ready: !running && !busy && reqs.length > 0 && checked.length > 0, hold: running || busy, title: `${M.title} ${subject} · ${stamp}`, workspaceId,
+    state: {}, payload: { source_id: sourceId, source_name: sourceName, standard, design_ids: designIds, requirements: reqs, results, review, summary: summary() } });
   const save = async () => {
     setBusy(true); setError(null);
     try {
-      if (canSaveReports()) await saveReport({ kind: M.kind, title: `${M.title} ${subject} · ${new Date().toLocaleString('vi-VN')}`, workspace_id: typeof workspaceId === 'string' && workspaceId ? workspaceId : null,
-        payload: { source_id: sourceId, source_name: sourceName, standard, design_ids: designIds, requirements: reqs, results, review, summary: summary() } });
+      await auto.saveNow();
       await refreshSaved(); setNote('Đã lưu báo cáo.');
     } catch (e: any) { setError(e.message); } finally { setBusy(false); }
   };
@@ -157,7 +160,7 @@ export const ChecklistView: React.FC<{ mode: ChecklistMode; workspaceId: number 
     setBusy(true); setError(null); setNote(null);
     try {
       const p = (await getReport(id)).payload;
-      setSourceId(p.source_id ?? ''); setSourceName(p.source_name ?? ''); setStandard(p.standard ?? ''); setDesign(new Set(p.design_ids));
+      auto.adopt(id); setSourceId(p.source_id ?? ''); setSourceName(p.source_name ?? ''); setStandard(p.standard ?? ''); setDesign(new Set(p.design_ids));
       setReqs(p.requirements); setResults(p.results); setReview(p.review || {}); setOpen(null);
       setNote('Đã mở báo cáo đã lưu.');
     } catch (e: any) { setError(e.message); } finally { setBusy(false); }
@@ -367,6 +370,7 @@ export const ChecklistView: React.FC<{ mode: ChecklistMode; workspaceId: number 
         {saved.length > 0 && <details className="tv-saved-list"><summary>Báo cáo đã lưu ({saved.length})</summary>
           <ul>{saved.map(s => <li key={s.report_id}><button onClick={() => void load(s.report_id)}>{s.title}</button><button className="icon-btn is-sm" aria-label={`Xóa ${s.title}`} onClick={() => void remove(s.report_id)}><Trash2 size={14} /></button></li>)}</ul>
         </details>}
+        <RunBar run={auto} tool={mode === 'criteria' ? 'general:criteria' : 'software:criteria'} />
       </div>
       {viewer.modal}
     </main>

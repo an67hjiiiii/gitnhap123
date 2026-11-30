@@ -1,6 +1,7 @@
 // Công cụ nghiệp vụ dùng chung cho các ngành: Kiểm tra điều kiện (một tình huống có đủ điều kiện theo quy định không)
 // và Quy trình từng bước (các bước, người thực hiện, thời hạn, hồ sơ). Kết luận tổng do máy chủ suy ra bằng luật cố định.
 import { skillSeed } from '../utils/skillSeed';
+import { RunBar, useRun } from './tools/useRun';
 import React, { useEffect, useMemo, useState } from 'react';
 import { AlertCircle, CheckCircle2, CircleHelp, Download, FileCheck2, ListOrdered, Scale, XCircle } from 'lucide-react';
 import { checkConditions, ConditionOverall, ConditionResult, ConditionVerdict, extractProcedure, ProcedureResult } from '../services/api';
@@ -48,8 +49,8 @@ export const Meta: React.FC<{ r: { agent_name: string; input_tokens: number; out
 export const ConditionCheckView: React.FC<{ docs: Doc[]; example: CaseExample }> = ({ docs, example }) => {
   const { pickable, picked, setPicked, ids, nameOf } = useDocs(docs);
   const viewer = useChunkViewer();
-  const [question, setQuestion] = useState(skillSeed);
-  const [caseText, setCaseText] = useState('');
+  const [question, setQuestion] = useState(() => (skillSeed() ? 'Trường hợp này có đáp ứng điều kiện theo quy định không?' : ''));
+  const [caseText, setCaseText] = useState(skillSeed);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<ConditionResult | null>(null);
@@ -68,6 +69,8 @@ export const ConditionCheckView: React.FC<{ docs: Doc[]; example: CaseExample }>
       '', '_Kết luận do luật cố định suy ra từ từng điều kiện có trích dẫn; là gợi ý, người có thẩm quyền quyết định._'].join('\n'), 'text/markdown;charset=utf-8');
   };
   const o = result ? OVERALL[result.overall] : null;
+  const saved = useRun({ tool: 'general:conditions', ready: !!result, title: `Điều kiện: ${caseText.trim()}`, state: { question, caseText, result }, ids,
+    restore: (s, src) => { setPicked(new Set(src)); setQuestion(s.question); setCaseText(s.caseText); setResult(s.result); } });
 
   return (
     <main className="pg tl tone-trace">
@@ -101,6 +104,7 @@ export const ConditionCheckView: React.FC<{ docs: Doc[]; example: CaseExample }>
           <p className="is-muted">Kết luận là gợi ý dựa trên tài liệu đã chọn; người có thẩm quyền quyết định.</p>
           <div className="tv-actions is-end"><button className="btn btn-ghost" onClick={exportMd}><Download size={15} />Xuất Markdown</button></div>
         </>}
+        <RunBar run={saved} tool="general:conditions" seed={caseText} />
       </div>
       {viewer.modal}
     </main>
@@ -128,6 +132,8 @@ export const ProcedureView: React.FC<{ docs: Doc[]; example: CaseExample }> = ({
       ...(result.documents.length ? ['', '## Hồ sơ cần chuẩn bị', ...result.documents.map(d => `- [ ] ${d.name} [${nameOf(d.citation, result.evidence)}]`)] : []),
       '', '_Mỗi bước có trích dẫn tài liệu gốc; bước không có căn cứ đã bị bỏ._'].join('\n'), 'text/markdown;charset=utf-8');
   };
+  const saved = useRun({ tool: 'general:procedure', ready: !!result, title: `Quy trình: ${topic.trim()}`, state: { topic, result, done: [...done] }, ids,
+    restore: (s, src) => { setPicked(new Set(src)); setTopic(s.topic); setResult(s.result); setDone(new Set(s.done)); } });
   const progress = useMemo(() => (result?.steps.length ? Math.round((done.size / result.steps.length) * 100) : 0), [done, result]);
 
   return (
@@ -169,6 +175,7 @@ export const ProcedureView: React.FC<{ docs: Doc[]; example: CaseExample }> = ({
           <Meta r={result} what="mục" />
           {result.steps.length > 0 && <div className="tv-actions is-end"><button className="btn btn-ghost" onClick={exportMd}><Download size={15} />Xuất danh sách việc (Markdown)</button></div>}
         </>}
+        <RunBar run={saved} tool="general:procedure" seed={topic} />
       </div>
       {viewer.modal}
     </main>

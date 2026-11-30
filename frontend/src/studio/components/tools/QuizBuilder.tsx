@@ -1,9 +1,12 @@
 // Giáo dục · Tạo câu hỏi ôn tập: trắc nghiệm 4 phương án từ tài liệu đã chọn; máy chủ bỏ câu có đáp án không nằm trong
 // đoạn trích. Có chế độ làm thử (chấm ngay) và xuất đề kèm đáp án.
+import { RunBar, useRun } from './useRun';
+import { skillSeed } from '../../utils/skillSeed';
+import { nearest, parseSay } from '../../utils/say';
 import React, { useState } from 'react';
 import { AlertCircle, CheckCircle2, Download, Eye, EyeOff, GraduationCap, RotateCcw, XCircle } from 'lucide-react';
 import { generateItems, QuizItem } from '../../services/api';
-import { csvCell, Doc, DocPicker, download, ToolHeader, useChunkViewer } from '../analysis/shared';
+import { csvCell, Doc, docId, DocPicker, download, ToolHeader, useChunkViewer } from '../analysis/shared';
 import { Meta, useDocs } from '../CaseworkViews';
 
 const LETTER = ['A', 'B', 'C', 'D'];
@@ -11,7 +14,7 @@ const LETTER = ['A', 'B', 'C', 'D'];
 export const QuizBuilder: React.FC<{ docs: Doc[] }> = ({ docs }) => {
   const { pickable, picked, setPicked, ids, nameOf } = useDocs(docs);
   const viewer = useChunkViewer();
-  const [count, setCount] = useState(8);
+  const [count, setCount] = useState(() => nearest(parseSay(skillSeed()).count, [5, 8, 10, 15], 8));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<(Awaited<ReturnType<typeof generateItems<QuizItem>>>) | null>(null);
@@ -27,6 +30,8 @@ export const QuizBuilder: React.FC<{ docs: Doc[] }> = ({ docs }) => {
     } catch (e: any) { setError(e.message); } finally { setBusy(false); }
   };
   const items = result?.items ?? [];
+  const saved = useRun({ tool: 'education:quiz', ready: !!result?.items.length, title: `Câu hỏi: ${pickable.find(d => docId(d) === ids[0])?.source_file ?? ''}${ids.length > 1 ? ` và ${ids.length - 1} tệp` : ''}`, state: { count, result, picks }, ids,
+    restore: (s, src) => { setPicked(new Set(src)); setCount(s.count); setResult(s.result); setPicks(s.picks ?? {}); } });
   const answered = Object.keys(picks).length;
   const correct = items.filter((q, i) => picks[i] === q.answer).length;
   const exportMd = () => download('cau-hoi-on-tap.md', ['# Câu hỏi ôn tập', '',
@@ -76,6 +81,7 @@ export const QuizBuilder: React.FC<{ docs: Doc[] }> = ({ docs }) => {
             <button className="btn btn-dark" onClick={exportMd}><Download size={15} />Xuất đề và đáp án</button>
           </div>
         </>}
+        <RunBar run={saved} tool="education:quiz" />
       </div>
       {viewer.modal}
     </main>

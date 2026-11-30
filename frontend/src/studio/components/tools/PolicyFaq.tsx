@@ -1,14 +1,17 @@
 // Nhân sự · Hỏi đáp chính sách: bộ câu hỏi thường gặp sinh từ nội quy; câu trả lời có con số không nằm trong đoạn trích bị bỏ.
+import { RunBar, useRun } from './useRun';
+import { skillSeed } from '../../utils/skillSeed';
+import { nearest, parseSay } from '../../utils/say';
 import React, { useMemo, useState } from 'react';
 import { AlertCircle, Download, MessageCircleQuestion, Search } from 'lucide-react';
 import { FaqItem, generateItems } from '../../services/api';
-import { Doc, DocPicker, download, ToolHeader, useChunkViewer } from '../analysis/shared';
+import { Doc, docId, DocPicker, download, ToolHeader, useChunkViewer } from '../analysis/shared';
 import { Meta, useDocs } from '../CaseworkViews';
 
 export const PolicyFaq: React.FC<{ docs: Doc[] }> = ({ docs }) => {
   const { pickable, picked, setPicked, ids, nameOf } = useDocs(docs);
   const viewer = useChunkViewer();
-  const [count, setCount] = useState(10);
+  const [count, setCount] = useState(() => nearest(parseSay(skillSeed()).count, [5, 10, 15], 10));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<Awaited<ReturnType<typeof generateItems<FaqItem>>> | null>(null);
@@ -22,6 +25,8 @@ export const PolicyFaq: React.FC<{ docs: Doc[] }> = ({ docs }) => {
       if (!r.items.length) setError('Chưa tạo được câu hỏi có căn cứ từ tài liệu này.');
     } catch (e: any) { setError(e.message); } finally { setBusy(false); }
   };
+  const saved = useRun({ tool: 'business_hr:faq', ready: !!result?.items.length, title: `Hỏi đáp: ${pickable.find(d => docId(d) === ids[0])?.source_file ?? ''}${ids.length > 1 ? ` và ${ids.length - 1} tệp` : ''}`, state: { count, result }, ids,
+    restore: (s, src) => { setPicked(new Set(src)); setCount(s.count); setResult(s.result); } });
   const items = useMemo(() => (result?.items ?? []).filter(i => !query.trim() || `${i.question} ${i.answer}`.toLowerCase().includes(query.toLowerCase())), [result, query]);
   const exportMd = () => result && download('hoi-dap-chinh-sach.md', ['# Hỏi đáp chính sách', '',
     ...result.items.flatMap(i => [`### ${i.question}`, i.answer, `_Căn cứ: ${nameOf(i.citation, result.evidence ?? [])}_`, ''])].join('\n'), 'text/markdown;charset=utf-8');
@@ -48,6 +53,7 @@ export const PolicyFaq: React.FC<{ docs: Doc[] }> = ({ docs }) => {
           <Meta r={{ ...result, removed: result.removed ?? 0 }} what="câu" />
           <div className="tv-actions is-end"><button className="btn btn-dark" onClick={exportMd}><Download size={15} />Xuất hỏi đáp</button></div>
         </>}
+        <RunBar run={saved} tool="business_hr:faq" />
       </div>
       {viewer.modal}
     </main>

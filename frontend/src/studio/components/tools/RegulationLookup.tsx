@@ -1,6 +1,7 @@
 // Giáo dục · Tra cứu quy chế theo Điều: mục lục Điều/Chương cắt từ văn bản (không dùng mô hình) và hỏi đáp trả về
 // đúng Điều; Điều được dẫn phải nằm trong các Điều hệ thống đã tìm.
 import { skillSeed } from '../../utils/skillSeed';
+import { RunBar, useRun } from './useRun';
 import React, { useEffect, useMemo, useState } from 'react';
 import { AlertCircle, BookOpenText, Search, Send } from 'lucide-react';
 import { Article, listArticles, lookupArticles } from '../../services/api';
@@ -23,6 +24,9 @@ export const RegulationLookup: React.FC<{ docs: Doc[] }> = ({ docs }) => {
   const [busy, setBusy] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [answer, setAnswer] = useState<Awaited<ReturnType<typeof lookupArticles>> | null>(null);
+
+  const run = useRun({ tool: 'education:lookup', ready: !!answer && !busy, title: `Tra cứu: ${question.trim()}`, state: { question, answer }, ids,
+    restore: (s, src) => { setPicked(new Set(src)); setQuestion(s.question); setAnswer(s.answer); } });
 
   useEffect(() => {
     if (!ids.length) { setArticles([]); return; }
@@ -62,6 +66,7 @@ export const RegulationLookup: React.FC<{ docs: Doc[] }> = ({ docs }) => {
           {answer.flags.map(f => <p key={f} className="tv-flag"><AlertCircle size={13} />{FLAG[f] ?? f}</p>)}
           <Meta r={{ ...answer, removed: 0 }} what="mục" />
         </section>}
+        <RunBar run={run} tool="education:lookup" seed={question} />
 
         {busy === 'index' && <p className="muted-line"><span className="spin is-dark" />Đang lập mục lục…</p>}
         {!busy && ids.length > 0 && articles.length === 0 && <p className="muted-line">Tài liệu đã chọn không chia theo Điều (không thấy dòng bắt đầu bằng "Điều 1", "Điều 2"…).</p>}

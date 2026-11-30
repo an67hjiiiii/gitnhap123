@@ -8,7 +8,7 @@ import { DocumentReader } from './DocumentReader';
 import { PageViewer } from './library/PageViewer';
 import { AlertTriangle, BookOpen, CheckCircle2, Download, ChevronRight, FileDiff, FileSearch, Globe, GitCompareArrows, LayoutGrid, List, MessageSquare, MoreVertical, Search, Upload } from 'lucide-react';
 import { Conflict, libraryHealth, savedConflicts, Trouble, TroubleAct, troubles } from '../utils/libraryHealth';
-import { Classification, DOC_TYPES, OrgTerms, setDocType, libraryQuality, LibraryQuality, documentValidity, DocValidity, getReport, listReports, sourceFileUrl, WorkspaceId } from '../services/api';
+import { Classification, DOC_TYPES, OrgTerms, setDocType, libraryQuality, LibraryQuality, listWorkItems, documentValidity, DocValidity, getReport, listReports, sourceFileUrl, WorkspaceId } from '../services/api';
 import type { DocumentInfo } from '../types';
 import { StudioModal } from './StudioModal';
 import { Cover, DriveLogo, Gauge, hueOf, titleOf, typeLabel } from './library/LibraryParts';
@@ -28,6 +28,7 @@ const PAGE = 48;
 type Sort = 'name' | 'type' | 'chunks' | 'new';
 
 type Props = {
+  initialFind?: string;
   docs: DocumentInfo[];
   loading?: boolean;
   workspaceId?: WorkspaceId;
@@ -44,12 +45,12 @@ type Props = {
   terms?: OrgTerms;
 };
 
-export const LibraryView: React.FC<Props> = ({ docs, loading = false, workspaceId, onOpenProfile, onOpenConsistency, onOpenCompare, onAsk, onUploadFile, onImportRemote, onRefreshDocs, remoteImportEnabled = true, inOrg = false, orgLevel, terms }) => {
+export const LibraryView: React.FC<Props> = ({ initialFind, docs, loading = false, workspaceId, onOpenProfile, onOpenConsistency, onOpenCompare, onAsk, onUploadFile, onImportRemote, onRefreshDocs, remoteImportEnabled = true, inOrg = false, orgLevel, terms }) => {
   const fileRef = useRef<HTMLInputElement>(null);
   const [uploading, setUploading] = useState(false);
   const [driveOpen, setDriveOpen] = useState(false);
   const [remoteOpen, setRemoteOpen] = useState(false);
-  const [q, setQ] = useState('');
+  const [q, setQ] = useState(initialFind ?? '');
   const [type, setType] = useState('');
   const [kind, setKind] = useState('');
   const [grid, setGrid] = useState(() => { try { return localStorage.getItem('oq-lib-view') === 'grid'; } catch { return false; } });
@@ -57,7 +58,7 @@ export const LibraryView: React.FC<Props> = ({ docs, loading = false, workspaceI
   const [issuesOpen, setIssuesOpen] = useState(false);
   const [opened, setOpened] = useState<DocumentInfo | null>(null);
   const view = (g: boolean) => { setGrid(g); try { localStorage.setItem('oq-lib-view', g ? 'grid' : 'list'); } catch { /* trình duyệt chặn lưu: dùng mặc định */ } };
-  React.useEffect(() => { setType(''); setKind(''); setQ(''); }, [workspaceId]);
+  React.useEffect(() => { setType(''); setKind(''); setQ(initialFind ?? ''); }, [workspaceId]);
   // Word, Excel vừa tải đang được chuyển thành trang ở máy chủ: hỏi lại vài lần tới khi xong
   const waits = useRef(0);
   const pending = docs.some(d => d.file_kind === 'pending');
@@ -74,6 +75,7 @@ export const LibraryView: React.FC<Props> = ({ docs, loading = false, workspaceI
   const [drag, setDrag] = useState(false);
   // Sức khỏe kho (Đợt 7): số thật từ máy chủ (kiểm tra chất lượng, luật hiệu lực văn bản), không ước tính
   const [health, setHealth] = useState<LibraryQuality | null>(null);
+  const [settled, setSettled] = useState<Set<string>>(new Set());
   const [healthError, setHealthError] = useState(false);
   const [healthTry, setHealthTry] = useState(0);
   const [conflicts, setConflicts] = useState<Conflict[]>([]);
@@ -83,6 +85,9 @@ export const LibraryView: React.FC<Props> = ({ docs, loading = false, workspaceI
     if (!docs.length) { setHealth(null); setValidity({}); return; }
     let alive = true;
     setHealth(null); setHealthError(false);
+    // tài liệu mà mọi việc đã được đánh dấu xử lý/bỏ qua ở trang Kết quả & công việc
+    setSettled(new Set());
+    listWorkItems().then(w => { const open = new Set(w.open.filter(i => i.kind !== 'conflict').flatMap(i => i.source_ids)); if (alive) setSettled(new Set(w.handled.flatMap(i => i.source_ids).filter(id => !open.has(id)))); }).catch(() => undefined);
     libraryQuality().then(q => alive && setHealth(q)).catch(() => alive && setHealthError(true));
     documentValidity(docs.slice(0, 60).map(d => String(d.id))).then(r => alive && setValidity(Object.fromEntries(r.documents.map(x => [x.source_id, x])))).catch(() => undefined);
     // mâu thuẫn: chỉ lấy kết quả người dùng đã chạy và lưu (không tự gọi mô hình); không gian tổ chức không lưu báo cáo
@@ -131,7 +136,7 @@ export const LibraryView: React.FC<Props> = ({ docs, loading = false, workspaceI
   const canEdit = (d: DocumentInfo) => d.classification === undefined || d.mine === true;
 
   const h = health && libraryHealth(health, docs.map(d => ({ id: String(d.id), name: d.source_file, failed: d.status === 'failed', typed: Boolean(typeOf(d)) })));
-  const list = h ? troubles(h, docs.map(d => ({ id: String(d.id), name: d.source_file })), conflicts) : [];
+  const list = (h ? troubles(h, docs.map(d => ({ id: String(d.id), name: d.source_file })), conflicts) : []).filter(t => t.act === 'type' || t.bad || !settled.has(t.id));
   const trouble = new Map(list.map(t => [t.id, t]));
   const bad = list.filter(t => t.bad).length;
   const ACT: Record<TroubleAct, string> = { reload: 'Tải bản khác', compare: 'So sánh', conflict: 'Xem mâu thuẫn', profile: 'Xem hồ sơ', type: 'Chọn loại' };

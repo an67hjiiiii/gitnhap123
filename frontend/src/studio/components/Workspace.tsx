@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ArrowRight, ArrowUp, Bot, BookOpen, Check, ChevronDown, Wrench, Paperclip, PanelRight, Pencil, RotateCcw, Archive, ListChecks, CornerDownRight, Link2, X, FileDown, FileText, Footprints, Inbox, MessageSquareText, Mic, Microscope, RefreshCw, Sparkles, Square, Upload, Users, Volume2, Wand2, Zap } from 'lucide-react';
-import { cancelRun, ChatStreamEvent, chatScope, ProductChatMode, resumeRun, saveSkillCard, routeSkill, runSkill, stopSkill, SKILL_LIST, SkillKey, SkillOutput, SkillRoute, ConversationMessage, getChunk, getConversation, getRawRun, sendAnalysis, sendChat, explainFailure, getDocuments, GroundingResult, listFeedback, listReports, getReport, Rating, answerReport, saveReport, exportDocx, canSaveReports, ocrImage } from '../services/api';
+import { cancelRun, ChatStreamEvent, chatScope, ProductChatMode, resumeRun, saveSkillCard, routeSkill, runSkill, stopSkill, suggestSkill, SKILL_LIST, SkillKey, SkillOutput, SkillRoute, ConversationMessage, getChunk, getConversation, getRawRun, sendAnalysis, sendChat, explainFailure, getDocuments, GroundingResult, listFeedback, listReports, getReport, Rating, answerReport, saveReport, exportDocx, canSaveReports, ocrImage } from '../services/api';
 import { FileIcon } from './FileIcon';
 import { WorkspaceContext, CtxTab } from './WorkspaceContext';
 import { DocumentReader } from './DocumentReader';
@@ -27,6 +27,7 @@ import { citeLabel, inlineCites, inlineCiteTokens } from '../utils/citations';
 import { canView, pageOf, partLabel } from '../utils/pages';
 import { PageViewer } from './library/PageViewer';
 import { SkillCard } from './SkillCard';
+import { SKILL_NAME, skillHasDocs } from '../utils/skillNames';
 import { parseSkillMessage, summarizeSkill } from '../utils/skillMessage';
 import { progressLabel } from '../utils/progress';
 
@@ -219,6 +220,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({ workspaceId, conversationI
   // thẻ kết quả kỹ năng (bản làm thử: chỉ giữ trong phiên, chưa lưu vào cuộc trò chuyện); after = số tin nhắn lúc tạo
   const [cards, setCards] = useState<{ id: number; convo: string; after: number; question: string; label: string; reason: string; out?: SkillOutput; error?: string }[]>([]);
   const [forced, setForced] = useState<SkillKey | null>(null);
+  const [offers, setOffers] = useState<Record<string, { key: string; ask: string }>>({});
   // hỏi lại khi mơ hồ: câu hỏi chờ người dùng chọn một cách hiểu (mục 3.4)
   const [clarify, setClarify] = useState<{ text: string; question: string; options: { agent: string; label: string }[] } | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -461,6 +463,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({ workspaceId, conversationI
       else if (run.status === 'CANCELLED') { setState('idle'); speak('Đã hủy lượt xử lý theo yêu cầu.'); }
       else {
         setState('completed'); speak(`Xong sau ${((run.metrics?.latency_ms ?? 0) / 1000).toLocaleString('vi-VN', { maximumFractionDigits: 1 })} giây.`);
+        if (isProd && run.status !== 'NO_EVIDENCE') void offerSkill(run.run_id, text);
         // Hỏi bằng giọng nói thì đọc to câu trả lời.
         if (spoken && run.status !== 'NO_EVIDENCE') readAloud(run.run_id, answerText(run.answer as any));
       }
@@ -509,6 +512,14 @@ export const Workspace: React.FC<WorkspaceProps> = ({ workspaceId, conversationI
     setChunk({ id, sourceId }); setCtxTab('sources'); setCtxOpen(true); foldCtx(false);
     try { const c = await getChunk(id); setChunk({ id, sourceId, source: c.source_name, text: c.text }); }
     catch (err: any) { setChunk({ id, sourceId, error: err.message }); }
+  };
+  // Câu vừa được luồng thường trả lời: hỏi bộ chọn xem có kỹ năng làm kỹ hơn không. Chỉ gợi ý, không tự chạy.
+  // Bỏ qua tra cứu và hỏi đáp (luồng thường đã làm đúng việc đó), câu nhiều vế, và kỹ năng kho chưa có tài liệu hợp.
+  const offerSkill = async (runId: string, question: string) => {
+    const ask = splitAsk(question).ask;
+    if (ask.length < 8 || (ask.match(/\?/g) ?? []).length > 1) return;
+    const { key } = await suggestSkill(ask.slice(0, 400)).catch(() => ({ key: null }));
+    if (key && SKILL_NAME[key] && !['education:lookup', 'business_hr:faq'].includes(key) && skillHasDocs(key, (allDocs.length ? allDocs : docs) as { doc_type?: string | null }[])) setOffers(o => ({ ...o, [runId]: { key, ask } }));
   };
   const saveAnswer = async (runId: string, question: string, markdown: string, cites: string[]) => {
     setSaved(s => ({ ...s, [runId]: 'Đang lưu…' }));
@@ -690,6 +701,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({ workspaceId, conversationI
                   </header>
                   <div className="md"><Markdown text={failed ? explainFailure(m.content) : inlineCiteTokens(stripSources(answerText(m.content)), allDocs.length ? allDocs : docs)} onCite={id => showChunk(id, run?.run_id)} /></div>
                   {!generalOnly && cites.length > 0 && <SourceList cites={cites} docs={allDocs.length ? allDocs : docs} onCite={id => showChunk(id, run?.run_id)} />}
+                  {run && offers[run.run_id] && <button type="button" className="ws-offer" onClick={() => { const [pack, id] = offers[run.run_id].key.split(':'); window.dispatchEvent(new CustomEvent('oq-open-tool', { detail: { pack, id, seed: offers[run.run_id].ask } })); }}><Wand2 size={15} /><span>Làm kỹ hơn bằng <b>{SKILL_NAME[offers[run.run_id].key]}</b></span></button>}
                   {run && <footer>
                     <span className="ws-meta">{((run.metrics?.input_tokens ?? 0) + (run.metrics?.output_tokens ?? 0)).toLocaleString('vi-VN')} token · {((run.metrics?.latency_ms ?? 0) / 1000).toLocaleString('vi-VN', { maximumFractionDigits: 1 })} giây</span>
                     <button type="button" onClick={() => { setFocusRun(run.run_id); setCtxTab('process'); setCtxOpen(true); }}><ListChecks size={13} />Quá trình</button>

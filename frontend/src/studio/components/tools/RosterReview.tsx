@@ -1,5 +1,7 @@
 // Giáo dục · Xét duyệt theo danh sách: ngưỡng lấy từ quy chế (có trích dẫn, người dùng sửa được) -> gán cột của bảng điểm
 // -> máy chủ so sánh từng hàng bằng mã cố định (không dùng mô hình) -> danh sách Đạt / Không đạt / Thiếu số liệu.
+import { RunBar, useRun } from './useRun';
+import { skillSeed } from '../../utils/skillSeed';
 import React, { useMemo, useState } from 'react';
 import { AlertCircle, Download, FileSpreadsheet, Plus, Sparkles, Trash2, Users } from 'lucide-react';
 import { evaluateRoster, extractThresholds, Op, parseTable, RosterResult, Table, Threshold } from '../../services/api';
@@ -34,7 +36,7 @@ const guessColumn = (label: string, columns: string[]) => {
 export const RosterReview: React.FC<{ docs: Doc[] }> = ({ docs }) => {
   const { pickable, picked, setPicked, ids, nameOf } = useDocs(docs);
   const viewer = useChunkViewer();
-  const [topic, setTopic] = useState(PRESETS[0]);
+  const [topic, setTopic] = useState(() => { const t = skillSeed(); return /cảnh báo|học vụ|thôi học/i.test(t) ? PRESETS[2] : /tốt nghiệp/i.test(t) ? PRESETS[1] : PRESETS[0]; });
   const [rules, setRules] = useState<Rule[]>([]);
   const [meta, setMeta] = useState<any>(null);
   const [table, setTable] = useState<Table | null>(null);
@@ -85,6 +87,8 @@ export const RosterReview: React.FC<{ docs: Doc[] }> = ({ docs }) => {
     }
     catch (e: any) { setError(e.message); } finally { setBusy(''); }
   };
+  const saved = useRun({ tool: 'education:roster', ready: !!result && !busy, title: `${topic.trim()}: ${fileName || 'danh sách'}`, state: { topic, rules, meta, table, fileName, idCol, yearCol, used, result }, ids,
+    restore: (s, src) => { setPicked(new Set(src)); setTopic(s.topic); setRules(s.rules.map((r: Rule) => ({ ...r, value: r.value ?? NaN }))); setMeta(s.meta); setTable(s.table); setFileName(s.fileName); setIdCol(s.idCol); setYearCol(s.yearCol); setUsed(s.used); setResult(s.result); } });
   const exportCsv = () => {
     if (!result) return;
     const head = ['Đối tượng', 'Kết quả', ...used.map(r => `${r.label} (${r.op} ${r.value})`)];
@@ -165,6 +169,7 @@ export const RosterReview: React.FC<{ docs: Doc[] }> = ({ docs }) => {
           <p className="is-muted">So sánh bằng mã cố định trên số liệu của bảng; ngưỡng lấy từ tài liệu đã chọn và có thể đã được bạn sửa.</p>
           <div className="tv-actions is-end"><button className="btn btn-ghost" onClick={exportCsv}><Download size={15} />Xuất danh sách (CSV)</button></div>
         </section>}
+        <RunBar run={saved} tool="education:roster" />
       </div>
       {viewer.modal}
     </main>
