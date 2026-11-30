@@ -148,3 +148,4 @@
 @media (max-width:767px){.on-bot p{right:auto;left:16px;top:12px}.st-app main.ox .on-seg button{min-width:72px}}
 .st-app main.ox .on-roll,.st-app main.ox .on-roll span:not(.sr){font:inherit;line-height:1.15em;letter-spacing:inherit;color:inherit;gap:0}.st-app main.ox .on-roll{display:inline-flex}.st-app main.ox .on-roll .on-dg{display:inline-block}.on-n,.on-in2 b{font-variant-numeric:proportional-nums}.on-n .on-dg{margin-right:-.015em}
 .on-r:not(.is-in),.on-r:not(.is-in) *{animation-play-state:paused!important}
+@media (prefers-reduced-motion:reduce){.ox ::before,.ox ::after{transition:none!important}}
