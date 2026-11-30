@@ -1,5 +1,6 @@
 // Giáo dục · Tra cứu quy chế theo Điều: mục lục Điều/Chương cắt từ văn bản (không dùng mô hình) và hỏi đáp trả về
 // đúng Điều; Điều được dẫn phải nằm trong các Điều hệ thống đã tìm.
+import { skillSeed } from '../../utils/skillSeed';
 import React, { useEffect, useMemo, useState } from 'react';
 import { AlertCircle, BookOpenText, Search, Send } from 'lucide-react';
 import { Article, listArticles, lookupArticles } from '../../services/api';
@@ -18,7 +19,7 @@ export const RegulationLookup: React.FC<{ docs: Doc[] }> = ({ docs }) => {
   const [articles, setArticles] = useState<Article[]>([]);
   const [open, setOpen] = useState<string>('');
   const [filter, setFilter] = useState('');
-  const [question, setQuestion] = useState('');
+  const [question, setQuestion] = useState(skillSeed);
   const [busy, setBusy] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [answer, setAnswer] = useState<Awaited<ReturnType<typeof lookupArticles>> | null>(null);

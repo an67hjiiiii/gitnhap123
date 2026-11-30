@@ -19,7 +19,7 @@ export const ContractReview: React.FC<{ docs: Doc[] }> = ({ docs }) => {
   const stop = useRef(false);
 
   useEffect(() => { contractCriteria().then(r => setCriteria(r.criteria)).catch(e => setError(e.message)); }, []);
-  useEffect(() => { if (!contract && docs.length) setContract(docId(docs.find(d => /hop.?dong|hợp đồng|contract/i.test(d.source_file)) ?? docs[0])); }, [docs]);
+  useEffect(() => { if (!contract && docs.length) setContract(docId(docs.find(d => d.doc_type === 'contract' || /hop.?dong|hợp đồng|contract/i.test(d.source_file)) ?? docs[0])); }, [docs]);
   const name = docs.find(d => docId(d) === contract)?.source_file ?? '';
 
   const run = async () => {

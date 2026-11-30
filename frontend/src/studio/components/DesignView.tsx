@@ -1,3 +1,4 @@
+import { skillSeed } from '../utils/skillSeed';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle, CheckCircle2, Circle, Copy, Download, KeyRound, ListTree, Loader2, PencilRuler, Save, Square, StickyNote, X, XCircle, Workflow } from 'lucide-react';
 import './profile/tools.css';
@@ -31,7 +32,7 @@ function Grounded({ item, onShow, sources }: { item: { citations: string[]; grou
 export const DesignView: React.FC<{ workspaceId: number | string; docs: Doc[] }> = ({ workspaceId, docs }) => {
   const { allDocs, saved, refreshSaved } = useAnalysisData('design');
   const viewer = useChunkViewer();
-  const [request, setRequest] = useState('');
+  const [request, setRequest] = useState(skillSeed);
   const [refs, setRefs] = useState<Set<string>>(new Set());
   const [steps, setSteps] = useState(fresh);
   const [points, setPoints] = useState<DesignPoint[]>([]);

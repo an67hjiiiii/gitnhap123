@@ -630,7 +630,8 @@ function DashboardWorkspace({
         </Suspense></PageBoundary>
         {officeMounted && <div className="office3d-keep" hidden={activeTab !== 'office'}><PageBoundary><Suspense fallback={<div className="office3d-page office3d-loading">Đang dựng văn phòng…</div>}><OfficeView docs={documents} workspaceName={currentWs?.name} domainPack={currentWs?.domain_pack} /></Suspense></PageBoundary></div>}
         <PageBoundary key={`b-${activeTab}`}><Suspense fallback={<div className="page-loading" role="status">Đang mở trang…</div>}>
-        {activeTab === 'toolkit' && <ToolkitView key={`tk-${currentWorkspaceId}`} pack={currentWs?.domain_pack} workspaceId={currentWorkspaceId} docs={documents} initialTool={toolTarget} />}
+        {activeTab === 'toolkit' && <ToolkitView key={`tk-${currentWorkspaceId}`} pack={currentWs?.domain_pack} workspaceId={currentWorkspaceId} docs={documents} initialTool={toolTarget} onGo={setActiveTab}
+          onAsk={q => { setActiveConversationId(null); setPrefill({ text: q, key: Date.now() }); setActiveTab('orchestration'); }} />}
         {activeTab === 'notifications' && user && <NotificationsView workspaces={workspaces} onGo={setActiveTab} onOrgChanged={() => { void refreshState(); }} />}
         {activeTab === 'compare' && <CompareView key={`cmp-${currentWorkspaceId}`} docs={documents} workspaceId={currentWorkspaceId} initial={comparePair} />}
         {activeTab === 'consistency' && <ConsistencyView key={`cons-${currentWorkspaceId}`} workspaceId={currentWorkspaceId} docs={documents} />}

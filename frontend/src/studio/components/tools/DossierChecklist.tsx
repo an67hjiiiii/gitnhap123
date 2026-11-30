@@ -1,5 +1,6 @@
 // Pháp lý · Hồ sơ thủ tục: giấy tờ cần nộp (người dùng đánh dấu đã có -> biết còn thiếu gì), các bước, thời hạn, lệ phí.
 // Mỗi mục có trích dẫn; mục không có căn cứ đã bị máy chủ bỏ.
+import { skillSeed } from '../../utils/skillSeed';
 import React, { useState } from 'react';
 import { AlertCircle, CheckCircle2, ClipboardList, Download, FolderCheck } from 'lucide-react';
 import { extractProcedure, ProcedureResult } from '../../services/api';
@@ -9,7 +10,7 @@ import { Meta, useDocs } from '../CaseworkViews';
 export const DossierChecklist: React.FC<{ docs: Doc[] }> = ({ docs }) => {
   const { pickable, picked, setPicked, ids, nameOf } = useDocs(docs);
   const viewer = useChunkViewer();
-  const [topic, setTopic] = useState('');
+  const [topic, setTopic] = useState(skillSeed);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<ProcedureResult | null>(null);

@@ -1148,6 +1148,9 @@ export async function chatScope(ws?: WorkspaceId, only?: string[]): Promise<stri
 }
 export const routeSkill = (message: string, sourceIds?: string[], skill?: SkillKey) => post<SkillRoute>('/studio/route', { message, source_ids: sourceIds, skill });
 
+/** Nói việc cần làm bằng lời thường, mô hình cục bộ chọn kỹ năng; key null = không kỹ năng nào hợp. */
+export const suggestSkill = (message: string) => post<{ key: string | null }>('/studio/skills/suggest', { message });
+
 export async function runSkill(skill: SkillKey, message: string, sourceIds: string[]): Promise<SkillOutput> {
   if (!sourceIds.length) throw new Error('Chưa có tài liệu phù hợp trong phạm vi hỏi cho kỹ năng này.');
   const mine = skillAbort = new AbortController();

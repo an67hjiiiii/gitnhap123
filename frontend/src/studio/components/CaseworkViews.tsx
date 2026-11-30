@@ -1,5 +1,6 @@
 // Công cụ nghiệp vụ dùng chung cho các ngành: Kiểm tra điều kiện (một tình huống có đủ điều kiện theo quy định không)
 // và Quy trình từng bước (các bước, người thực hiện, thời hạn, hồ sơ). Kết luận tổng do máy chủ suy ra bằng luật cố định.
+import { skillSeed } from '../utils/skillSeed';
 import React, { useEffect, useMemo, useState } from 'react';
 import { AlertCircle, CheckCircle2, CircleHelp, Download, FileCheck2, ListOrdered, Scale, XCircle } from 'lucide-react';
 import { checkConditions, ConditionOverall, ConditionResult, ConditionVerdict, extractProcedure, ProcedureResult } from '../services/api';
@@ -47,7 +48,7 @@ export const Meta: React.FC<{ r: { agent_name: string; input_tokens: number; out
 export const ConditionCheckView: React.FC<{ docs: Doc[]; example: CaseExample }> = ({ docs, example }) => {
   const { pickable, picked, setPicked, ids, nameOf } = useDocs(docs);
   const viewer = useChunkViewer();
-  const [question, setQuestion] = useState('');
+  const [question, setQuestion] = useState(skillSeed);
   const [caseText, setCaseText] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -109,7 +110,7 @@ export const ConditionCheckView: React.FC<{ docs: Doc[]; example: CaseExample }>
 export const ProcedureView: React.FC<{ docs: Doc[]; example: CaseExample }> = ({ docs, example }) => {
   const { pickable, picked, setPicked, ids, nameOf } = useDocs(docs);
   const viewer = useChunkViewer();
-  const [topic, setTopic] = useState('');
+  const [topic, setTopic] = useState(skillSeed);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<ProcedureResult | null>(null);

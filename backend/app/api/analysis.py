@@ -21,6 +21,7 @@ from app.core.rate_limit import SlidingLimiter
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import text
 
+from app.analysis.skill_suggest import suggest_skill
 from app.analysis.skill_router import SKILLS, route_skill
 from app.research.registry import product_agent_pack
 from app.research.product_intents import is_library_question
@@ -172,6 +173,10 @@ class RouteBody(BaseModel):
     message: str = Field(min_length=1, max_length=4000)
     source_ids: list[str] | None = Field(default=None, max_length=200)
     skill: str | None = Field(default=None, max_length=32)  # người dùng gọi bằng "/": bỏ qua luật nhận ý định
+
+
+class SuggestBody(BaseModel):
+    message: str = Field(min_length=3, max_length=400)
 
 
 class ProcedureBody(BaseModel):
@@ -466,6 +471,12 @@ def build_router(
         a, b = (labels[o] for o in options)
         return {"route": "clarify", "question": f"Bạn muốn hỏi về {a} hay {b}?",
                 "options": [{"agent": o, "label": labels[o]} for o in options]}
+
+    @router.post("/skills/suggest")
+    async def skills_suggest(body: SuggestBody, request: Request) -> dict:
+        """Trang Kỹ năng: mô hình cục bộ chọn kỹ năng hợp với câu nói thường; chỉ gợi ý, không đọc tài liệu."""
+        current_user(request)
+        return {"key": await _llm(suggest_skill(provider_factory(), body.message.strip()))}
 
     @router.post("/route")
     def route(body: RouteBody, request: Request) -> dict:

@@ -17,7 +17,7 @@ const SAY: Partial<Record<NavigationTab, string>> = {
   overview: 'Xem nhanh hệ thống đang chạy tốt tới đâu.',
   composer: 'Chọn nhiều tài liệu rồi để đội 11 Agent chia mục viết báo cáo có trích dẫn.',
   documents: 'Đọc hiểu một tài liệu chỉ trong vài phút.',
-  toolkit: 'Chọn kỹ năng theo ngành, mở là chạy trên tài liệu của bạn.',
+  toolkit: 'Nói việc bạn cần làm, tôi chọn kỹ năng giúp bạn.',
   compare: 'Chọn bản cũ và bản mới, mình chỉ ra Điều nào đổi.',
   library: 'Tài liệu của bạn: tải lên, phân loại, mở hồ sơ.',
   results: 'Mở lại kết quả đã lưu, việc cần xem xét và đơn từ.',
