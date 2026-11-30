@@ -1144,7 +1144,15 @@ class PostgresRunStore:
                      ("run_id", "created_at", "condition", "query", "status", "lifecycle_status", "metrics")} for row in rows]
 
     # ---- Bản gọn cho trang Tổng quan: cùng kết quả với list()/get() nhưng không tải các cột JSON lớn của từng lượt.
-    def list_light(self, limit: int = 30) -> list[dict[str, Any]]:
+    @staticmethod
+    def _product_only() -> list[Any]:
+        """Lượt ở ô chat. Thực nghiệm không ghi chế độ, bộ câu hỏi đánh giá không gắn cuộc trò chuyện;
+        lượt chat trước khi có hai chế độ thì nhận ra bằng request_route (chỉ đường sản phẩm ghi)."""
+        return [RunRecord.conversation_id.is_not(None),
+                or_(RunRecord.extra_data["mode_requested"].as_string().is_not(None),
+                    RunRecord.extra_data[("effective_config", "request_route")].as_string().is_not(None))]
+
+    def list_light(self, limit: int = 30, product_only: bool = False) -> list[dict[str, Any]]:
         """Như list(), nhưng đọc các cột đã lưu sẵn khi ghi (save() ghi cùng giá trị vào cột và extra_data); chỉ created_at
         (chuỗi gốc) và lifecycle_status (không có cột riêng) lấy từ extra_data. Nhanh hơn ~3-4 lần với vài trăm lượt."""
         with self.session_factory() as db:
@@ -1152,17 +1160,17 @@ class PostgresRunStore:
                 RunRecord.run_id, RunRecord.extra_data["created_at"], RunRecord.condition, RunRecord.query,
                 RunRecord.status, RunRecord.extra_data["lifecycle_status"], RunRecord.metrics,
                 RunRecord.extra_data["mode_requested"],
-            ).where(*self._scope())
+            ).where(*self._scope(), *(self._product_only() if product_only else []))
              .order_by(RunRecord.created_at.desc(), RunRecord.run_id.desc()).limit(limit)).all()
             keys = ("run_id", "created_at", "condition", "query", "status", "lifecycle_status", "metrics", "mode_requested")
             return [dict(zip(keys, row)) for row in rows]
 
-    def recent_citations(self, limit: int = 120) -> list[str]:
+    def recent_citations(self, limit: int = 120, product_only: bool = False) -> list[str]:
         """Mọi mã đoạn được trích dẫn trong `limit` lượt gần nhất, gom bằng MỘT truy vấn
         (thay cho gọi get() từng lượt rồi đọc task_results[*].citations[*])."""
         path = func.jsonb_path_query_array(cast(RunRecord.extra_data, JSONB), cast(literal("$.task_results[*].citations[*]"), JSONPATH))
         with self.session_factory() as db:
-            arrays = db.execute(select(path).where(*self._scope())
+            arrays = db.execute(select(path).where(*self._scope(), *(self._product_only() if product_only else []))
                                 .order_by(RunRecord.created_at.desc(), RunRecord.run_id.desc()).limit(limit)).scalars().all()
         return [str(c) for arr in arrays for c in (arr or [])]
 

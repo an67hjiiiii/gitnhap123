@@ -115,8 +115,8 @@ const OverviewViewImpl: React.FC<{ health?: HealthResponse | null; userName?: st
         {error && <p className="note is-error" role="alert">{error}</p>}
         {!data ? (busy ? <div className="ox-skel" role="status" aria-label="Đang tải số liệu"><i /><i /><i /></div> : null) : <>
           <div className="ox-kpis">
-            <section className="ox-lead" aria-label="Lượt hỏi và phân tích">
-              <span className="ox-lead-l">Lượt hỏi và phân tích</span><b><CountUp value={data.runs} /></b>
+            <section className="ox-lead" aria-label="Lượt hỏi">
+              <span className="ox-lead-l">Lượt hỏi</span><b><CountUp value={data.runs} /></b>
               <em>{delta == null ? `${last7.toLocaleString('vi-VN')} lượt trong 7 ngày qua` : <>{delta >= 0 ? <TrendingUp size={15} aria-hidden="true" /> : <TrendingDown size={15} aria-hidden="true" />}{delta > 0 ? '+' : ''}{delta}% so với 7 ngày trước</>}</em>
               <LeadArea days={data.daily} /></section>
             <Kpi I={ShieldCheck} tone="green" label="Đủ bằng chứng" value={complete == null ? 'Chưa có' : `${complete}%`} ctx={`${(s.COMPLETE || 0).toLocaleString('vi-VN')} trên ${data.runs.toLocaleString('vi-VN')} lượt`} viz={<Ring value={complete} tone="green" label="Đủ bằng chứng" />} />

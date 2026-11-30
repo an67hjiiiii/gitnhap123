@@ -1191,21 +1191,21 @@ def build_router(
 
     @router.get("/overview")
     def overview(request: Request) -> dict:
-        """Số liệu sử dụng thật của tài khoản: tài liệu, lượt chạy theo điều kiện và trạng thái, token, phản hồi, báo cáo."""
+        """Số liệu sử dụng thật của tài khoản: tài liệu, lượt hỏi ở ô chat (không tính lượt thực nghiệm), token, phản hồi, báo cáo."""
         user = current_user(request)
         owner = str(user["user_id"])
         pipeline = owner_pipeline(user)
         sources = pipeline.source_store.list_sources()
         store = pipeline.run_store
         # kho PostgreSQL có truy vấn gọn (không tải cột JSON lớn, gom trích dẫn trong một truy vấn); kho tệp dùng cách cũ
-        runs = store.list_light(limit=500) if hasattr(store, "list_light") else store.list(limit=500)
+        runs = store.list_light(limit=500, product_only=True) if hasattr(store, "list_light") else store.list(limit=500)
         names = {s["source_id"]: s["source_name"] for s in sources}
         cited: Counter = Counter()
         # shortcut: đọc toàn bộ đoạn của tài khoản để tách từ ghép; kho rất lớn thì cần lưu sẵn từ vựng
         topics = reading.question_topics(runs, reading.bigram_vocabulary(c.text for c in pipeline.source_store.chunks(None)))
         window = runs[:OVERVIEW_CITE_WINDOW]  # 120 lượt gần nhất; cần cột citations riêng nếu muốn đếm toàn bộ
         if hasattr(store, "recent_citations"):
-            citations = store.recent_citations(len(window))
+            citations = store.recent_citations(len(window), product_only=True)
         else:
             citations = [cid for r in window for res in (store.get(r["run_id"]) or {}).get("task_results") or [] for cid in res.get("citations") or []]
         for cid in citations:

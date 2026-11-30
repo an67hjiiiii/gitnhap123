@@ -237,3 +237,25 @@ def test_planning_pattern_ids_do_not_hide_answer(world):
     with factory.begin() as s:  # mất quyền với tài liệu thật thì vẫn ẩn
         s.get(OrgMemberRecord, (SP, "binh")).level = "STAFF"
     assert binh.get("r_plan_secret")["answer"] == REDACTED_ANSWER
+
+
+def test_overview_counts_only_chat_runs(world):
+    from app.storage.postgres.runtime import PostgresConversationStore
+
+    factory, _ = world
+    conv = PostgresConversationStore(factory, "chi").create("Hỏi")["conversation_id"]
+    store = PostgresRunStore(factory, "chi")
+    extras = {
+        "chat": {"conversation_id": conv, "mode_requested": "quick"},
+        "chat_cu": {"conversation_id": conv, "effective_config": {"request_route": "adaptive"}},  # trước khi có hai chế độ
+        "thuc_nghiem": {"mode_requested": None},
+        "danh_gia_auto": {"mode_requested": "orchestrate", "effective_config": {"request_route": "adaptive"}},  # không có cuộc trò chuyện
+        "phan_tich_abc": {"conversation_id": conv, "mode_requested": None, "effective_config": {"condition": "A"}},
+    }
+    for run_id, extra in extras.items():
+        target = PostgresRunStore(factory, "chi", conversation_id=extra.get("conversation_id"))
+        target.save({**_run(run_id), **extra, "task_results": [{"citations": [f"{run_id}_c0001"]}]})
+    assert {r["run_id"] for r in store.list_light(product_only=True)} == {"chat", "chat_cu"}
+    assert len(store.list_light()) == 5
+    if factory.kw["bind"].dialect.name == "postgresql":
+        assert set(store.recent_citations(120, product_only=True)) == {"chat_c0001", "chat_cu_c0001"}
