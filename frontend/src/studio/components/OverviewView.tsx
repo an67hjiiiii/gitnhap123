@@ -203,7 +203,7 @@ function Week({ days }: { days: NonNullable<Overview['daily_status']> }) {
 /** Chủ đề: cỡ bong bóng theo số lượt. */
 function Bubbles({ topics, days }: { topics: Overview['topics']; days: number }) {
   const max = Math.max(...topics.map(t => t.count));
-  return <div className="on-bb">{topics.map((t, i) => <span key={t.term} className={i < 2 ? 'is-d' : i < 5 ? 'is-m' : undefined} style={{ ['--s' as string]: .72 + t.count / max * .28 }} title={`${t.term}: ${t.count} lượt (${t.previous} lượt ở ${days} ngày trước)`}><b>{t.term}</b><em>{t.count}</em></span>)}</div>;
+  return <div className="on-bb">{topics.map(t => <span key={t.term} className={t.count > max * .95 ? 'is-d' : t.count > max * .72 ? 'is-m' : undefined} style={{ ['--s' as string]: .72 + t.count / max * .28 }} title={`${t.term}: ${t.count} lượt (${t.previous} lượt ở ${days} ngày trước)`}><b>{t.term}</b><em>{t.count}</em></span>)}</div>;
 }
 const TL_HUE = (a: string) => /xóa/i.test(a) ? 'pink' : /nạp|tải/i.test(a) ? 'green' : /hỏi/i.test(a) ? 'blue' : /lưu|báo cáo/i.test(a) ? 'orange' : /so sánh|mâu thuẫn|rà|đánh giá/i.test(a) ? 'teal' : 'violet';
 function Recent({ n }: { n: number }) {
@@ -217,11 +217,12 @@ function Recent({ n }: { n: number }) {
 // ---------------- Tài khoản mới: chưa có lượt hỏi nào
 const STARTERS: Record<string, string> = { contract: 'Hợp đồng này có điều khoản nào bất lợi?', regulation: 'Tóm tắt những điểm chính của quy chế', internal_rules: 'Nghỉ phép phải báo trước mấy ngày?', lecture: 'Giải thích các khái niệm chính trong bài giảng', software_spec: 'Liệt kê các yêu cầu chức năng', report: 'Số liệu nổi bật trong báo cáo là gì?' };
 const SHOW = [['Xét điều kiện hồ sơ', ClipboardCheck, 'a'], ['Soát hợp đồng', Scale, 'b'], ['So sánh phiên bản', GitCompareArrows, 'c'], ['Tạo câu hỏi ôn tập', GraduationCap, 'd']] as const;
+const GENERIC = ['Tóm tắt những điểm chính trong tài liệu', 'Có những mốc thời gian nào cần nhớ?', 'Ai chịu trách nhiệm việc gì?'];
 function First({ docs, has, sources, saved, onGo, onAsk }: { docs: DocumentInfo[]; has: boolean; sources: number; saved: number; onGo: (t: NavigationTab) => void; onAsk: (q: string) => void }) {
-  const qs = [...new Set(docs.map(d => STARTERS[d.doc_type ?? '']).filter(Boolean))].slice(0, 3);
+  const qs = [...new Set(docs.map(d => STARTERS[d.doc_type ?? '']).filter(Boolean)), ...(docs.length ? GENERIC : [])].slice(0, 3);
   return <>
     <div className="on-r is-2c">
-      {has ? <section className="on-t on-have"><header><h2>Kho đã sẵn sàng</h2><button type="button" className="on-sky" onClick={() => onGo('library')}>{sources} tài liệu</button></header><div className="on-docs is-fan">{docs.slice(0, 3).map((d, i) => <button key={String(d.id)} type="button" onClick={() => onGo('library')} title={d.source_file}><span className={`on-cv is-${i % 4}`}><Cover doc={d} type={d.doc_type ?? ''} /></span><b>{docName(d.source_file)}</b></button>)}</div></section>
+      {has ? <section className="on-t on-have"><header><h2>Kho đã sẵn sàng</h2><button type="button" className="on-sky" onClick={() => onGo('library')}>{sources} tài liệu</button></header><div className={`on-docs is-fan${docs.length < 3 ? ' is-few' : ''}`}>{docs.slice(0, 3).map((d, i) => <button key={String(d.id)} type="button" onClick={() => onGo('library')} title={d.source_file}><span className={`on-cv is-${i % 4}`}><Cover doc={d} type={d.doc_type ?? ''} /></span><b>{docName(d.source_file)}</b></button>)}</div></section>
         : <button type="button" className="on-drop" onClick={() => onGo('library')}><span className="on-fan" aria-hidden="true"><FileIcon name="a.docx" size={66} /><FileIcon name="a.pdf" size={86} /><FileIcon name="a.xlsx" size={66} /></span><b>Thêm tài liệu đầu tiên</b><small>PDF, Word, Excel, ảnh chụp hoặc từ Google Drive</small></button>}
       <section className="on-t on-talk"><header><h2>{qs.length ? 'Thử hỏi' : 'Hỏi là có nguồn'}</h2></header>
         {qs.length ? <div className="on-qs">{qs.map((q, i) => <button key={q} type="button" className={i ? undefined : 'is-1'} onClick={() => onAsk(q)}>{q}<ArrowRight size={16} /></button>)}</div>

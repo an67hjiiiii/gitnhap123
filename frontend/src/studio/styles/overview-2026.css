@@ -110,3 +110,4 @@
 @media (max-width:1279px){.on-r.is-2,.on-r.is-2b{grid-template-columns:minmax(0,1fr)}.on-r.is-2c{grid-template-columns:minmax(0,1fr)}.on-col{grid-template-columns:1fr 1fr;grid-template-rows:auto}.st-app main.ox .on-ban h2{font-size:26px;line-height:34px}.on-bb{min-height:0}}
 @media (max-width:767px){.on-col{grid-template-columns:minmax(0,1fr)}.st-app main.ox .on-mini button{font-size:12px}.on-mini{margin-left:-8px;margin-right:-8px}}
 .on-ban h2{text-wrap:balance}
+.on-docs.is-few{grid-template-columns:repeat(auto-fit,minmax(130px,1fr))!important}.st-app main.ox .on-docs.is-few .lx-cover{zoom:1!important;left:26px;right:26px}.on-duel-b small{white-space:nowrap}
