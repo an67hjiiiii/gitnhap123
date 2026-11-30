@@ -132,13 +132,14 @@ export const ToolkitView: React.FC<{ pack?: string | null; initialTool?: { pack:
   const [found, setFound] = useState<Found | null>(null);
   const [error, setError] = useState('');
   const [seen, setSeen] = useState('');
-  const [open, setOpen] = useState<{ pack: string; id: string } | null>(initialTool ?? null);
+  const [open, setOpen] = useState<{ pack: string; id: string } | null>(null);
   const [only, setOnly] = useState<Doc[] | null>(null); // tài liệu chọn sẵn khi mở từ gợi ý
   const ask = React.useRef(0);
-  const [nonce, setNonce] = useState(0);  // mở lại cùng kỹ năng với câu khác thì dựng mới
   const [recent, setRecent] = useState<SavedReport[]>([]);
   React.useEffect(() => { if (!open && canSaveReports()) listAllReports().then(l => setRecent([...l].sort((a, b) => (b.updated_at ?? '').localeCompare(a.updated_at ?? '')))).catch(() => undefined); }, [open]);
-  React.useEffect(() => { if (initialTool) { setSkillSeed(initialTool.seed ?? ''); setOnly(null); setOpen(initialTool); setNonce(n => n + 1); } }, [initialTool?.pack, initialTool?.id, initialTool?.key]);
+  // đổi đích ngay trong lượt vẽ: làm ở effect thì kỹ năng dựng hai lần, lần đầu ăn mất bản lưu đang chờ mở
+  const [target, setTarget] = useState<typeof initialTool>(null);
+  if (initialTool && initialTool !== target) { setTarget(initialTool); setSkillSeed(initialTool.seed ?? ''); setOnly(null); setOpen(initialTool); }
   const fits = React.useMemo(() => Object.fromEntries(ALL.map(t => { const want = FITS[keyOf(t)] ?? []; return [keyOf(t), docs.filter(d => want[0] === 'any' || want.includes(d.doc_type ?? ''))]; })), [docs]);
   const tool = open ? ALL.find(t => t.pack === open.pack && t.id === open.id) : undefined;
   const start = (key: string, opts: { seed?: string; docs?: Doc[] } = {}) => {
@@ -158,8 +159,8 @@ export const ToolkitView: React.FC<{ pack?: string | null; initialTool?: { pack:
     const g = GROUPS.find(x => x.id === groupOf(tool))!, siblings = ALL.filter(t => groupOf(t) === g.id);
     // chỉ chọn sẵn tài liệu hợp với kỹ năng; không có thì để cả kho cho người dùng tự chọn
     const fit = fits[keyOf(tool)], named = skillSeed() ? namedDoc(skillSeed(), fit) : undefined, mine = only ?? (named ? [named] : undefined) ?? (fit.length >= need(tool) ? fit : docs);
-    // hai kỹ năng này chọn tệp từ chính danh sách truyền vào: đưa tệp hợp lên đầu, vẫn giữ cả kho (loại tự nhận có thể sai)
-    const use = tool.id === 'contract' || tool.id === 'compare' ? [...mine, ...docs.filter(d => !mine.includes(d))] : mine;
+    // ba kỹ năng này cần cả kho (chọn tệp từ danh sách truyền vào, hoặc đối chiếu đặc tả với tài liệu thiết kế): tệp hợp lên đầu, vẫn giữ phần còn lại
+    const use = tool.id === 'contract' || tool.id === 'compare' || keyOf(tool) === 'software:criteria' ? [...mine, ...docs.filter(d => !mine.includes(d))] : mine;
     const pair = tool.id === 'compare' && only?.length === 2 ? { old: String(only[0].id), new: String(only[1].id) } : null;
     return (
       <div className={`tk is-${open.pack}`}>
@@ -169,7 +170,7 @@ export const ToolkitView: React.FC<{ pack?: string | null; initialTool?: { pack:
           {siblings.length > 1 && <nav className="tk-switch" aria-label="Chuyển kỹ năng cùng nhóm">{siblings.map(t => { const on = t === tool;
             return <button key={keyOf(t)} className={on ? 'is-on' : ''} aria-current={on ? 'page' : undefined} onClick={() => start(keyOf(t))}>{SKILL_NAME[keyOf(t)]}</button>; })}</nav>}
         </div>
-        <React.Fragment key={`${keyOf(tool)}-${nonce}`}>{tool.render({ docs: use, workspaceId, pair })}</React.Fragment>
+        <React.Fragment key={`${keyOf(tool)}-${target?.key ?? 0}`}>{tool.render({ docs: use, workspaceId, pair })}</React.Fragment>
       </div>
     );
   }

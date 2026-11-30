@@ -26,3 +26,24 @@ export function skillHasDocs(key: string, docs: { doc_type?: string | null }[]):
   const want = FITS[key] ?? [];
   return docs.filter(d => want[0] === 'any' || want.includes(d.doc_type ?? '')).length >= (key === 'legal_admin:compare' ? 2 : 1);
 }
+
+// Ô chat: chỉ mời dùng kỹ năng khi mô hình chọn VÀ câu có dấu hiệu của việc đó. Riêng mô hình gợi ý thừa 5/15 câu hỏi thường.
+// Không có tra cứu, hỏi đáp: luồng trả lời thường đã làm đúng việc đó.
+const fold = (v: string) => v.normalize('NFD').replace(/\p{M}/gu, '').replace(/đ/gi, 'd').toLowerCase();
+const INTENT: Record<string, RegExp> = {
+  'business_hr:approval': /\b(ai|sep|trinh|duyet|ky|cap nao|tham quyen|dong y)\b/,
+  'general:conditions': /du (dieu kien|tieu chuan)|co duoc\b.*khong|\bduoc\b.*\b(khong|chua)\b|\bdu\b.*\bchua\b|hop le/,
+  'education:roster': /danh sach|ca lop|ca khoa|excel|\bfile\b|hang loat|\bloc\b|ca bang|bang diem/,
+  'business_hr:pay': /\btinh\b|tien (lam them|tang ca)|(lam them|tang ca).*tien|bao nhieu tien|phep (con|nam)|con.*phep/,
+  'general:criteria': /tieu chi|checklist|danh muc|du (cac )?(muc|phan)|thieu (muc|phan)/,
+  'general:procedure': /cac buoc|tung buoc|quy trinh|thu tuc|lan luot|trinh tu|khau nao|phai lam (gi|nhung gi)|lam (the nao|sao) de|huong dan/,
+  'legal_admin:dossier': /giay to|giay gi|ho so|\bnop\b|chuan bi (nhung )?gi|mang theo/,
+  'legal_admin:contract': /ra soat|\bsoat\b|rui ro|bat loi|\bbay\b|thiet|truoc khi ky|nen ky|qua nang|thieu (noi dung|dieu khoan)/,
+  'legal_admin:compare': /khac (nhau|gi|o dau)|thay doi|so sanh|doi chieu|diem moi|sua (gi|doi)|bo (gi|di)|so voi (ban|truoc)/,
+  'legal_admin:validity': /hieu luc|het han|bi thay the|con (dung|ap dung)|ap dung tu/,
+  'software:criteria': /\b(fr|nfr|uc|req)-?\d|truy vet|asvs|dap ung.*yeu cau|yeu cau.*dap ung/,
+  'software:req_quality': /mo ho|chung chung|viet.*(ro|on)|kiem thu duoc/,
+  'software:design': /thiet ke|\bapi\b|openapi|co so du lieu|\bcsdl\b/,
+  'education:quiz': /trac nghiem|on tap|on bai|ra de|tao de|\d+ cau|cau hoi (kiem tra|on)/,
+};
+export const chatOffer = (question: string, key: string | null) => Boolean(key && INTENT[key]?.test(fold(question)));

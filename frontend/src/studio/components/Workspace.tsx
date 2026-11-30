@@ -27,7 +27,7 @@ import { citeLabel, inlineCites, inlineCiteTokens } from '../utils/citations';
 import { canView, pageOf, partLabel } from '../utils/pages';
 import { PageViewer } from './library/PageViewer';
 import { SkillCard } from './SkillCard';
-import { SKILL_NAME, skillHasDocs } from '../utils/skillNames';
+import { chatOffer, SKILL_NAME, skillHasDocs } from '../utils/skillNames';
 import { parseSkillMessage, summarizeSkill } from '../utils/skillMessage';
 import { progressLabel } from '../utils/progress';
 
@@ -378,7 +378,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({ workspaceId, conversationI
     speak(mode === 'quick' ? 'Đang tra cứu nhanh trong tài liệu…' : 'Đang phân tích và điều phối tác tử phù hợp…');
     try {
       const scope = only ? [only.id] : undefined;
-      setLastAsk(text); setFocusRun(null); setActiveRunId(null); setCancelling(false);
+      setOffers(({ clarify: _, ...o }) => o); setLastAsk(text); setFocusRun(null); setActiveRunId(null); setCancelling(false);
       if (isProd && !again && (forced || mode === 'orchestrate')) {
         // Khi người dùng chọn "/" hoặc ở chế độ Điều phối: kiểm tra định tuyến kỹ năng chuyên ngành
         const ids = await chatScope(workspaceId, scope);
@@ -386,7 +386,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({ workspaceId, conversationI
         const isExplicitSkill = Boolean(pick);
         const r = await routeSkill(text, ids, pick ?? undefined).catch(() => ({ route: 'pipeline' } as SkillRoute));
         if (r.route === 'clarify') {
-          setClarify({ text, question: r.question, options: r.options }); setState('idle'); speak(r.question);
+          setClarify({ text, question: r.question, options: r.options }); void offerSkill('clarify', text); setState('idle'); speak(r.question);
           return;
         }
         if (r.route === 'skill') {
@@ -519,8 +519,9 @@ export const Workspace: React.FC<WorkspaceProps> = ({ workspaceId, conversationI
     const ask = splitAsk(question).ask;
     if (ask.length < 8 || (ask.match(/\?/g) ?? []).length > 1) return;
     const { key } = await suggestSkill(ask.slice(0, 400)).catch(() => ({ key: null }));
-    if (key && SKILL_NAME[key] && !['education:lookup', 'business_hr:faq'].includes(key) && skillHasDocs(key, (allDocs.length ? allDocs : docs) as { doc_type?: string | null }[])) setOffers(o => ({ ...o, [runId]: { key, ask } }));
+    if (key && chatOffer(ask, key) && skillHasDocs(key, (allDocs.length ? allDocs : docs) as { doc_type?: string | null }[])) setOffers(o => ({ ...o, [runId]: { key, ask } }));
   };
+  const offerBtn = (id: string) => offers[id] && <button type="button" className="ws-offer" onClick={() => { const [pack, tool] = offers[id].key.split(':'); window.dispatchEvent(new CustomEvent('oq-open-tool', { detail: { pack, id: tool, seed: offers[id].ask } })); }}><Wand2 size={15} /><span>Làm kỹ hơn bằng <b>{SKILL_NAME[offers[id].key]}</b></span></button>;
   const saveAnswer = async (runId: string, question: string, markdown: string, cites: string[]) => {
     setSaved(s => ({ ...s, [runId]: 'Đang lưu…' }));
     try { await saveReport({ kind: 'answer', title: question.slice(0, 160) || 'Câu trả lời', workspace_id: workspaceId ? String(workspaceId) : null, payload: { run_id: runId, question, markdown, citations: cites, sources: cites.map(c => citeLabel(c, docsForCite)) } }); setSaved(s => ({ ...s, [runId]: 'Đã lưu vào Kết quả' })); }
@@ -701,7 +702,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({ workspaceId, conversationI
                   </header>
                   <div className="md"><Markdown text={failed ? explainFailure(m.content) : inlineCiteTokens(stripSources(answerText(m.content)), allDocs.length ? allDocs : docs)} onCite={id => showChunk(id, run?.run_id)} /></div>
                   {!generalOnly && cites.length > 0 && <SourceList cites={cites} docs={allDocs.length ? allDocs : docs} onCite={id => showChunk(id, run?.run_id)} />}
-                  {run && offers[run.run_id] && <button type="button" className="ws-offer" onClick={() => { const [pack, id] = offers[run.run_id].key.split(':'); window.dispatchEvent(new CustomEvent('oq-open-tool', { detail: { pack, id, seed: offers[run.run_id].ask } })); }}><Wand2 size={15} /><span>Làm kỹ hơn bằng <b>{SKILL_NAME[offers[run.run_id].key]}</b></span></button>}
+                  {run && offerBtn(run.run_id)}
                   {run && <footer>
                     <span className="ws-meta">{((run.metrics?.input_tokens ?? 0) + (run.metrics?.output_tokens ?? 0)).toLocaleString('vi-VN')} token · {((run.metrics?.latency_ms ?? 0) / 1000).toLocaleString('vi-VN', { maximumFractionDigits: 1 })} giây</span>
                     <button type="button" onClick={() => { setFocusRun(run.run_id); setCtxTab('process'); setCtxOpen(true); }}><ListChecks size={13} />Quá trình</button>
