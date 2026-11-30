@@ -992,7 +992,7 @@ export const listShares = (id: string, source: string) => call<OrgShare[]>(`/org
 export const unshare = (id: string, share: string) => send('DELETE', `/org/spaces/${enc(id)}/shares/${enc(share)}`);
 export interface OrgAudience { counts: Partial<Record<Classification, number | null>>; total: number; unit_name: string | null }
 export const getAudience = (id: string) => call<OrgAudience>(`/org/spaces/${enc(id)}/audience`);
-export const getNotifications = () => call<{ unread: number; items: OrgNotification[] }>('/org/notifications');
+export const getNotifications = () => call<{ unread: number; items: OrgNotification[] }>('/org/notifications?limit=200');
 export const markNotificationsRead = (ids: string[] | 'all') => post<{ marked: number }>('/org/notifications/read', ids === 'all' ? { all: true } : { ids });
 
 // Mẫu tổ chức: cùng một luật quyền 3 cấp (thành viên / người đứng đầu đơn vị / lãnh đạo toàn tổ chức), chỉ khác tên gọi.
