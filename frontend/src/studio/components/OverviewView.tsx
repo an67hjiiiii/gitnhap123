@@ -92,11 +92,15 @@ const OverviewViewImpl: React.FC<Props> = ({ health, userName, recent, docs, spa
   const days = (data?.daily_status ?? daily.map(d => ({ date: d.date, COMPLETE: 0, PARTIAL: 0, NO_EVIDENCE: 0, FAILED: 0, OTHER: d.runs })));
   // hàng nằm dưới màn hình chờ cuộn tới mới diễn chuyển động
   useEffect(() => {
-    const list = [...(rows.current?.querySelectorAll('.on-r') ?? [])];
-    if (typeof IntersectionObserver === 'undefined') { list.forEach(r => r.classList.add('is-in')); return; }
-    const io = new IntersectionObserver(es => es.forEach(e => { if (e.isIntersecting) { e.target.classList.add('is-in'); io.unobserve(e.target); } }), { rootMargin: '0px 0px -40px' });
-    list.forEach(r => io.observe(r));
-    return () => io.disconnect();
+    // đo vị trí định kỳ thay IntersectionObserver: đã gặp lần máy bận không báo, hàng thẻ bị ẩn mãi
+    const check = () => {
+      const left = [...(rows.current?.querySelectorAll('.on-r:not(.is-in)') ?? [])];
+      left.forEach(r => { if (r.getBoundingClientRect().top < window.innerHeight - 40) r.classList.add('is-in'); });
+      if (rows.current && !left.length) window.clearInterval(timer);
+    };
+    const timer = window.setInterval(check, 150);
+    check();
+    return () => window.clearInterval(timer);
   }, [!!data, empty]); // eslint-disable-line react-hooks/exhaustive-deps
   const shown = days.slice(-range), shownRuns = daily.slice(-range).reduce((n, d) => n + d.runs, 0);
 
