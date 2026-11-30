@@ -5,6 +5,9 @@ import { ArrowRight, ClipboardList, FileWarning, GitCompareArrows, MessageSquare
 import { listRequests, listWorkItems } from '../services/api';
 import type { NavigationTab } from '../types';
 import { serverDate } from '../utils/time';
+import { hue } from './library/LibraryParts';
+
+const TILE: Record<string, string> = { continue: 'blue', kb: 'orange', req: 'violet', watch: 'teal' };
 
 type Conv = { conversation_id: string; title: string; updated_at: string };
 const ago = (iso: string) => {
@@ -27,22 +30,22 @@ export const OverviewActions: React.FC<{ recent: Conv[]; spaceId?: string; works
   }, [spaceId, workspaceId]);
   const last = recent[0];
   const card = (key: string, I: typeof ClipboardList, tone: string, title: string, body: React.ReactNode, cta: string, go: () => void, quiet = false) =>
-    <button key={key} type="button" className={`ova-card is-${tone}${quiet ? ' is-quiet' : ''}`} onClick={go}>
-      <span className="ova-ico"><I size={18} /></span><b>{title}</b><span className="ova-body">{body}</span><span className="ova-cta">{cta}<ArrowRight size={14} /></span>
+    <button key={key} type="button" className={`oxa${quiet ? ' is-quiet' : ''}`} onClick={go} title={cta}>
+      <span className="lx-tile" style={hue(TILE[key])} aria-hidden="true"><I size={19} /></span><span className="oxa-t"><b>{title}</b><small>{body}</small></span><span className="oxa-go" aria-hidden="true"><ArrowRight size={17} /></span>
     </button>;
   return (
-    <section className="ova" aria-label="Việc cần làm ngay">
+    <section className="oxa-row" aria-label="Việc cần làm ngay">
       {card('continue', MessageSquareText, 'blue', 'Tiếp tục',
-        last ? <>“{last.title || 'Không tên'}” · {ago(last.updated_at)}</> : 'Chưa có cuộc trò chuyện nào.',
+        last ? <>“{last.title || 'Không tên'}” · {ago(last.updated_at)}</> : 'Chưa có cuộc trò chuyện nào',
         last ? 'Mở cuộc trò chuyện' : 'Hỏi câu đầu tiên', () => last ? onOpenConversation(last.conversation_id) : onGo('orchestration'), !last)}
       {card('kb', FileWarning, issues ? 'amber' : 'green', 'Cảnh báo kho',
-        issues === null ? 'Chưa tải được.' : issues ? `${issues} tài liệu cần xem: trùng nhau, gần như trống hoặc không đọc được chữ.` : 'Không có vấn đề chất lượng nào.',
+        issues === null ? 'Chưa tải được.' : issues ? `${issues} tài liệu trùng nhau hoặc khó đọc` : 'Không có vấn đề nào',
         'Mở Tài liệu', () => onGo('library'), !issues)}
       {spaceId && card('req', ClipboardList, pending ? 'violet' : 'green', 'Đơn chờ bạn duyệt',
         pending === null ? 'Chưa tải được.' : pending ? `${pending} đơn đang chờ.` : 'Không có đơn nào chờ bạn.',
         'Mở Đơn từ', () => onGo('tasks'), !pending)}
-      {card('watch', GitCompareArrows, watch ? 'teal' : 'green', 'Tài liệu mới thay bản cũ',
-        watch === null ? 'Chưa tải được.' : watch ? `${watch} việc: bản mới thay thế hoặc nghi mâu thuẫn với tài liệu khác.` : 'Không có việc nào.',
+      {card('watch', GitCompareArrows, watch ? 'teal' : 'green', 'Bản mới, mâu thuẫn',
+        watch === null ? 'Chưa tải được.' : watch ? `${watch} việc cần bạn xem` : 'Không có việc nào',
         watch ? 'Xem việc cần làm' : 'So sánh phiên bản', () => onGo(watch ? 'results' : 'compare'), !watch)}
     </section>
   );

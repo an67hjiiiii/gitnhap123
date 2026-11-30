@@ -32,3 +32,18 @@ def test_usage_patterns_counts_and_averages():
 def test_usage_patterns_empty_is_null_not_zero():
     out = usage_patterns([], now=NOW)
     assert out["by_condition"] == [] and out["latency_p50_ms"] is None and out["latency_p95_ms"] is None
+
+
+def test_usage_patterns_by_mode_leaves_out_experiments():
+    runs = [
+        {"condition": "C", "mode_requested": "quick", "status": "COMPLETE", "metrics": {"latency_ms": 1000, "input_tokens": 10, "output_tokens": 5}},
+        {"condition": "C", "mode_requested": "quick", "status": "FAILED", "metrics": None},
+        {"condition": "C", "mode_requested": "orchestrate", "status": "PARTIAL", "metrics": {}},
+        {"condition": "A", "mode_requested": None, "status": "COMPLETE", "metrics": {"latency_ms": 9000}},
+    ]
+    out = usage_patterns(runs, now=NOW)
+    assert out["by_mode"] == [
+        {"mode": "quick", "runs": 2, "complete": 1, "latency_avg_ms": 1000, "tokens_avg": 15},
+        {"mode": "orchestrate", "runs": 1, "complete": 0, "latency_avg_ms": None, "tokens_avg": None},
+    ]
+    assert {c["condition"]: c["runs"] for c in out["by_condition"]} == {"C": 3, "A": 1}

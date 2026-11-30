@@ -854,6 +854,7 @@ def usage_patterns(runs: list[dict], now: datetime | None = None, days: int = 14
     daily: dict[str, Counter] = {}
     heat = [[0] * 24 for _ in range(7)]
     cond: dict[str, dict] = {}
+    modes: dict[str, dict] = {}  # hai chế độ của ô chat; lượt thực nghiệm không ghi mode_requested nên không vào đây
     latencies: list[int] = []
     for run in runs:
         status = str(run.get("status") or "?").upper()
@@ -863,23 +864,33 @@ def usage_patterns(runs: list[dict], now: datetime | None = None, days: int = 14
             heat[local.weekday()][local.hour] += 1
             if when.date() >= start:
                 daily.setdefault(when.date().isoformat(), Counter())[status if status in STATUSES else "OTHER"] += 1
-        c = cond.setdefault(str(run.get("condition") or "?"), {"runs": 0, "complete": 0, "lat": [], "tok": []})
-        c["runs"] += 1
-        c["complete"] += status == "COMPLETE"
+        new = {"runs": 0, "complete": 0, "lat": [], "tok": []}
+        groups = [cond.setdefault(str(run.get("condition") or "?"), new)]
+        if run.get("mode_requested") in ("quick", "orchestrate"):
+            groups.append(modes.setdefault(run["mode_requested"], {**new, "lat": [], "tok": []}))
+        for g in groups:
+            g["runs"] += 1
+            g["complete"] += status == "COMPLETE"
         m = run.get("metrics") or {}
         if m.get("latency_ms"):
-            c["lat"].append(int(m["latency_ms"]))
+            for g in groups:
+                g["lat"].append(int(m["latency_ms"]))
             latencies.append(int(m["latency_ms"]))
         if m.get("input_tokens") is not None:
-            c["tok"].append(int(m.get("input_tokens") or 0) + int(m.get("output_tokens") or 0))
+            for g in groups:
+                g["tok"].append(int(m.get("input_tokens") or 0) + int(m.get("output_tokens") or 0))
     latencies.sort()
+
+    def rows(field: str, found: dict[str, dict]) -> list[dict]:
+        return [{field: k, "runs": v["runs"], "complete": v["complete"],
+                 "latency_avg_ms": round(sum(v["lat"]) / len(v["lat"])) if v["lat"] else None,
+                 "tokens_avg": round(sum(v["tok"]) / len(v["tok"])) if v["tok"] else None}
+                for k, v in sorted(found.items(), key=lambda kv: -kv[1]["runs"])]
     return {
         "daily_status": [{"date": d, **{s: daily.get(d, Counter())[s] for s in (*STATUSES, "OTHER")}}
                          for d in ((start + timedelta(days=i)).isoformat() for i in range(days))],
         "heatmap": heat,
-        "by_condition": [{"condition": k, "runs": v["runs"], "complete": v["complete"],
-                          "latency_avg_ms": round(sum(v["lat"]) / len(v["lat"])) if v["lat"] else None,
-                          "tokens_avg": round(sum(v["tok"]) / len(v["tok"])) if v["tok"] else None}
-                         for k, v in sorted(cond.items(), key=lambda kv: -kv[1]["runs"])],
+        "by_condition": rows("condition", cond),
+        "by_mode": rows("mode", modes),
         "latency_p50_ms": _pct(latencies, 0.5), "latency_p95_ms": _pct(latencies, 0.95),
     }

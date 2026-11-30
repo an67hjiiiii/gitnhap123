@@ -1151,9 +1151,10 @@ class PostgresRunStore:
             rows = db.execute(select(
                 RunRecord.run_id, RunRecord.extra_data["created_at"], RunRecord.condition, RunRecord.query,
                 RunRecord.status, RunRecord.extra_data["lifecycle_status"], RunRecord.metrics,
+                RunRecord.extra_data["mode_requested"],
             ).where(*self._scope())
              .order_by(RunRecord.created_at.desc(), RunRecord.run_id.desc()).limit(limit)).all()
-            keys = ("run_id", "created_at", "condition", "query", "status", "lifecycle_status", "metrics")
+            keys = ("run_id", "created_at", "condition", "query", "status", "lifecycle_status", "metrics", "mode_requested")
             return [dict(zip(keys, row)) for row in rows]
 
     def recent_citations(self, limit: int = 120) -> list[str]:

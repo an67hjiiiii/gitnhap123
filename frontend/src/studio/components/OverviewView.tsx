@@ -6,31 +6,31 @@
 // Hiệu năng: số liệu nhớ trong phiên (quay lại trang hiện ngay, tải mới ở nền); trang chỉ vẽ lại khi trường sức khỏe nó dùng đổi.
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Activity, BarChart3, CalendarDays, ChevronLeft, ChevronRight, Clock3, Coins, Cpu, Download, FileQuestion, FileText, Gauge,
-  LineChart, MessageCircleQuestion, MessageSquare, Network, RefreshCw, Save, Search, ShieldCheck, ThumbsUp, Timer, Trash2,
-  TrendingDown, TrendingUp, Upload, UserCog, Wand2,
+  Activity, BarChart3, CalendarDays, ChevronLeft, ChevronRight, Coins, Cpu, Database, Download, FileText, MessageSquare, Network, RefreshCw, Save, Search, ShieldCheck, Sparkles, ThumbsUp, Timer, Trash2, TrendingDown, TrendingUp, Upload, UserCog, Wand2, Zap,
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import { ActivityRow, getActivity, getActivityPage, getOverview, Overview } from '../services/api';
 import { HealthResponse } from '../types';
-import { csvCell, download, EmptyState, fmtSeconds, ToolHeader } from './analysis/shared';
+import { csvCell, download, EmptyState, fmtSeconds } from './analysis/shared';
 import { CountUp } from './StudioMotion';
+import { FileIcon } from './FileIcon';
+import { hue } from './library/LibraryParts';
+import '../styles/library-2026.css';
+import '../styles/skills-2026.css';
+import '../styles/overview-2026.css';
 
-const COND: Record<string, string> = { A: 'A · Vanilla RAG', B: 'B · Multi-Agent cơ bản', C: 'C · Điều phối đầy đủ', 'C-P': 'C-P', 'C-N': 'C-N', 'C-O': 'C-O' };
-// màu nhóm theo thứ tự cố định (màu đi theo cách trả lời, không theo thứ hạng)
-const COND_COLOR: Record<string, string> = { A: '#2a78d6', B: '#eb6834', C: '#1baf7a', 'C-P': '#eda100', 'C-N': '#e87ba4', 'C-O': '#6250d6' };
 const STATUS = [
-  { key: 'COMPLETE', label: 'Đủ bằng chứng', color: '#0ca30c' },
-  { key: 'PARTIAL', label: 'Một phần', color: '#fab219' },
-  { key: 'NO_EVIDENCE', label: 'Không có bằng chứng', color: '#9aa4b2' },
-  { key: 'FAILED', label: 'Thất bại', color: '#d03b3b' },
+  { key: 'COMPLETE', label: 'Đủ bằng chứng', color: '#2bb37a' },
+  { key: 'PARTIAL', label: 'Một phần', color: '#f4b547' },
+  { key: 'NO_EVIDENCE', label: 'Không có bằng chứng', color: '#a9b7c8' },
+  { key: 'FAILED', label: 'Thất bại', color: '#e2626c' },
 ] as const;
 const HEAT = ['#eef4fc', '#cde2fb', '#9ec5f4', '#6da7ec', '#3987e5', '#256abf', '#184f95'];
 const WEEKDAY = ['T2', 'T3', 'T4', 'T5', 'T6', 'T7', 'CN'];
 const REPORT: Record<string, string> = {
   traceability: 'Truy vết yêu cầu', design: 'Gói thiết kế', security_review: 'Rà soát bảo mật', consistency: 'Kiểm tra mâu thuẫn',
   evaluation: 'Phòng đánh giá', eval_set: 'Bộ câu hỏi đánh giá', doc_profile: 'Hồ sơ tài liệu', doc_compare: 'So sánh phiên bản', mindmap: 'Sơ đồ tư duy',
-  req_quality: 'Chất lượng yêu cầu', composer: 'Soạn thảo AI',
+  req_quality: 'Chất lượng yêu cầu', composer: 'Soạn thảo AI', answer: 'Câu trả lời', compare: 'So sánh phiên bản', criteria: 'Rà theo tiêu chí', skill: 'Kỹ năng khác',
 };
 const dayLabel = (iso: string) => { const [, m, d] = iso.split('-'); return `${Number(d)}/${Number(m)}`; };
 const pctNum = (a: number, b: number) => (b ? Math.round((a / b) * 100) : null);
@@ -38,15 +38,6 @@ const docName = (n: string) => n.replace(/\.[^.]+$/, '').replace(/_/g, ' ');
 const PAGE = 15;
 const tfmt = new Intl.DateTimeFormat('vi-VN', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
 const dfmt = new Intl.DateTimeFormat('vi-VN', { day: '2-digit', month: '2-digit', year: 'numeric' });
-
-/** Số kiểu "16,7 s": phần nguyên đậm, phần thập phân và đơn vị nhạt hơn (như các bảng điều khiển mẫu). */
-function Num({ text }: { text: string }) {
-  const m = text.match(/^([^,]*)(,.*)?$/);
-  return <>{m?.[1]}{m?.[2] && <small className="ov-dec">{m[2]}</small>}</>;
-}
-
-/** Biểu tượng tròn đặt trước tiêu đề thẻ. */
-const Ico = ({ I }: { I: LucideIcon }) => <span className="ov-ico" aria-hidden="true"><I size={15} /></span>;
 
 /** Biểu tượng theo loại thao tác trong nhật ký (đoán theo tên thao tác). */
 function actionIcon(action: string): LucideIcon {
@@ -87,7 +78,7 @@ function smoothPath(pts: [number, number][]): string {
 // Số liệu nhớ trong phiên: quay lại trang Tổng quan hiện ngay bản gần nhất rồi tải mới ở nền.
 let cache: { data: Overview; at: number } | null = null;
 
-const OverviewViewImpl: React.FC<{ health?: HealthResponse | null; userName?: string; actions?: React.ReactNode }> = ({ health, userName, actions }) => {
+const OverviewViewImpl: React.FC<{ health?: HealthResponse | null; userName?: string; actions?: React.ReactNode }> = ({ health, actions }) => {
   const [data, setData] = useState<Overview | null>(cache?.data ?? null);
   const [at, setAt] = useState<number | null>(cache?.at ?? null);
   const [range, setRange] = useState<7 | 14>(14);
@@ -109,91 +100,68 @@ const OverviewViewImpl: React.FC<{ health?: HealthResponse | null; userName?: st
   const daily = data?.daily || [];
   const last7 = daily.slice(-7).reduce((n, d) => n + d.runs, 0), prev7 = daily.slice(-14, -7).reduce((n, d) => n + d.runs, 0);
   const delta = prev7 ? Math.round(((last7 - prev7) / prev7) * 100) : null;
-  const first = userName?.trim().split(/\s+/).slice(-1)[0];
+
+  const unused = data?.unused_documents.length ?? 0;
+  const savedN = data ? Object.values(data.reports).reduce((a, b) => a + b, 0) : 0;
 
   return (
-    <main className="pg tl tone-overview">
-      <div className="pg-col tv-col">
-        <ToolHeader Icon={BarChart3} title="Tổng quan"
-          desc={`${first ? `Chào ${first}. ` : ''}Hệ thống đã được dùng thế nào: kho tài liệu, các lượt hỏi và phân tích, chi phí token, thời gian trả lời, mức hài lòng và nhật ký thao tác.`}
-          right={<div className="ov-head-r">
-            {daily.length > 1 && <span className="ov-range"><CalendarDays size={14} aria-hidden="true" />14 ngày gần nhất · {dayLabel(daily[0].date)}–{dayLabel(daily[daily.length - 1].date)}</span>}
-            <button className="btn btn-ghost" onClick={refresh} disabled={busy}>{busy ? <span className="spin is-dark" /> : <RefreshCw size={15} />}Làm mới</button>
-            {at && <span className="ov-updated" aria-live="polite">Cập nhật lúc {tfmt.format(at)}</span>}
-          </div>} />
+    <main className="pg tl ox">
+      <div className="ox-wrap">
+        <header className="ox-head"><h1>Tổng quan</h1>
+          {daily.length > 1 && <span className="ox-range"><CalendarDays size={15} aria-hidden="true" />{dayLabel(daily[0].date)} – {dayLabel(daily[daily.length - 1].date)}</span>}
+          <button type="button" className="ox-re" onClick={refresh} disabled={busy} title={at ? `Cập nhật lúc ${tfmt.format(at)}` : 'Làm mới'} aria-label="Làm mới">{busy ? <span className="spin is-dark" /> : <RefreshCw size={16} />}</button>
+          {at && <span className="sr" aria-live="polite">Cập nhật lúc {tfmt.format(at)}</span>}</header>
         {actions}
         {error && <p className="note is-error" role="alert">{error}</p>}
-        {!data ? (busy ? <p className="muted-line"><span className="spin is-dark" />Đang tải số liệu…</p> : null) : <>
-          <div className="dp-kpis is-6 ov-kpis">
-            <div className="ov-lead"><b><CountUp value={data.runs} /></b><span>lượt hỏi và phân tích</span>
-              <em className="ov-badge is-glass">{delta == null ? `7 ngày qua: ${last7.toLocaleString('vi-VN')} lượt` : <>{delta >= 0 ? <TrendingUp size={13} aria-hidden="true" /> : <TrendingDown size={13} aria-hidden="true" />}{delta > 0 ? '+' : ''}{delta}% so với 7 ngày trước</>}</em>
-              <Spark days={data.daily} /></div>
-            <Kpi I={FileText} label="Kho tài liệu" value={<CountUp value={data.sources} />} unit="tài liệu" ctx={`${data.chunks.toLocaleString('vi-VN')} đoạn`} />
-            <Kpi I={ShieldCheck} label="Đủ bằng chứng" value={complete == null ? 'Chưa có' : `${complete}%`} ctx={`${(s.COMPLETE || 0).toLocaleString('vi-VN')} / ${data.runs.toLocaleString('vi-VN')} lượt`} ring={{ value: complete, color: '#0ca30c' }} />
-            <Kpi I={Coins} label="Token mỗi lượt" value={data.tokens_avg != null ? data.tokens_avg.toLocaleString('vi-VN') : 'Chưa đo'} ctx={data.tokens_total != null ? `tổng ${data.tokens_total.toLocaleString('vi-VN')}` : 'trung bình mỗi lượt'} />
-            <Kpi I={Timer} label="Thời gian trả lời" value={data.latency_avg_ms != null ? <Num text={`${fmtSeconds(data.latency_avg_ms)} s`} /> : 'Chưa đo'}
-              ctx={data.latency_p50_ms != null ? `trung vị ${fmtSeconds(data.latency_p50_ms)}\u00a0s · p95 ${fmtSeconds(data.latency_p95_ms ?? 0)}\u00a0s` : 'trung bình mỗi lượt'} />
-            <Kpi I={ThumbsUp} label="Hữu ích" value={helpful == null ? 'Chưa có' : `${helpful}%`} ctx={fb && fb.up + fb.down ? `${fb.up} hữu ích · ${fb.down} chưa đạt` : 'chưa có đánh giá'} ring={{ value: helpful, color: '#2a78d6' }}
-              extra={fb && fb.up + fb.down ? <span className="ov-split" role="img" aria-label={`${fb.up} đánh giá hữu ích, ${fb.down} chưa đạt`}><i className="is-up" style={{ flexGrow: fb.up }} /><i className="is-down" style={{ flexGrow: fb.down }} /></span> : undefined} />
+        {!data ? (busy ? <div className="ox-skel" role="status" aria-label="Đang tải số liệu"><i /><i /><i /></div> : null) : <>
+          <div className="ox-kpis">
+            <section className="ox-lead" aria-label="Lượt hỏi và phân tích">
+              <span className="ox-lead-l">Lượt hỏi và phân tích</span><b><CountUp value={data.runs} /></b>
+              <em>{delta == null ? `${last7.toLocaleString('vi-VN')} lượt trong 7 ngày qua` : <>{delta >= 0 ? <TrendingUp size={15} aria-hidden="true" /> : <TrendingDown size={15} aria-hidden="true" />}{delta > 0 ? '+' : ''}{delta}% so với 7 ngày trước</>}</em>
+              <LeadArea days={data.daily} /></section>
+            <Kpi I={ShieldCheck} tone="green" label="Đủ bằng chứng" value={complete == null ? 'Chưa có' : `${complete}%`} ctx={`${(s.COMPLETE || 0).toLocaleString('vi-VN')} trên ${data.runs.toLocaleString('vi-VN')} lượt`} viz={<Ring value={complete} tone="green" label="Đủ bằng chứng" />} />
+            <Kpi I={Timer} tone="amber" label="Thời gian trả lời" value={data.latency_p50_ms != null ? fmtSeconds(data.latency_p50_ms) : 'Chưa đo'} unit={data.latency_p50_ms != null ? 'giây' : undefined}
+              ctx={data.latency_p95_ms != null ? `95% lượt dưới ${fmtSeconds(data.latency_p95_ms)} giây` : 'trung vị mỗi lượt'} viz={data.latency_p50_ms != null && data.latency_p95_ms ? <Range p50={data.latency_p50_ms} p95={data.latency_p95_ms} /> : undefined} />
+            <Kpi I={Coins} tone="violet" label="Token mỗi lượt" value={data.tokens_avg != null ? data.tokens_avg.toLocaleString('vi-VN') : 'Chưa đo'} ctx={data.tokens_total != null ? `tổng ${data.tokens_total.toLocaleString('vi-VN')}` : 'chưa có số đo'}
+              viz={<MiniBars values={(data.by_mode ?? []).filter(m => m.tokens_avg != null).map(m => ({ k: m.mode === 'quick' ? 'Hỏi nhanh' : 'Điều phối', v: m.tokens_avg! }))} label="Token trung bình theo cách trả lời" />} />
+            <Kpi I={FileText} tone="blue" label="Kho tài liệu" value={<CountUp value={data.sources} />} unit="tệp" ctx={data.runs && data.sources ? `${data.sources - unused} tệp đã được trích dẫn` : `${data.chunks.toLocaleString('vi-VN')} đoạn`} viz={data.runs ? <Ring value={pctNum(data.sources - unused, data.sources)} tone="blue" label="Tài liệu đã được trích dẫn" /> : undefined} />
+            <Kpi I={ThumbsUp} tone="teal" label="Hữu ích" value={helpful == null ? 'Chưa có' : `${helpful}%`} ctx={fb && fb.up + fb.down ? `${fb.up + fb.down} lượt đánh giá` : 'chưa có đánh giá'} viz={<Ring value={helpful} tone="teal" label="Hữu ích" />} />
+            <Kpi I={Save} tone="orange" label="Kết quả đã lưu" value={<CountUp value={savedN} />} ctx={`${Object.keys(data.reports).length} loại kết quả`} viz={<MiniBars values={Object.entries(data.reports).sort((a, b) => b[1] - a[1]).slice(0, 7).map(([k, v]) => ({ k: REPORT[k] ?? k, v }))} label="Kết quả theo loại" tone="orange" />} />
           </div>
 
           {data.runs > 0 ? <>
-            <div className="ov-grid ov-grid-2-3">
-              <section className="dz-card">
-                <header><h3><Ico I={ShieldCheck} />Chất lượng câu trả lời</h3><small className="is-muted">{data.runs.toLocaleString('vi-VN')} lượt</small></header>
-                <Donut parts={STATUS.map(x => ({ ...x, value: s[x.key] || 0 }))} total={data.runs}
-                  foot={data.tokens_total != null ? <>tổng {data.tokens_total.toLocaleString('vi-VN')} token</> : undefined} />
-              </section>
-              <section className="dz-card">
-                <header><h3><Ico I={LineChart} />Lượt hỏi mỗi ngày</h3>
-                  <span className="ov-seg" role="group" aria-label="Khoảng thời gian">{([7, 14] as const).map(r => <button key={r} type="button" aria-pressed={range === r} className={range === r ? 'is-on' : ''} onClick={() => setRange(r)}>{r} ngày</button>)}</span></header>
+            <div className="ox-row is-8-4">
+              <section className="ox-card">
+                <header><h2>Lượt hỏi mỗi ngày</h2>
+                  <span className="ox-seg" role="group" aria-label="Khoảng thời gian">{([7, 14] as const).map(r => <button key={r} type="button" aria-pressed={range === r} onClick={() => setRange(r)}>{r} ngày</button>)}</span></header>
                 <TrendChart split={!!data.daily_status} days={(data.daily_status ?? daily.map(d => ({ date: d.date, COMPLETE: 0, PARTIAL: 0, NO_EVIDENCE: 0, FAILED: 0, OTHER: d.runs }))).slice(-range)} />
               </section>
+              <section className="ox-card"><header><h2>Chất lượng câu trả lời</h2></header>
+                <Donut parts={STATUS.map(x => ({ ...x, value: s[x.key] || 0 }))} total={data.runs} /></section>
             </div>
-            {data.by_condition && data.heatmap && <div className="ov-grid">
-              <section className="dz-card">
-                <header><h3><Ico I={Gauge} />Tốc độ và chi phí theo cách trả lời</h3><small className="is-muted">bong bóng lớn = nhiều lượt</small></header>
-                <Bubbles rows={data.by_condition} />
-              </section>
-              <section className="dz-card">
-                <header><h3><Ico I={Clock3} />Giờ cao điểm</h3><small className="is-muted">theo giờ máy chủ</small></header>
-                <Heatmap grid={data.heatmap} />
-              </section>
+            {data.by_mode && data.heatmap && <div className="ox-row is-6-6">
+              <section className="ox-card"><header><h2>So sánh cách trả lời</h2><small>trung bình mỗi lượt ở ô chat</small></header><Compare rows={data.by_mode} /></section>
+              <section className="ox-card"><header><h2>Giờ cao điểm</h2><small>theo giờ máy chủ</small></header><Heatmap grid={data.heatmap} /></section>
             </div>}
+            <div className="ox-row is-6-6">
+              <section className="ox-card"><header><h2>Tài liệu được trích dẫn nhiều</h2><small>{data.cite_window} lượt gần nhất</small></header>
+                {data.top_documents.length === 0 ? <p className="ox-mut">Chưa có trích dẫn.</p> : <TopDocs docs={data.top_documents} />}
+                <div className="ox-unused"><b>{unused ? `${unused} tài liệu chưa được dùng` : 'Mọi tài liệu đều đã được trích dẫn'}</b>
+                  {unused > 0 && <span>{data.unused_documents.slice(0, 2).map(d => <i key={d.source_id} title={d.source_name}>{docName(d.source_name)}</i>)}{unused > 2 && <i title={data.unused_documents.slice(2).map(d => docName(d.source_name)).join(', ')}>+{unused - 2}</i>}</span>}</div></section>
+              <section className="ox-card"><header><h2>Chủ đề được hỏi nhiều</h2><small>so với {data.window_days} ngày trước</small></header>
+                {data.topics.length === 0 ? <p className="ox-mut">Chưa có câu hỏi nào trong {data.window_days} ngày qua.</p> : <Topics topics={data.topics} days={data.window_days} />}</section>
+            </div>
           </> : <EmptyState Icon={BarChart3} title="Chưa có lượt hỏi nào" text="Đặt câu hỏi ở Không gian làm việc; số liệu sẽ hiện ở đây." />}
 
-          {data.runs > 0 && <div className="ov-grid">
-            <section className="dz-card">
-              <header><h3><Ico I={FileText} />Tài liệu được trích dẫn nhiều nhất</h3><small className="is-muted">{data.cite_window} lượt gần nhất</small></header>
-              {data.top_documents.length === 0 ? <p className="is-muted">Chưa có trích dẫn.</p> : <TopDocs docs={data.top_documents} />}
-              <h4 className="ov-sub"><FileQuestion size={14} /> Tài liệu chưa được dùng</h4>
-              {data.unused_documents.length === 0 ? <p className="is-muted">Mọi tài liệu đều đã được trích dẫn ít nhất một lần.</p> :
-                <div className="ov-chips is-muted-chips">{data.unused_documents.slice(0, 10).map(d => <span key={d.source_id} title={d.source_name}>{docName(d.source_name)}</span>)}{data.unused_documents.length > 10 && <span>+{data.unused_documents.length - 10}</span>}</div>}
-            </section>
-            <section className="dz-card">
-              <header><h3><Ico I={MessageCircleQuestion} />Chủ đề được hỏi nhiều</h3><small className="is-muted">{data.window_days} ngày qua so với {data.window_days} ngày trước</small></header>
-              {data.topics.length === 0 ? <p className="is-muted">Chưa có câu hỏi nào trong {data.window_days} ngày qua.</p> : <Topics topics={data.topics} days={data.window_days} />}
-              <p className="tl-note">Cụm từ trong câu hỏi, tách theo từ ghép có trong kho tài liệu; mỗi câu hỏi tính một lần cho mỗi cụm.</p>
-            </section>
-          </div>}
-
-          <div className="ov-grid">
-            <section className="dz-card">
-              <header><h3><Ico I={Cpu} />Tình trạng hệ thống</h3></header>
-              <ul className="ov-sys">
-                <li><span>Mô hình ngôn ngữ</span><b>{health?.ollama_model || 'Chưa rõ'}</b><em className={health?.ollama_status === 'CONNECTED' ? 'is-ok' : 'is-bad'}>{health?.ollama_status === 'CONNECTED' ? 'Đang chạy' : 'Chưa kết nối'}</em></li>
-                <li><span>Cơ sở dữ liệu</span><b>{health?.database_type || 'Chưa rõ'}</b><em className={health ? 'is-ok' : ''}>{health ? 'Đang chạy' : '—'}</em></li>
-                <li><span>Chỉ mục vector</span><b>Qdrant, nhúng trong backend</b><em /></li>
-                <li><span>Kho của bạn</span><b>{data.sources} tài liệu · {data.chunks.toLocaleString('vi-VN')} đoạn</b><em /></li>
-              </ul>
-            </section>
-            <section className="dz-card">
-              <header><h3><Ico I={Save} />Báo cáo đã lưu</h3><small className="is-muted">{Object.values(data.reports).reduce((a, b) => a + b, 0)} báo cáo</small></header>
-              {Object.keys(data.reports).length === 0 ? <p className="is-muted">Chưa lưu báo cáo nào. Các công cụ phân tích đều có nút Lưu báo cáo.</p> :
-                <div className="ov-chips">{Object.entries(data.reports).sort((a, b) => b[1] - a[1]).map(([k, n]) => <span key={k}>{REPORT[k] ?? k}<b>{n}</b></span>)}</div>}
-            </section>
+          <div className="ox-row is-6-6">
+            <section className="ox-card"><header><h2>Kết quả đã lưu theo loại</h2><small>{savedN} kết quả</small></header>
+              {savedN === 0 ? <p className="ox-mut">Chưa có kết quả nào. Kết quả của mọi kỹ năng tự lưu khi chạy xong.</p> : <Saved rows={data.reports} />}</section>
+            <section className="ox-card"><header><h2>Tình trạng hệ thống</h2></header>
+              <ul className="ox-sys">
+                {([[Cpu, 'blue', 'Mô hình ngôn ngữ', health?.ollama_model || 'Chưa rõ', health ? health.ollama_status === 'CONNECTED' : null], [Database, 'violet', 'Cơ sở dữ liệu', health?.database_type || 'Chưa rõ', health ? true : null], [Network, 'teal', 'Chỉ mục vector', 'Qdrant, nhúng trong backend', null], [FileText, 'orange', 'Kho của bạn', `${data.sources} tài liệu, ${data.chunks.toLocaleString('vi-VN')} đoạn`, null]] as [LucideIcon, string, string, string, boolean | null][]).map(([I, t, l, v, ok]) =>
+                  <li key={l}><span className="lx-tile" style={hue(t)} aria-hidden="true"><I size={17} /></span><span><b>{v}</b><small>{l}</small></span>{ok != null && <em className={ok ? 'is-ok' : 'is-bad'}>{ok ? 'Đang chạy' : 'Mất kết nối'}</em>}</li>)}
+              </ul></section>
           </div>
-
           <ActivityLog />
         </>}
       </div>
@@ -205,17 +173,64 @@ const OverviewViewImpl: React.FC<{ health?: HealthResponse | null; userName?: st
 export const OverviewView = React.memo(OverviewViewImpl, (a, b) =>
   a.userName === b.userName && a.actions === b.actions && a.health?.ollama_status === b.health?.ollama_status && a.health?.ollama_model === b.health?.ollama_model && a.health?.database_type === b.health?.database_type);
 
-/** Thẻ chỉ số: nhãn kèm biểu tượng, số lớn, huy hiệu ngữ cảnh; vòng tỉ lệ (nếu có) ở góc phải. */
-function Kpi({ I, label, value, unit, ctx, ring, extra }: { I: LucideIcon; label: string; value: React.ReactNode; unit?: string; ctx: string; ring?: { value: number | null; color: string }; extra?: React.ReactNode }) {
-  return (
-    <div className={`ov-kpi${ring ? ' has-ring' : ''}`}>
-      <span className="ov-kpi-l"><Ico I={I} />{label}</span>
-      <b>{value}{unit && <small className="ov-unit"> {unit}</small>}</b>
-      <em className="ov-badge">{ctx}</em>
-      {extra}
-      {ring && <MiniRing value={ring.value} color={ring.color} label={label} />}
-    </div>
-  );
+/** Thẻ chỉ số: sáu thẻ cùng khuôn — nhãn, số lớn, một dòng ngữ cảnh, hình nhỏ ở góc phải dưới. */
+function Kpi({ I, tone, label, value, unit, ctx, viz }: { I: LucideIcon; tone: string; label: string; value: React.ReactNode; unit?: string; ctx: string; viz?: React.ReactNode }) {
+  return <section className="ox-card ox-kpi" aria-label={label}>
+    <span className="ox-kpi-l"><span className="lx-tile" style={hue(tone)} aria-hidden="true"><I size={16} /></span>{label}</span>
+    <div className="ox-kpi-v"><b>{value}{unit && <small>{unit}</small>}</b>{viz && <span className="ox-viz">{viz}</span>}</div><p title={ctx}>{ctx}</p>
+  </section>;
+}
+const TONE: Record<string, [string, string]> = { green: ['#6fdba6', '#1c9a5e'], blue: ['#7db4f7', '#1d66c9'], teal: ['#5fdccb', '#0e869c'], orange: ['#ffc07a', '#e2772a'], violet: ['#b3a9f7', '#5b4bd0'] };
+function Ring({ value, tone, label }: { value: number | null; tone: string; label: string }) {
+  const id = React.useId().replace(/:/g, ''), r = 20, c = 2 * Math.PI * r;
+  return <svg width="52" height="52" viewBox="0 0 52 52" role="img" aria-label={`${label}: ${value == null ? 'chưa có' : `${value}%`}`}>
+    <defs><linearGradient id={id} x1="0" y1="0" x2="1" y2="1"><stop stopColor={TONE[tone][0]} /><stop offset="1" stopColor={TONE[tone][1]} /></linearGradient></defs>
+    <circle cx="26" cy="26" r={r} fill="none" stroke="var(--x-s2)" strokeWidth="8" />
+    {!!value && <circle cx="26" cy="26" r={r} fill="none" stroke={`url(#${id})`} strokeWidth="8" strokeLinecap="round" strokeDasharray={`${value / 100 * c} ${c}`} transform="rotate(-90 26 26)" />}</svg>;
+}
+function Range({ p50, p95 }: { p50: number; p95: number }) {
+  const at = 6 + p50 / p95 * 70;
+  return <svg width="84" height="52" viewBox="0 0 84 52" role="img" aria-label={`Trung vị ${fmtSeconds(p50)} giây, phân vị 95 ${fmtSeconds(p95)} giây`}>
+    <rect x="2" y="27" width="80" height="9" rx="4.5" fill="var(--x-s2)" /><rect x="2" y="27" width={at} height="9" rx="4.5" fill="#f5bf6a" /><circle cx={at} cy="31.5" r="7.5" fill="var(--x-sf)" stroke="#e08c1c" strokeWidth="4" />
+    {at < 46 && <text x={at} y="16" textAnchor="middle">50%</text>}<text x="82" y="16" textAnchor="end">95%</text></svg>;
+}
+function MiniBars({ values, label, tone = 'violet' }: { values: { k: string; v: number }[]; label: string; tone?: string }) {
+  const id = React.useId().replace(/:/g, ''), max = Math.max(1, ...values.map(v => v.v)), w = 8, gap = 5;
+  if (!values.length) return null;
+  return <svg width={values.length * (w + gap) - gap} height="48" role="img" aria-label={`${label}: ${values.map(v => `${v.k} ${v.v}`).join(', ')}`}>
+    <defs><linearGradient id={id} x2="0" y2="1"><stop stopColor={TONE[tone][1]} /><stop offset="1" stopColor={TONE[tone][0]} /></linearGradient></defs>
+    {values.map((v, i) => { const h = Math.max(6, v.v / max * 46); return <rect key={v.k} x={i * (w + gap)} y={48 - h} width={w} height={h} rx="4" fill={`url(#${id})`}><title>{`${v.k}: ${v.v.toLocaleString('vi-VN')}`}</title></rect>; })}</svg>;
+}
+/** Vùng trắng trong thẻ xanh: 14 ngày, chấm ở ngày cao nhất. */
+function LeadArea({ days }: { days: { date: string; runs: number }[] }) {
+  if (days.length < 2) return null;
+  const W = 340, H = 120, max = Math.max(1, ...days.map(d => d.runs)), pts = days.map((d, i): [number, number] => [i / (days.length - 1) * W, H - 4 - d.runs / max * (H - 26)]);
+  const line = smoothPath(pts), top = pts[days.reduce((b, d, i) => (d.runs > days[b].runs ? i : b), 0)];
+  return <svg className="ox-lead-a" viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none" role="img" aria-label="Lượt hỏi 14 ngày gần nhất">
+    <defs><linearGradient id="oxl" x2="0" y2="1"><stop stopColor="#fff" stopOpacity=".5" /><stop offset="1" stopColor="#fff" stopOpacity=".02" /></linearGradient></defs>
+    {[.33, .66].map(f => <line key={f} x1="0" x2={W} y1={H * f} y2={H * f} stroke="#fff" strokeOpacity=".13" vectorEffect="non-scaling-stroke" />)}
+    <path d={`${line}L${W} ${H}L0 ${H}Z`} fill="url(#oxl)" /><path d={line} fill="none" stroke="#fff" strokeWidth="2.5" vectorEffect="non-scaling-stroke" strokeLinejoin="round" />
+    <line x1={top[0]} x2={top[0]} y1={top[1]} y2={H} stroke="#fff" strokeOpacity=".45" strokeDasharray="3 4" vectorEffect="non-scaling-stroke" /></svg>;
+}
+/** So sánh cách trả lời: hai chế độ của ô chat, cùng thang đo trong từng chỉ số. */
+const MODE = [{ key: 'quick', name: 'Hỏi nhanh', I: Zap, tone: 'teal' }, { key: 'orchestrate', name: 'Điều phối', I: Sparkles, tone: 'blue' }] as const;
+function Compare({ rows }: { rows: NonNullable<Overview['by_mode']> }) {
+  const m = MODE.map(x => ({ ...x, r: rows.find(r => r.mode === x.key) })), all = m.reduce((n, x) => n + (x.r?.runs ?? 0), 0);
+  if (!all) return <p className="ox-mut">Chưa có lượt hỏi nào ở ô chat.</p>;
+  const line = (I: LucideIcon, label: string, get: (r: NonNullable<Overview['by_mode']>[number]) => number | null, fmt: (v: number) => string, cap?: number) => {
+    const v = m.map(x => (x.r?.runs ? get(x.r) : null)), max = cap ?? Math.max(1, ...v.map(n => n ?? 0));
+    return <div className="ox-duo-l"><span><I size={16} aria-hidden="true" />{label}</span><div>{m.map((x, i) => <p key={x.key}><span className="sr">{x.name}</span><i><u className={`is-${x.tone}`} style={{ width: `${(v[i] ?? 0) / max * 100}%` }} /></i><b className={v[i] == null ? 'is-none' : undefined}>{v[i] == null ? 'Chưa đo' : fmt(v[i]!)}</b></p>)}</div></div>;
+  };
+  return <div className="ox-duo">
+    <div className="ox-duo-h">{m.map(x => <div key={x.key}><span className="lx-tile" style={hue(x.tone)} aria-hidden="true"><x.I size={20} /></span><span><b>{x.name}</b><small>{(x.r?.runs ?? 0).toLocaleString('vi-VN')} lượt</small></span><em>{Math.round((x.r?.runs ?? 0) / all * 100)}%</em></div>)}</div>
+    {line(ShieldCheck, 'Đủ bằng chứng', r => Math.round(r.complete / r.runs * 100), v => `${v}%`, 100)}
+    {line(Timer, 'Thời gian', r => r.latency_avg_ms, v => `${fmtSeconds(v)} giây`)}
+    {line(Coins, 'Token', r => r.tokens_avg, v => v.toLocaleString('vi-VN'))}</div>;
+}
+function Saved({ rows }: { rows: Record<string, number> }) {
+  const list = Object.entries(rows).sort((a, b) => b[1] - a[1]), max = list[0][1], rest = list.slice(5);
+  return <ul className="ox-saved">{list.slice(0, 5).map(([k, n]) => <li key={k}><span>{REPORT[k] ?? k}</span><i><u style={{ width: `${n / max * 100}%` }} /></i><b>{n}</b></li>)}
+    {rest.length > 0 && <li className="is-rest" title={rest.map(([k, n]) => `${REPORT[k] ?? k}: ${n}`).join(', ')}><span>{rest.length} loại khác</span><i><u style={{ width: `${rest.reduce((a, x) => a + x[1], 0) / max * 100}%` }} /></i><b>{rest.reduce((a, x) => a + x[1], 0)}</b></li>}</ul>;
 }
 
 // ---------------- Nhật ký hoạt động có phân trang và lọc
@@ -246,8 +261,8 @@ function ActivityLog() {
   };
   const pages = res?.pages ?? 1;
   return (
-    <section className="dz-card">
-      <header><h3><Ico I={Activity} />Nhật ký hoạt động</h3>
+    <section className="ox-card ox-logcard">
+      <header><h2>Nhật ký hoạt động</h2>
         <span className="ov-logtools">
           <label className="ua-search"><Search size={14} aria-hidden="true" /><input value={q} onChange={e => { setQ(e.target.value); setPage(1); }} placeholder="Lọc theo thao tác, đối tượng" aria-label="Lọc nhật ký" /></label>
           {!!res?.total && <button className="btn btn-ghost is-sm" onClick={exportAll}><Download size={14} />Tải (.csv)</button>}
@@ -282,22 +297,10 @@ function pageList(cur: number, total: number): number[] {
 }
 
 // ---------------- Biểu đồ
-/** Vòng tỉ lệ nhỏ ở góc thẻ chỉ số (con số đã ghi ở thẻ); null = chưa có dữ liệu. */
-function MiniRing({ value, color, label }: { value: number | null; color: string; label: string }) {
-  const r = 17, c = 2 * Math.PI * r;
-  return (
-    <svg className="ov-mring" viewBox="0 0 44 44" role="img" aria-label={`${label}: ${value == null ? 'chưa có' : `${value}%`}`}>
-      <circle cx="22" cy="22" r={r} fill="none" stroke="var(--ring-track,#e8edf3)" strokeWidth="5" />
-      {value != null && <circle cx="22" cy="22" r={r} fill="none" stroke={color} strokeWidth="5" strokeLinecap="round"
-        strokeDasharray={`${(value / 100) * c} ${c}`} transform="rotate(-90 22 22)" />}
-    </svg>
-  );
-}
-
 /** Vành khuyên tỉ lệ trạng thái, có khe hở 2px giữa các phần và chú giải đầy đủ (nhãn + số + %). */
 function Donut({ parts, total, foot }: { parts: { key: string; label: string; color: string; value: number }[]; total: number; foot?: React.ReactNode }) {
   const [hover, setHover] = useState<string | null>(null);
-  const R = 62, W = 18, C = 2 * Math.PI * R, gap = total ? 2 : 0;
+  const R = 60, W = 22, C = 2 * Math.PI * R, gap = total ? 2 : 0;
   let acc = 0;
   const shown = parts.filter(p => p.value > 0);
   const active = parts.find(p => p.key === hover);
@@ -314,8 +317,8 @@ function Donut({ parts, total, foot }: { parts: { key: string; label: string; co
           acc += len;
           return seg;
         })}
-        <text x="80" y="76" textAnchor="middle" className="ov-donut-n">{active ? active.value.toLocaleString('vi-VN') : total.toLocaleString('vi-VN')}</text>
-        <text x="80" y="96" textAnchor="middle" className="ov-donut-l">{active ? active.label : 'lượt'}</text>
+        <text x="80" y="76" textAnchor="middle" className="ov-donut-n">{active ? active.value.toLocaleString('vi-VN') : `${Math.round((parts[0].value / Math.max(1, total)) * 100)}%`}</text>
+        <text x="80" y="96" textAnchor="middle" className="ov-donut-l">{active ? active.label : 'đủ bằng chứng'}</text>
       </svg>
       <ul className="ov-legend">
         {parts.map(p => <li key={p.key} onMouseEnter={() => setHover(p.key)} onMouseLeave={() => setHover(null)} className={hover === p.key ? 'is-on' : ''}>
@@ -332,10 +335,10 @@ function TrendChart({ days, split }: { days: NonNullable<Overview['daily_status'
   const [hover, setHover] = useState<number | null>(null);
   const ref = useRef<SVGSVGElement>(null);
   const gid = React.useId().replace(/:/g, '');
-  const W = 600, H = 220, L = 32, B = 26, T = 36, R = 14;
+  const W = 700, H = 300, L = 34, B = 28, T = 40, R = 18;
   const totals = days.map(d => STATUS.reduce((n, x) => n + d[x.key], 0) + d.OTHER);
   const peak = totals.reduce((best, v, i) => (v > totals[best] ? i : best), 0);
-  const nice = Math.max(5, Math.ceil(Math.max(1, ...totals) / 5) * 5);
+  const nice = Math.max(4, Math.ceil(Math.max(1, ...totals) / 4) * 4);
   const x = (i: number) => L + (i / Math.max(1, days.length - 1)) * (W - L - R);
   const y = (v: number) => T + (1 - v / nice) * (H - T - B);
   const line = useMemo(() => smoothPath(totals.map((v, i) => [x(i), y(v)])), [days]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -387,53 +390,10 @@ function TrendChart({ days, split }: { days: NonNullable<Overview['daily_status'
   );
 }
 
-/** Bong bóng: trục ngang thời gian trung bình, trục dọc token trung bình, cỡ = số lượt, có nhãn tên trực tiếp. */
-function Bubbles({ rows }: { rows: NonNullable<Overview['by_condition']> }) {
-  const pts = rows.filter(r => r.latency_avg_ms != null && r.tokens_avg != null);
-  const missing = rows.filter(r => r.latency_avg_ms == null || r.tokens_avg == null);
-  if (!pts.length) return <p className="is-muted">Chưa có lượt nào đo được thời gian và token.</p>;
-  const W = 520, H = 250, L = 46, B = 42, T = 26;
-  const maxX = Math.max(...pts.map(p => p.latency_avg_ms!)) * 1.15, maxY = Math.max(...pts.map(p => p.tokens_avg!)) * 1.15;
-  const maxRuns = Math.max(...pts.map(p => p.runs));
-  const x = (v: number) => L + (v / maxX) * (W - L - 16);
-  const y = (v: number) => T + (1 - v / maxY) * (H - T - B);
-  const r = (n: number) => 8 + Math.sqrt(n / maxRuns) * 18;
-  // nhãn tên đặt bên phải bong bóng; nhãn nào đè nhãn trước thì đẩy xuống và nối bằng đường mảnh
-  const labels: { condition: string; x: number; y: number; ax: number; ay: number; moved: boolean }[] = [];
-  for (const p of [...pts].sort((a, b) => y(a.tokens_avg!) - y(b.tokens_avg!))) {
-    const ax = x(p.latency_avg_ms!) + r(p.runs), ay = y(p.tokens_avg!);
-    let ly = ay + 4;
-    for (const o of labels) if (Math.abs(o.x - (ax + 4)) < 46 && Math.abs(o.y - ly) < 14) ly = o.y + 14;
-    labels.push({ condition: p.condition, x: Math.min(ax + 4, W - 40), y: ly, ax, ay, moved: ly !== ay + 4 });
-  }
-  return (
-    <div className="ov-bubbles">
-      <svg viewBox={`0 0 ${W} ${H}`} role="img" aria-label={pts.map(p => `${COND[p.condition] ?? p.condition}: ${fmtSeconds(p.latency_avg_ms!)} giây, ${p.tokens_avg} token, ${p.runs} lượt`).join('; ')}>
-        {[0, 0.5, 1].map(f => <g key={f}>
-          <line x1={L} x2={W - 16} y1={y(maxY * f)} y2={y(maxY * f)} className="ov-grid-line" />
-          <text x={L - 6} y={y(maxY * f) + 4} textAnchor="end" className="ov-axis">{Math.round((maxY * f) / 100) / 10}k</text>
-          <text x={x(maxX * f)} y={H - B + 16} textAnchor={f === 1 ? 'end' : 'middle'} className="ov-axis">{fmtSeconds(maxX * f)}s</text>
-        </g>)}
-        {[...pts].sort((a, b) => b.runs - a.runs).map(p => <circle key={p.condition} cx={x(p.latency_avg_ms!)} cy={y(p.tokens_avg!)} r={r(p.runs)} fill={COND_COLOR[p.condition] ?? '#7b8ba1'} fillOpacity={0.78} stroke="var(--surface,#fff)" strokeWidth="2">
-          <title>{`${COND[p.condition] ?? p.condition}: ${p.runs} lượt · ${fmtSeconds(p.latency_avg_ms!)} s · ${p.tokens_avg!.toLocaleString('vi-VN')} token · ${Math.round((p.complete / p.runs) * 100)}% đủ bằng chứng`}</title>
-        </circle>)}
-        {labels.map(l => <g key={l.condition}>
-          {l.moved && <line x1={l.ax} y1={l.ay} x2={l.x - 2} y2={l.y - 4} className="ov-leader" />}
-          <text x={l.x} y={l.y} className="ov-blabel">{l.condition}</text>
-        </g>)}
-        <text x={W - 16} y={H - 4} textAnchor="end" className="ov-axis is-title">thời gian trung bình →</text>
-        <text x={L} y={12} className="ov-axis is-title">↑ token trung bình</text>
-      </svg>
-      <ul className="ov-legend is-row">{pts.map(p => <li key={p.condition}><i style={{ background: COND_COLOR[p.condition] ?? '#7b8ba1' }} /><span>{COND[p.condition] ?? p.condition}</span><em>{p.runs}</em></li>)}</ul>
-      {missing.length > 0 && <p className="tl-note">Chưa đo: {missing.map(m => m.condition).join(', ')}.</p>}
-    </div>
-  );
-}
-
 /** Bản đồ nhiệt thứ x giờ (một sắc xanh, nhạt = ít, đậm = nhiều); ô 0 để màu nền nhạt nhất. */
 function Heatmap({ grid }: { grid: number[][] }) {
   const max = Math.max(1, ...grid.flat());
-  const level = (v: number) => (v ? Math.min(HEAT.length - 1, 1 + Math.floor((v / max) * (HEAT.length - 1.01))) : 0);
+  const level = (v: number) => (v ? Math.min(HEAT.length - 1, 1 + Math.floor(Math.sqrt(v / max) * (HEAT.length - 1.01))) : 0);
   const peak = grid.flatMap((row, d) => row.map((v, h) => ({ v, d, h }))).sort((a, b) => b.v - a.v)[0];
   return (
     <div className="ov-heat">
@@ -442,12 +402,12 @@ function Heatmap({ grid }: { grid: number[][] }) {
         {Array.from({ length: 24 }, (_, h) => <span key={h} className="ov-heat-h">{h % 3 === 0 ? h : ''}</span>)}
         {grid.map((row, d) => <React.Fragment key={d}>
           <span className="ov-heat-d">{WEEKDAY[d]}</span>
-          {row.map((v, h) => <i key={h} className={v ? undefined : 'is-zero'} style={v ? { background: HEAT[level(v)] } : undefined} title={`${WEEKDAY[d]}, ${h}:00–${h + 1}:00: ${v} lượt`} />)}
+          {row.map((v, h) => <i key={h} className={`is-l${level(v)}`} title={`${WEEKDAY[d]}, ${h}:00–${h + 1}:00: ${v} lượt`} />)}
         </React.Fragment>)}
       </div>
       <div className="ov-heat-foot">
         <span className="is-muted">{peak?.v ? <>Cao điểm: <b>{WEEKDAY[peak.d]}, {peak.h}–{peak.h + 1} giờ</b> ({peak.v} lượt)</> : 'Chưa có lượt nào.'}</span>
-        <span className="ov-heat-scale" aria-hidden="true">ít{HEAT.map(c => <i key={c} style={{ background: c }} />)}nhiều</span>
+        <span className="ov-heat-scale" aria-hidden="true">ít{HEAT.map((c, k) => <i key={c} className={`is-l${k}`} />)}nhiều</span>
       </div>
     </div>
   );
@@ -457,32 +417,17 @@ function Heatmap({ grid }: { grid: number[][] }) {
 function TopDocs({ docs }: { docs: Overview['top_documents'] }) {
   const max = Math.max(1, ...docs.map(d => d.citations));
   return <ol className="ov-rank">{docs.map((d, i) => <li key={d.source_id} title={d.source_name}>
-    <em>{i + 1}</em><span>{docName(d.source_name)}</span><i><u style={{ width: `${(d.citations / max) * 100}%` }} /></i><b>{d.citations}</b></li>)}</ol>;
+    <FileIcon name={d.source_name} size={22} /><span>{docName(d.source_name)}</span><i><u style={{ width: `${(d.citations / max) * 100}%` }} /></i><b>{d.citations}</b></li>)}</ol>;
 }
 
 /** Ô chủ đề: diện tích theo số lượt hỏi, đậm nhạt theo số lượt, kèm xu hướng so với kỳ trước. */
 function Topics({ topics, days }: { topics: Overview['topics']; days: number }) {
   const max = Math.max(1, ...topics.map(t => t.count));
-  return <div className="ov-tiles">{topics.map(t => {
-    const up = t.count > t.previous, down = t.count < t.previous;
-    const top = t.count === max;
-    // ô nhiều nhất dùng màu nhấn; các ô khác pastel nhạt (đậm hơn một bậc nếu trên 60% ô lớn nhất), chữ tối
-    return <div key={t.term} className={`ov-tile${top ? ' is-dark' : ''}`} style={{ flexGrow: t.count, background: top ? 'var(--accent)' : HEAT[t.count / max > 0.6 ? 2 : 1] }}
-      title={`${t.term}: ${t.count} lượt (${t.previous} lượt ở ${days} ngày trước)`}>
-      <span>{t.term}</span><b>{t.count}</b>
-      <em className={up ? 'is-up' : down ? 'is-down' : ''}>{up ? <TrendingUp size={12} /> : down ? <TrendingDown size={12} /> : null}{t.previous === 0 ? 'mới' : `${t.count - t.previous > 0 ? '+' : ''}${t.count - t.previous}`}</em>
+  return <div className={`ox-topics${topics.length <= 4 ? ' is-few' : ''}`}>{topics.map(t => {
+    const up = t.count > t.previous, down = t.count < t.previous, f = t.count / max;
+    return <div key={t.term} className={`ox-topic is-${f > .9 ? 3 : f > .75 ? 2 : 1}`} title={`${t.term}: ${t.count} lượt (${t.previous} lượt ở ${days} ngày trước)`}>
+      <span>{t.term}</span><b>{t.count}</b><em>{up ? <TrendingUp size={13} /> : down ? <TrendingDown size={13} /> : null}{t.previous === 0 ? 'mới' : `${t.count - t.previous > 0 ? '+' : ''}${t.count - t.previous}`}</em>
     </div>;
   })}</div>;
 }
 
-// Đường nhỏ 14 ngày trong ô dẫn: số lượt hỏi mỗi ngày.
-function Spark({ days }: { days: { date: string; runs: number }[] }) {
-  if (!days?.length) return null;
-  const w = 120, h = 34, max = Math.max(1, ...days.map(d => d.runs));
-  const pts = days.map((d, i) => [(i / (days.length - 1)) * w, h - 3 - (d.runs / max) * (h - 6)]);
-  const line = pts.map((p, i) => `${i ? 'L' : 'M'}${p[0].toFixed(1)} ${p[1].toFixed(1)}`).join('');
-  return <svg className="ov-spark" viewBox={`0 0 ${w} ${h}`} preserveAspectRatio="none" role="img" aria-label="Lượt hỏi 14 ngày gần nhất">
-    <path d={`${line}L${w} ${h}L0 ${h}Z`} fill="rgba(22,194,192,.18)" />
-    <path d={line} fill="none" stroke="#5fe0d8" strokeWidth="2" vectorEffect="non-scaling-stroke" strokeLinejoin="round" strokeLinecap="round" />
-  </svg>;
-}

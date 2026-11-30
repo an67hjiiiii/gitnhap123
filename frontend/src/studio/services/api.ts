@@ -784,6 +784,8 @@ export interface Overview {
   daily_status?: { date: string; COMPLETE: number; PARTIAL: number; NO_EVIDENCE: number; FAILED: number; OTHER: number }[];
   heatmap?: number[][];  // 7 ngày (thứ Hai = 0) x 24 giờ, giờ máy chủ
   by_condition?: { condition: string; runs: number; complete: number; latency_avg_ms: number | null; tokens_avg: number | null }[];
+  /** hai chế độ của ô chat; không tính lượt thực nghiệm */
+  by_mode?: { mode: 'quick' | 'orchestrate'; runs: number; complete: number; latency_avg_ms: number | null; tokens_avg: number | null }[];
   latency_p50_ms?: number | null; latency_p95_ms?: number | null;
 }
 export interface ActivityRow { action: string; target: string; status: number; created_at: string }
