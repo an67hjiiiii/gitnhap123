@@ -10,27 +10,37 @@ from __future__ import annotations
 
 import json
 import time
-from typing import Any, AsyncIterator, Callable, Literal
+from typing import Annotated, Any, AsyncIterator, Callable, Literal
 from uuid import uuid4
 
 import httpx
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StringConstraints
 
 from app.analysis import composer as composer_core
 from app.core.secret_audit import log_secret_access
 from app.providers.factory import get_provider
 
-TemplateId = Literal["briefing", "announcement", "comparison", "plan", "report", "compliance", "custom"]
+TemplateId = Literal["briefing", "announcement", "comparison", "plan", "report", "compliance", "custom",
+                     "official_letter", "decision", "minutes", "email", "proposal", "progress", "guide", "faq", "lesson"]
+LengthId = Literal["short", "standard", "long"]
+Details = dict[Annotated[str, StringConstraints(max_length=32)], Annotated[str, StringConstraints(max_length=300)]]
 ToneId = Literal["formal", "concise", "technical"]
-RewriteMode = Literal["shorten", "expand", "table", "custom"]
+RewriteMode = Literal["shorten", "expand", "table", "formal", "simple", "fix", "custom"]
 
 
 class OutlineRequest(BaseModel):
     source_ids: list[str] = Field(min_length=1, max_length=40)
     template_id: TemplateId = "briefing"
     instruction: str = Field(default="", max_length=2000)
+    length: LengthId = "standard"
+    details: Details = Field(default_factory=dict, max_length=8)
+
+
+class PickRequest(BaseModel):
+    instruction: str = Field(default="", max_length=2000)
+    template_id: TemplateId = "briefing"
 
 
 class SectionSpec(BaseModel):
@@ -47,6 +57,8 @@ class GenerateRequest(BaseModel):
     instruction: str = Field(default="", max_length=2000)
     source_ids: list[str] = Field(min_length=1, max_length=40)
     sections: list[SectionSpec] = Field(default_factory=list, max_length=10)
+    length: LengthId = "standard"
+    details: Details = Field(default_factory=dict, max_length=8)
 
 
 class RewriteSectionRequest(BaseModel):
@@ -71,6 +83,25 @@ class AddSectionRequest(BaseModel):
     agent_id: str | None = Field(default="auto", max_length=32)
     source_ids: list[str] = Field(min_length=1, max_length=40)
     existing_titles: list[str] = Field(default_factory=list, max_length=15)
+    section_id: str | None = Field(default=None, max_length=40)
+    length: LengthId = "standard"
+    details: Details = Field(default_factory=dict, max_length=8)
+
+
+class CheckSectionRequest(BaseModel):
+    section_title: str = Field(min_length=1, max_length=200)
+    content: str = Field(min_length=1, max_length=20000)
+    template_id: TemplateId = "briefing"
+    source_ids: list[str] = Field(min_length=1, max_length=40)
+    details: Details = Field(default_factory=dict, max_length=8)
+
+
+class RewriteTextRequest(BaseModel):
+    text: str = Field(min_length=2, max_length=3000)
+    context: str = Field(default="", max_length=20000)
+    mode: Literal["shorten", "expand", "formal", "simple", "custom"] = "simple"
+    custom_instruction: str = Field(default="", max_length=500)
+    source_ids: list[str] = Field(min_length=1, max_length=40)
 
 
 def _ndjson(payload: dict[str, Any]) -> bytes:
@@ -119,7 +150,18 @@ def build_router(
             "templates": composer_core.COMPOSER_TEMPLATES,
             "tones": list(composer_core.COMPOSER_TONES.values()),
             "specialists": specialists,
+            "lengths": [{"id": v["id"], "label": v["label"]} for v in composer_core.COMPOSER_LENGTHS.values()],
         }
+
+    @router.post("/pick-sources")
+    def pick_sources_endpoint(body: PickRequest, request: Request) -> dict[str, Any]:
+        """Tài liệu liên quan tới yêu cầu; yêu cầu trống thì không đoán."""
+        pipeline = owner_pipeline(current_user(request))
+        if len(body.instruction.strip()) < 6:
+            return {"source_ids": []}
+        chunks = list(pipeline.source_store.chunks(None))
+        picked = composer_core.pick_sources(chunks, body.instruction)
+        return {"source_ids": composer_core.drop_replaced(picked, chunks, body.instruction, body.template_id)}
 
     @router.post("/outline")
     async def suggest_outline_endpoint(body: OutlineRequest, request: Request) -> dict[str, Any]:
@@ -134,6 +176,8 @@ def build_router(
                 instruction=body.instruction,
                 chunks=chunks,
                 embed=_embed_fn_of(pipeline),
+                length=body.length,
+                details=body.details,
             )
         except (httpx.HTTPError, OSError, RuntimeError) as exc:
             raise HTTPException(
@@ -176,6 +220,8 @@ def build_router(
                         instruction=body.instruction,
                         chunks=chunks,
                         embed=embed_fn,
+                        length=body.length,
+                        details=body.details,
                     )
                     total_tokens += int(planned.get("total_tokens", 0) or 0)
                     if not body.title.strip() and planned.get("title"):
@@ -207,6 +253,9 @@ def build_router(
                         for s in active_sections
                     ],
                 })
+
+            elif not body.title.strip():
+                active_title = await composer_core.suggest_title(provider, body.template_id, body.instruction, [s.title for s in active_sections])
 
             yield _ndjson({
                 "type": "session_start",
@@ -249,6 +298,8 @@ def build_router(
                         source_ids=dedup_source_ids,
                         previous_summaries=previous_summaries,
                         embed=embed_fn,
+                        length=body.length,
+                        details=body.details,
                     )
                     used_source_ids.update(c.source_id for c in evidence)
                     total_tokens += int(result.get("total_tokens", 0) or 0)
@@ -269,7 +320,8 @@ def build_router(
                         "index": idx,
                         "section_id": sec.id,
                         "title": sec.title,
-                        "error": f"Không thể biên soạn mục này ({type(exc).__name__}). Bạn có thể bấm 'Viết lại' riêng mục này.",
+                        "error": ("Mô hình AI chưa phản hồi." if isinstance(exc, (httpx.HTTPError, OSError))
+                                  else "Mô hình không trả về nội dung cho mục này."),
                     })
 
             _audit_secret(user, used_source_ids)
@@ -311,6 +363,8 @@ def build_router(
             )
             _audit_secret(user, {c.source_id for c in evidence})
             return result
+        except ValueError as exc:
+            raise HTTPException(502, "Mô hình không trả về nội dung. Bạn thử lại nhé.") from exc
         except (httpx.HTTPError, OSError, RuntimeError) as exc:
             raise HTTPException(
                 503,
@@ -332,7 +386,7 @@ def build_router(
                 template_id=body.template_id,
                 tone_id=body.tone,
                 instruction=body.instruction,
-                section_id=f"sec_{uuid4().hex[:8]}",
+                section_id=body.section_id or f"sec_{uuid4().hex[:8]}",
                 section_title=clean_title,
                 section_guidance=body.section_guidance.strip(),
                 requested_agent=body.agent_id,
@@ -340,13 +394,47 @@ def build_router(
                 source_ids=list(dict.fromkeys(body.source_ids)),
                 previous_summaries=[t.strip()[:160] for t in body.existing_titles if t and t.strip()],
                 embed=_embed_fn_of(pipeline),
+                length=body.length,
+                details=body.details,
             )
             _audit_secret(user, {c.source_id for c in evidence})
             return result
+        except ValueError as exc:
+            raise HTTPException(502, "Mô hình không trả về nội dung. Bạn thử lại nhé.") from exc
         except (httpx.HTTPError, OSError, RuntimeError) as exc:
             raise HTTPException(
                 503,
                 "Không thể kết nối mô hình AI cục bộ (Ollama). Hãy kiểm tra Ollama đang chạy rồi thử lại.",
             ) from exc
+
+    @router.post("/check-section")
+    async def check_section_endpoint(body: CheckSectionRequest, request: Request) -> dict[str, Any]:
+        user = current_user(request)
+        pipeline = owner_pipeline(user)
+        chunks = _validated_chunks(pipeline, body.source_ids)
+        try:
+            result, evidence = await composer_core.check_section(
+                provider_factory(), pipeline, section_title=body.section_title, content=body.content,
+                template_id=body.template_id, details=body.details, all_chunks=chunks,
+                source_ids=list(dict.fromkeys(body.source_ids)),
+            )
+        except (httpx.HTTPError, OSError, RuntimeError) as exc:
+            raise HTTPException(503, "Không thể kết nối mô hình AI cục bộ (Ollama). Hãy kiểm tra Ollama đang chạy rồi thử lại.") from exc
+        _audit_secret(user, {c.source_id for c in evidence})
+        return result
+
+    @router.post("/rewrite-text")
+    async def rewrite_text_endpoint(body: RewriteTextRequest, request: Request) -> dict[str, Any]:
+        """Viết lại đúng đoạn đang bôi đen trên giấy."""
+        _validated_chunks(owner_pipeline(current_user(request)), body.source_ids)
+        try:
+            return await composer_core.rewrite_text(provider_factory(), text=body.text, mode=body.mode, context=body.context,
+                                                    custom_instruction=body.custom_instruction)
+        except ValueError as exc:
+            if str(exc).startswith("NEW_NUMBERS"):
+                raise HTTPException(422, "Bản viết lại có con số không có trong đoạn gốc nên đã bị bỏ. Đoạn của bạn giữ nguyên.") from exc
+            raise HTTPException(502, "Mô hình không trả về nội dung. Bạn thử lại nhé.") from exc
+        except (httpx.HTTPError, OSError, RuntimeError) as exc:
+            raise HTTPException(503, "Không thể kết nối mô hình AI cục bộ (Ollama). Hãy kiểm tra Ollama đang chạy rồi thử lại.") from exc
 
     return router

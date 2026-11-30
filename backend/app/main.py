@@ -1216,6 +1216,7 @@ _AUDITED = [(m, _re.compile(p), label) for m, p, label in (
     ("POST", r"^/api/integrations/google-drive/import$", "Nhập tài liệu từ Google Drive"),
     ("POST", r"^/api/shared-folder/sync$", "Đồng bộ thư mục dùng chung"),
     ("POST", r"^/api/studio/composer/generate$", "Soạn thảo AI đa tài liệu"),
+    ("POST", r"^/api/studio/composer/(rewrite-section|rewrite-text|add-section)$", "Viết lại văn bản"),
     ("POST", r"^/api/studio/office/work-session$", "Phiên làm việc văn phòng AI"),
     ("DELETE", r"^/api/studio/sources/(?P<t>[^/]+)$", "Xóa tài liệu"),
     ("POST", r"^/api/chat(/stream)?$", "Đặt câu hỏi"),

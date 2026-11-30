@@ -105,7 +105,8 @@ def test_composer_templates_returns_six_standard_plus_custom() -> None:
     assert res.status_code == 200
     data = res.json()
     ids = [t["id"] for t in data["templates"]]
-    assert ids == ["briefing", "announcement", "comparison", "plan", "report", "compliance", "custom"]
+    assert ids[:6] == ["briefing", "announcement", "comparison", "plan", "report", "compliance"] and ids[-1] == "custom" and len(ids) == 16
+    assert all(t["group"] and t["layout"] in ("numbered", "letter") for t in data["templates"])
     assert len(data["tones"]) == 3
     specialist_ids = {a["agent_id"] for a in data["specialists"]}
     assert {"integrator", "analyst", "software", "business", "marketing", "hr", "finance", "education"} <= specialist_ids
@@ -196,7 +197,8 @@ def test_composer_rewrite_section_table_mode() -> None:
     body = res.json()
     assert body["mode"] == "table"
     assert "| Hạng mục | Giá trị |" in body["content"]
-    assert body["status"] == "COMPLETE"
+    # mô hình giả không đóng vai Reviewer: chưa đối chiếu được thì không được ghi "Đủ căn cứ"
+    assert body["status"] == "PARTIAL" and any("Reviewer" in w for w in body["warnings"])
     assert body["citations"] == ["src_hr_c0001"]
 
 
@@ -328,3 +330,75 @@ def test_academic_docx_with_native_ooxml_chart_and_toc() -> None:
 
 
 
+
+
+def test_composer_keeps_evidence_inside_model_window() -> None:
+    from app.analysis.composer import _fit_evidence, evidence_budget_chars
+
+    budget = evidence_budget_chars(SimpleNamespace(num_ctx=4096), 1100)
+    assert budget < 5500
+    chunks = [SourceChunk(chunk_id=f"src_a_c{i:04d}", source_id="src_a", source_name="a.md", index=i, text="x" * 1500) for i in range(8)]
+    block, kept = _fit_evidence(chunks, budget)
+    assert len(block) <= budget + 400 and 1 <= len(kept) < 8
+    assert all(c.chunk_id in block for c in kept)
+
+
+def test_composer_truncated_json_never_lands_on_paper() -> None:
+    from app.analysis.composer import _extract_section_payload
+
+    text, _cites, missing = _extract_section_payload(None, '{"content": "Nghỉ phép 12 ngày.\\nPhụ cấp 1.500.000 đồng')
+    assert text == "Nghỉ phép 12 ngày.\nPhụ cấp 1.500.000 đồng" and missing
+    assert _extract_section_payload(None, '{"citations": []')[0] == ""
+
+
+def test_composer_pick_sources_by_request() -> None:
+    client = _make_client()
+    pick = lambda q: client.post("/api/studio/composer/pick-sources", json={"instruction": q}).json()["source_ids"]
+    assert pick("phụ cấp ăn trưa và nghỉ phép năm của nhân viên")[0] == "src_hr"
+    assert pick("doanh thu thuần và lợi nhuận trước thuế")[0] == "src_fin"
+    assert pick("") == []
+
+
+def test_composer_user_details_are_not_flagged_as_invented() -> None:
+    client = _make_client(inject_bad_num=True)
+    body = {"title": "t", "template_id": "proposal", "source_ids": ["src_hr", "src_fin"],
+            "sections": [{"id": "s1", "title": "Chi phí", "guidance": ""}]}
+    def status(extra):
+        lines = client.post("/api/studio/composer/generate", json={**body, **extra}).text.strip().splitlines()
+        return next(json.loads(x) for x in lines if '"section_done"' in x)["section"]["unsupported_numbers"]
+    assert status({}) and not status({"details": {"budget": "999.999 triệu VNĐ"}})
+
+
+def test_composer_check_section_never_changes_text_and_flags_numbers() -> None:
+    client = _make_client()
+    res = client.post("/api/studio/composer/check-section", json={
+        "section_title": "Phụ cấp", "content": "Phụ cấp ăn trưa là 7.700.000 VNĐ/tháng.", "source_ids": ["src_hr"]})
+    assert res.status_code == 200 and "content" not in res.json()
+    assert res.json()["status"] != "COMPLETE" and res.json()["unsupported_numbers"]
+
+
+def test_composer_rewrite_text_rejects_new_numbers() -> None:
+    client = _make_client()  # mô hình giả luôn trả 1.500.000…
+    body = {"text": "Phụ cấp ăn trưa theo quy chế.", "mode": "shorten", "source_ids": ["src_hr"]}
+    assert client.post("/api/studio/composer/rewrite-text", json=body).status_code == 422
+    ok = client.post("/api/studio/composer/rewrite-text", json={**body, "context": "1.500.000 12 18.000 4"})
+    assert ok.status_code == 200 and "1.500.000" in ok.json()["text"]
+    assert client.post("/api/studio/composer/rewrite-text", json={**body, "source_ids": ["src_khac"]}).status_code == 404
+
+
+def test_composer_splits_inline_bullets() -> None:
+    from app.analysis.composer import _split_inline_bullets
+
+    assert _split_inline_bullets("Lưu ý: • Một • Hai") == "Lưu ý:\n\n- Một\n- Hai"
+    assert _split_inline_bullets("Câu thường, không có gạch.") == "Câu thường, không có gạch."
+
+
+def test_composer_auto_sources_skip_replaced_version() -> None:
+    from app.analysis.composer import drop_replaced
+
+    def ch(sid, text):
+        return SourceChunk(chunk_id=f"{sid}_c0001", source_id=sid, source_name=f"{sid}.md", index=0, text=text)
+    chunks = [ch("cu", "QUYẾT ĐỊNH\nSố: 05/2024/QĐ-MA\nĐiều 1. Nghỉ phép 12 ngày."),
+              ch("moi", "QUYẾT ĐỊNH\nSố: 12/2026/QĐ-MA\nĐiều 1. Nghỉ phép 14 ngày.\nQuyết định này thay thế Quyết định số 05/2024/QĐ-MA.")]
+    assert drop_replaced(["moi", "cu"], chunks, "viết thông báo nghỉ phép", "announcement") == ["moi"]
+    assert drop_replaced(["moi", "cu"], chunks, "so sánh hai bản", "comparison") == ["moi", "cu"]

@@ -1,1230 +1,435 @@
-// Trang Soạn thảo AI đa tài liệu — Thiết kế tối giản 1 chạm (Zero-Clutter Hero + Clean Document Paper).
-// Vận hành bởi đội ngũ 11 Agent thật (OFFICE_PACK): 1 cú bấm tự lập cấu trúc, truy xuất riêng từng mục,
-// kiểm định trích dẫn & số liệu gốc, sửa trực tiếp ngay trên mặt giấy và xuất Word/PDF/Markdown.
-import { lengthLabel, partLabel } from '../utils/pages';
+// Trang Soạn thảo AI (dựng lại 30/11): chọn loại → điền đề bài trên tờ giấy sống → viết, sửa, kiểm chứng, xuất.
+// Mọi trạng thái căn cứ do máy chủ kiểm; sửa tay thì mất nhãn "Đủ căn cứ" cho tới khi kiểm lại. Bài tự lưu (không gian cá nhân).
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  AlertCircle,
-  BookOpen,
-  Check,
-  CheckCircle2,
-  ChevronDown,
-  Download,
-  FileCheck2,
-  FilePenLine,
-  FileSpreadsheet,
-  FileText,
-  FolderOpen,
-  HardDrive,
-  History,
-  ListChecks,
-  Maximize2,
-  Minimize2,
-  Pencil,
-  Plus,
-  Printer,
-  RefreshCw,
-  Save,
-  Search,
-  SlidersHorizontal,
-  Sparkles,
-  Square,
-  Table2,
-  Trash2,
-  Upload,
-  Wand2,
-  X,
+  Activity, ArrowDown, ArrowLeft, ArrowRight, ArrowUp, CalendarRange, ChartColumn, Check, CheckCircle2, ChevronDown, ClipboardCheck, Copy, Download, FileText, Gavel, GraduationCap, HardDrive, History,
+  Layers, Lightbulb, ListOrdered, Mail, Maximize2, Megaphone, MessageCircleQuestion, Minimize2, PenLine, Pencil, Plus, Stamp, Users,
+  Printer, RotateCcw, Search, ShieldCheck, Sparkles, Square, Table2, Trash2, Type, Undo2, Upload, Wand2, X,
 } from 'lucide-react';
+import type { LucideIcon } from 'lucide-react';
 import {
-  addComposerSection,
-  canSaveReports,
-  Classification,
-  ComposerOutlineSection,
-  ComposerRewriteMode,
-  ComposerSectionResult,
-  ComposerSourceRef,
-  ComposerSpecialist,
-  ComposerTemplateId,
-  ComposerToneId,
-  exportDocx,
-  getChunk,
-  getComposerTemplates,
-  getReport,
-  listReports,
-  OrgTerms,
-  rewriteComposerSection,
-  SavedReport,
-  saveReport,
-  streamComposerGenerate,
-  suggestComposerOutline,
-  updateReport,
-  WorkspaceId,
+  addComposerSection, canSaveReports, checkComposerSection, Classification, ComposerLength, ComposerOutlineSection, ComposerRewriteMode, ComposerSourceRef, ComposerTemplate,
+  ComposerTemplateId, ComposerToneId, deleteReport, exportDocx, getChunk, getComposerTemplates, getReport, listReports, OrgTerms, pickComposerSources, rewriteComposerSection,
+  rewriteComposerText, SavedReport, saveReport, streamComposerGenerate, suggestComposerOutline, updateReport, WorkspaceId,
 } from '../services/api';
 import type { DocumentInfo } from '../types';
 import { ACADEMIC_KIND_LABEL, DOC_KIND_LABEL, loadDocTemplate, saveDocTemplate } from '../utils/docTemplate';
 import { Markdown } from '../utils/markdown';
+import { lengthLabel, partLabel } from '../utils/pages';
+import { serverDate } from '../utils/time';
 import { printPdf, saveBlob } from './analysis/exporters';
 import { download } from './analysis/shared';
+import { byId, cleanTitle, DraftThumb, GROUPS, inferTemplate, LENGTHS, PaperHead, refsOf, Sec, slug, STATUS, toMarkdown, TONES, Version, words } from './composer/parts';
 import { FileIcon } from './FileIcon';
 import { GoogleDriveModal } from './GoogleDriveModal';
+import { hue } from './library/LibraryParts';
 import { RemoteImportModal } from './RemoteImportModal';
 import { StudioModal } from './StudioModal';
+import '../styles/library-2026.css';
 import '../styles/composer.css';
+import '../styles/composer-studio.css';
 
-interface ComposerViewProps {
-  docs: DocumentInfo[];
-  workspaceId?: WorkspaceId;
-  initialReportId?: string | null;
-  onClearInitialReport?: () => void;
+interface Props {
+  docs: DocumentInfo[]; workspaceId?: WorkspaceId; initialReportId?: string | null; onClearInitialReport?: () => void;
   onUploadFile: (file: File) => Promise<void>;
   onImportRemote?: (payload: { url: string; title?: string; classification?: Classification; department_id?: string | null }) => Promise<void>;
-  onRefreshDocs?: () => Promise<void> | void;
-  remoteImportEnabled?: boolean;
-  inOrg?: boolean;
-  orgLevel?: 'STAFF' | 'MANAGER' | 'EXECUTIVE';
-  terms?: OrgTerms;
+  onRefreshDocs?: () => Promise<void> | void; remoteImportEnabled?: boolean; inOrg?: boolean; orgLevel?: 'STAFF' | 'MANAGER' | 'EXECUTIVE'; terms?: OrgTerms;
 }
+type Stage = 'home' | 'paper';
+const TYPE_ICON: Record<string, [LucideIcon, string]> = {
+  report: [ChartColumn, 'blue'], announcement: [Megaphone, 'blue'], official_letter: [Stamp, 'blue'], decision: [Gavel, 'blue'], minutes: [Users, 'blue'],
+  plan: [CalendarRange, 'teal'], email: [Mail, 'teal'], proposal: [Lightbulb, 'teal'], progress: [Activity, 'teal'],
+  briefing: [Layers, 'violet'], guide: [ListOrdered, 'violet'], faq: [MessageCircleQuestion, 'violet'], lesson: [GraduationCap, 'violet'],
+  comparison: [Table2, 'orange'], compliance: [ClipboardCheck, 'orange'], custom: [PenLine, 'slate'],
+};
+const MAX_SOURCES = 40;
+const nid = () => `sec_${Math.random().toString(36).slice(2, 10)}`;
+const blank = (id: string, title: string, guidance: string, agent_id: string, error: string): Sec => ({
+  section_id: id, title, guidance, agent_id, agent_name: '', agent_title_vi: '', content: '', status: 'FAILED', citations: [], sources: [], missing_info: [], warnings: [],
+  unsupported_numbers: [], unsupported_articles: [], evidence_chunks: 0, latency_ms: 0, total_tokens: 0, error,
+});
+const when = (iso: string) => serverDate(iso).toLocaleString('vi-VN', { hour: '2-digit', minute: '2-digit', day: '2-digit', month: '2-digit' });
 
-const TEMPLATE_CHIPS: { id: ComposerTemplateId; label: string; prompt: string; docxKind: string; Icon: typeof FileText }[] = [
-  { id: 'report', label: 'Báo cáo / Tờ trình', prompt: 'Soạn báo cáo tổng hợp và tờ trình đề xuất từ các tài liệu đã chọn', docxKind: 'to_trinh', Icon: FileSpreadsheet },
-  { id: 'announcement', label: 'Thông báo / Email', prompt: 'Soạn thông báo phổ biến các quy định và mốc thời gian quan trọng trong tài liệu', docxKind: 'thong_bao', Icon: FilePenLine },
-  { id: 'comparison', label: 'So sánh phương án', prompt: 'Lập bảng so sánh chi tiết ưu nhược điểm và đề xuất lựa chọn từ các tài liệu', docxKind: 'bao_cao', Icon: Table2 },
-  { id: 'plan', label: 'Kế hoạch', prompt: 'Lập kế hoạch triển khai theo từng giai đoạn, phân công và kiểm soát rủi ro', docxKind: 'bao_cao', Icon: ListChecks },
-  { id: 'compliance', label: 'Biên bản rà soát', prompt: 'Lập biên bản rà soát tuân thủ, chỉ rõ điểm đạt, điểm thiếu và kiến nghị khắc phục', docxKind: 'bien_ban', Icon: FileCheck2 },
-  { id: 'briefing', label: 'Tổng hợp nhanh', prompt: 'Tổng hợp toàn bộ ý chính, số liệu và điểm cần lưu ý từ các tài liệu nguồn', docxKind: 'bao_cao', Icon: FileText },
-  { id: 'custom', label: 'Dàn ý tự do', prompt: 'Soạn văn bản theo đúng các tiêu đề mục tôi tự đặt bên dưới, bám sát tài liệu đã chọn', docxKind: 'bao_cao', Icon: Wand2 },
-];
-
-// 28/11: người dùng gõ "soạn thông báo…" mà mẫu vẫn để mặc định Báo cáo → tự chọn mẫu theo lời yêu cầu (chưa bấm chip nào)
-function inferTemplate(text: string): ComposerTemplateId | null {
-  const t = text.toLowerCase();
-  if (/thông báo|email|thư mời|công văn|thư gửi/.test(t)) return 'announcement';
-  if (/biên bản|rà soát tuân thủ/.test(t)) return 'compliance';
-  if (/so sánh (?:phương án|ưu|lựa chọn)|ưu nhược/.test(t)) return 'comparison';
-  if (/kế hoạch|lộ trình triển khai/.test(t)) return 'plan';
-  if (/tóm tắt|tổng hợp nhanh/.test(t)) return 'briefing';
-  return null;
-}
-
-const CUSTOM_STARTER_OUTLINE: ComposerOutlineSection[] = [
-  { id: 'custom_1', title: 'Tổng quan bối cảnh & mục tiêu', guidance: 'Tóm lược bối cảnh chính và phạm vi các tài liệu nguồn', agent_id: 'auto' },
-  { id: 'custom_2', title: 'Phân tích số liệu & quy định trọng tâm', guidance: 'Đối chiếu số liệu, điều khoản và điểm nổi bật trong tài liệu', agent_id: 'auto' },
-  { id: 'custom_3', title: 'Đề xuất & kế hoạch hành động tiếp theo', guidance: 'Nêu rõ khuyến nghị cụ thể, trách nhiệm và mốc triển khai', agent_id: 'auto' },
-];
-
-function cleanHeadingTitle(raw: string): string {
-  return (raw || '').replace(/^(?:(?:phần|mục|chương)\s+)?(?:\d+(?:\.\d+)*|[IVXLCDM]+)\s*[.):\-–]\s+/i, '').trim() || raw;
-}
-
-const TONES: { id: ComposerToneId; label: string }[] = [
-  { id: 'formal', label: 'Trang trọng' },
-  { id: 'concise', label: 'Súc tích' },
-  { id: 'technical', label: 'Chuyên sâu' },
-];
-
-function slugifyFile(title: string): string {
-  const clean = (title || 'soan-thao-ai')
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .replace(/đ/g, 'd')
-    .replace(/Đ/g, 'D')
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, 60);
-  return clean || 'soan-thao-ai';
-}
-
-export const ComposerView: React.FC<ComposerViewProps> = ({
-  docs,
-  workspaceId,
-  initialReportId,
-  onClearInitialReport,
-  onUploadFile,
-  onImportRemote,
-  onRefreshDocs,
-  remoteImportEnabled = true,
-  inOrg = false,
-  orgLevel,
-  terms,
-}) => {
-  const [specialists, setSpecialists] = useState<ComposerSpecialist[]>([]);
-  const [selectedIds, setSelectedIds] = useState<string[]>([]);
-  const [docSearch, setDocSearch] = useState('');
-
-  // Thiết lập siêu gọn
-  const [templateId, setTemplateId] = useState<ComposerTemplateId>('report');
-  const templateTouched = useRef(false);
-  const [tone, setTone] = useState<ComposerToneId>('formal');
+export const ComposerView: React.FC<Props> = ({ docs, workspaceId, initialReportId, onClearInitialReport, onUploadFile, onImportRemote, onRefreshDocs, remoteImportEnabled = true, inOrg = false, orgLevel, terms }) => {
+  const [templates, setTemplates] = useState<ComposerTemplate[]>([]);
+  const [stage, setStage] = useState<Stage>('home');
+  const [lib, setLib] = useState<'type' | 'draft'>('type');
+  const [old, setOld] = useState(false); // máy chủ bản cũ: danh sách loại thiếu nhóm và ô điền
+  const touchedType = useRef(false), touchedPlan = useRef(false);
+  const [tpl, setTpl] = useState<ComposerTemplateId>('report');
   const [instruction, setInstruction] = useState('');
-  const [reviewOutlineFirst, setReviewOutlineFirst] = useState(false);
-
-  // Popover điều khiển (mặc định đóng kín, giao diện siêu thoáng)
-  const [openPop, setOpenPop] = useState<null | 'sources' | 'options' | 'drafts' | 'export'>(null);
-  const [docxFormMode, setDocxFormMode] = useState<null | 'admin' | 'academic'>(null);
-  const [docxMeta, setDocxMeta] = useState(() => ({
-    ...loadDocTemplate(),
-    kind: 'bao_cao',
-    title: '',
-    include_charts: true,
-  }));
-  const [exporting, setExporting] = useState(false);
-
-  // Viết bổ sung 1 mục mới ngay cuối tờ giấy
-  const [addSecOpen, setAddSecOpen] = useState(false);
-  const [newSecTitle, setNewSecTitle] = useState('');
-  const [newSecGuidance, setNewSecGuidance] = useState('');
-  const [newSecAgent, setNewSecAgent] = useState('auto');
-  const [addingSec, setAddingSec] = useState(false);
-
-  // Dàn ý tùy chọn (chỉ hiện nếu người dùng bật 'Chỉnh dàn ý trước khi viết')
-  const [outlineDraft, setOutlineDraft] = useState<ComposerOutlineSection[] | null>(null);
+  const [details, setDetails] = useState<Record<string, string>>({});
+  const [tone, setTone] = useState<ComposerToneId>('formal');
+  const [len, setLen] = useState<ComposerLength>('standard');
+  const [outline, setOutline] = useState<ComposerOutlineSection[]>([]);
   const [outlining, setOutlining] = useState(false);
+  const [picked, setPicked] = useState<string[]>([]);
+  const [auto, setAuto] = useState(true); // nguồn do hệ thống tự chọn theo yêu cầu; bấm chọn tay thì tắt
+  const [picking, setPicking] = useState(false);
+  const [srcOpen, setSrcOpen] = useState(false);
+  const [q, setQ] = useState('');
 
-  // Tờ giấy văn bản
-  const [docTitle, setDocTitle] = useState('');
-  const [sections, setSections] = useState<ComposerSectionResult[]>([]);
-  const [liveStatus, setLiveStatus] = useState('');
-  const [stats, setStats] = useState<{ totalTokens: number; totalLatencyMs: number } | null>(null);
-  const [generating, setGenerating] = useState(false);
+  const [title, setTitle] = useState('');
+  const [secs, setSecs] = useState<Sec[]>([]);
+  const [versions, setVersions] = useState<Version[]>([]);
+  const [live, setLive] = useState<{ i: number; total: number; text: string; agent?: string } | null>(null);
+  const [gen, setGen] = useState(false);
+  const [busy, setBusy] = useState<string | null>(null); // mục đang viết lại / kiểm lại
+  const [edit, setEdit] = useState<{ id: string; text: string } | null>(null);
+  const [menu, setMenu] = useState<string | null>(null);
+  const [ask, setAsk] = useState<{ id: string; text: string } | null>(null);
+  const [tab, setTab] = useState<'check' | 'src' | 'ver'>('check');
+  const [sel, setSel] = useState<{ id: string; text: string; x: number; y: number } | null>(null);
+  const [adding, setAdding] = useState<{ title: string; guidance: string } | null>(null);
+  const [cites, setCites] = useState(true);
+  const [exp, setExp] = useState<null | 'menu' | 'admin' | 'academic'>(null);
+  const [meta, setMeta] = useState(() => ({ ...loadDocTemplate(), kind: 'bao_cao', title: '', include_charts: true }));
+  const [exporting, setExporting] = useState(false);
+  const [chunk, setChunk] = useState<{ ref: ComposerSourceRef; text: string; loading: boolean; error?: string } | null>(null);
 
-  // Sửa / Viết lại từng mục trực tiếp trên giấy
-  const [editingId, setEditingId] = useState<string | null>(null);
-  const [editDraft, setEditDraft] = useState('');
-  const [rewritingId, setRewritingId] = useState<string | null>(null);
-  const [customRewriteId, setCustomRewriteId] = useState<string | null>(null);
-  const [customRewriteText, setCustomRewriteText] = useState('');
-
-  // Lưu & mở bản nháp
-  const [savedReportId, setSavedReportId] = useState<string | null>(null);
-  const [saving, setSaving] = useState(false);
-  const [drafts, setDrafts] = useState<SavedReport[]>([]);
-
-  // Modal nguồn trích dẫn & nạp tài liệu
-  const [inspectChunk, setInspectChunk] = useState<{ ref: ComposerSourceRef; text: string; loading: boolean; error?: string } | null>(null);
-  const [driveOpen, setDriveOpen] = useState(false);
-  const [urlOpen, setUrlOpen] = useState(false);
+  const [drafts, setDrafts] = useState<(SavedReport & { body?: string })[] | null>(null);
+  const [draftQ, setDraftQ] = useState('');
+  const [saved, setSaved] = useState<'idle' | 'dirty' | 'saving' | 'ok' | 'error'>('idle');
+  const [err, setErr] = useState('');
+  const [note, setNote] = useState('');
+  const [drive, setDrive] = useState(false);
+  const [url, setUrl] = useState(false);
   const [uploading, setUploading] = useState(false);
-  const fileRef = useRef<HTMLInputElement>(null);
-  const abortRef = useRef<AbortController | null>(null);
-  const knownDocIdsRef = useRef<Set<string>>(new Set());
-  const autoSelectNewRef = useRef(false);
+  const file = useRef<HTMLInputElement>(null);
+  const abort = useRef<AbortController | null>(null);
+  const known = useRef<Set<string> | null>(null);
+  const takeNew = useRef(false);
+  const reportId = useRef<string | null>(null);
+  const saving = useRef<Promise<void>>(Promise.resolve());
+  const session = useRef(0); // đổi mỗi lần sang bài khác: kết quả về muộn của bài cũ bị bỏ
+  const paperRef = useRef<HTMLDivElement>(null);
 
-  const [error, setError] = useState('');
-  const [notice, setNotice] = useState('');
+  const cur = byId(templates, tpl);
+  const layout = cur?.layout ?? 'numbered';
+  const say = (m: string) => { setNote(m); setErr(''); };
+  const fail = (e: any, m: string) => { setErr(e?.message || m); setNote(''); };
+  useEffect(() => { if (!note) return; const t = window.setTimeout(() => setNote(''), 5000); return () => window.clearTimeout(t); }, [note]);
 
-  const hasPaper = generating || sections.length > 0;
-
+  useEffect(() => { let on = true; getComposerTemplates().then(d => { if (!on) return; setOld(!d.templates[0]?.fields); setTemplates(d.templates.map(t => ({ ...t, group: t.group ?? 'work', layout: t.layout ?? 'numbered', fields: t.fields ?? [] }))); }).catch(e => on && fail(e, 'Không tải được các loại văn bản.')); return () => { on = false; }; }, []);
   useEffect(() => {
-    let alive = true;
-    getComposerTemplates()
-      .then(data => { if (alive && data.specialists?.length) setSpecialists(data.specialists); })
-      .catch(() => undefined);
-    return () => { alive = false; };
-  }, []);
-
-  useEffect(() => {
-    const valid = new Set(docs.map(d => String(d.id)));
-    const prevKnown = knownDocIdsRef.current;
-    const newlyAdded = docs.map(d => String(d.id)).filter(id => !prevKnown.has(id));
-    knownDocIdsRef.current = valid;
-
-    setSelectedIds(prev => {
-      const kept = prev.filter(id => valid.has(id));
-      if (autoSelectNewRef.current && newlyAdded.length > 0) {
-        autoSelectNewRef.current = false;
-        return Array.from(new Set([...kept, ...newlyAdded]));
-      }
-      return kept.length > 0 ? kept : docs.slice(0, 6).map(d => String(d.id));
-    });
+    const ids = docs.map(d => String(d.id)), fresh = known.current ? ids.filter(i => !known.current!.has(i)) : [];
+    known.current = new Set(ids);
+    setPicked(p => { const keep = p.filter(i => ids.includes(i)); return takeNew.current && fresh.length ? (takeNew.current = false, [...new Set([...keep, ...fresh])].slice(0, MAX_SOURCES)) : keep.length === p.length ? p : keep; });
   }, [docs]);
 
-  const refreshDrafts = () => {
+  const loadDrafts = () => {
     if (!canSaveReports()) { setDrafts([]); return; }
-    listReports('composer').then(setDrafts).catch(() => undefined);
+    listReports('composer').then(list => {
+      setDrafts(list);
+      // chữ thật cho ảnh thu nhỏ của vài bản đầu
+      void Promise.all(list.slice(0, 6).map(async d => { try { const p = (await getReport(d.report_id)).payload as any; return [d.report_id, String(p?.sections?.find((x: Sec) => x.content)?.content ?? '').replace(/[#*|`_>]/g, ' ').slice(0, 260)] as const; } catch { return [d.report_id, ''] as const; } }))
+        .then(x => { const m = new Map(x); setDrafts(old => old && old.map(d => ({ ...d, body: m.get(d.report_id) ?? d.body }))); });
+    }).catch(() => setDrafts([]));
   };
-  useEffect(() => { refreshDrafts(); }, [workspaceId]);
+  useEffect(loadDrafts, [workspaceId]);
 
-  // Đóng popover khi nhấn Esc hoặc bấm ra ngoài vùng popover
+  // ---- nguồn: tự chọn theo yêu cầu (bỏ cách cũ lấy đại sáu tài liệu đầu kho)
   useEffect(() => {
-    if (!openPop) return;
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setOpenPop(null); };
-    const onDown = (e: MouseEvent) => {
-      const target = e.target as HTMLElement | null;
-      if (target && !target.closest('.cmp-pop-anchor')) setOpenPop(null);
-    };
-    window.addEventListener('keydown', onKey);
-    window.addEventListener('mousedown', onDown);
-    return () => {
-      window.removeEventListener('keydown', onKey);
-      window.removeEventListener('mousedown', onDown);
-    };
-  }, [openPop]);
+    if (!auto || stage === 'paper') return;
+    const text = `${instruction} ${Object.values(details).join(' ')}`.trim();
+    if (instruction.trim().length < 6) { setPicked([]); return; }
+    setPicking(true);
+    let on = true;
+    const t = window.setTimeout(() => pickComposerSources({ instruction: text, template_id: tpl }).then(r => on && setPicked(r.source_ids)).catch(() => undefined).finally(() => on && setPicking(false)), 450);
+    return () => { on = false; window.clearTimeout(t); };
+  }, [instruction, tpl, auto, stage, docs.length]); // eslint-disable-line react-hooks/exhaustive-deps
+  const toggle = (id: string) => { setAuto(false); setPicked(p => p.includes(id) ? p.filter(x => x !== id) : p.length >= MAX_SOURCES ? (setErr(`Mỗi bài dùng tối đa ${MAX_SOURCES} tài liệu.`), p) : [...p, id]); };
 
-  useEffect(() => () => { abortRef.current?.abort(); }, []);
-
-  const loadSavedDraft = async (reportId: string) => {
-    setError('');
-    setNotice('');
-    try {
-      const r = await getReport(reportId);
-      const p = r.payload || {};
-      setSavedReportId(r.report_id);
-      setDocTitle(r.title || p.title || 'Bản nháp đã lưu');
-      if (p.template_id) { setTemplateId(p.template_id); templateTouched.current = true; }
-      if (p.tone) setTone(p.tone);
-      if (typeof p.instruction === 'string') setInstruction(p.instruction);
-      if (Array.isArray(p.source_ids) && p.source_ids.length) {
-        const valid = new Set(docs.map(d => String(d.id)));
-        const matched = p.source_ids.filter((id: string) => valid.has(id));
-        if (matched.length) setSelectedIds(matched);
-      }
-      setSections(Array.isArray(p.sections) ? p.sections : []);
-      setStats(p.stats || null);
-      setOutlineDraft(null);
-      setOpenPop(null);
-      setNotice(`Đã mở bản nháp “${r.title}”.`);
-    } catch (e: any) {
-      setError(e?.message || 'Không mở được bản nháp.');
-    }
+  // ---- tự lưu
+  const snap = useRef({ title, secs, tpl, tone, len, instruction, details, picked, versions });
+  snap.current = { title, secs, tpl, tone, len, instruction, details, picked, versions };
+  const save = () => {
+    const s = snap.current;
+    if (!canSaveReports() || !s.secs.some(x => x.content.trim())) return Promise.resolve();
+    const name = (s.title.trim() || 'Văn bản soạn thảo AI').slice(0, 200), mine = session.current;
+    const payload = { title: name, template_id: s.tpl, tone: s.tone, length: s.len, instruction: s.instruction, details: s.details, source_ids: s.picked, sections: s.secs, versions: s.versions.slice(0, 8), markdown: toMarkdown(name, s.secs, byId(templates, s.tpl)?.layout ?? 'numbered', s.details, true) };
+    saving.current = saving.current.then(async () => {
+      if (mine !== session.current && !reportId.current) { await saveReport({ kind: 'composer', title: name, workspace_id: typeof workspaceId === 'string' && workspaceId.startsWith('ws_') ? workspaceId : null, payload }); return; }
+      setSaved('saving');
+      if (reportId.current) await updateReport(reportId.current, payload, name);
+      else reportId.current = (await saveReport({ kind: 'composer', title: name, workspace_id: typeof workspaceId === 'string' && workspaceId.startsWith('ws_') ? workspaceId : null, payload })).report_id;
+      setSaved('ok');
+    }).catch(() => setSaved('error'));
+    return saving.current;
   };
-
+  const saveRef = useRef(save); saveRef.current = save;
+  const dirty = useRef(false);
   useEffect(() => {
-    if (!initialReportId) return;
-    void loadSavedDraft(initialReportId);
-    onClearInitialReport?.();
-  }, [initialReportId]);
+    if (stage !== 'paper' || !dirty.current || gen) return;
+    setSaved('dirty');
+    const t = window.setTimeout(() => { dirty.current = false; void saveRef.current(); }, 1200);
+    return () => window.clearTimeout(t);
+  }, [secs, title, details, stage, gen]);
+  useEffect(() => () => { abort.current?.abort(); if (dirty.current) void saveRef.current(); }, []);
+  useEffect(() => {
+    const risk = gen || edit !== null || saved === 'dirty' || saved === 'saving' || (!canSaveReports() && secs.length > 0);
+    if (!risk) return;
+    const h = (e: BeforeUnloadEvent) => { e.preventDefault(); };
+    window.addEventListener('beforeunload', h); return () => window.removeEventListener('beforeunload', h);
+  }, [gen, edit, saved, secs.length]);
+  const touch = (f: (p: Sec[]) => Sec[]) => { dirty.current = true; setSecs(f); };
+  const keep = (label: string) => setVersions(v => [{ at: new Date().toISOString(), label, title: snap.current.title, sections: snap.current.secs }, ...v].slice(0, 20));
+  const restore = (v: Version) => { keep('Trước khi khôi phục'); dirty.current = true; setSecs(v.sections); setTitle(v.title); setEdit(null); say(`Đã quay về bản “${v.label}”.`); };
+  const undo = () => { const [v, ...rest] = versions; if (!v) return; dirty.current = true; setSecs(v.sections); setTitle(v.title); setVersions(rest); setEdit(null); };
 
-  const filteredDocs = useMemo(() => {
-    const q = docSearch.trim().toLowerCase();
-    return q ? docs.filter(d => d.source_file.toLowerCase().includes(q)) : docs;
-  }, [docs, docSearch]);
-
-  const toggleDoc = (id: string) => {
-    setSelectedIds(prev => (prev.includes(id) ? prev.filter(x => x !== id) : [...prev, id]));
+  // ---- chuyển màn hình
+  const leave = async () => { abort.current?.abort(); if (dirty.current) { dirty.current = false; await save(); } session.current++; };
+  const home = async () => { await leave(); setStage('home'); setSecs([]); setTitle(''); setVersions([]); setOutline([]); setTpl('report'); touchedType.current = false; touchedPlan.current = false; setInstruction(''); setDetails({}); setAuto(true); setPicked([]); reportId.current = null; setSaved('idle'); setGen(false); setLive(null); setEdit(null); setErr(''); setNote(''); setExp(null); loadDrafts(); };
+  const choose = (id: ComposerTemplateId) => {
+    const t = byId(templates, id); if (!t) return;
+    touchedPlan.current = false;
+    setTpl(id); setTitle(''); setErr('');
+    setDetails(d => Object.fromEntries(Object.entries(d).filter(([k]) => t.fields.some(f => f.key === k)))); // ô trùng tên (người nhận, người ký) giữ chữ đã điền
+    setOutline(t.sections.map(x => ({ id: nid(), title: x.title, guidance: x.guidance, agent_id: 'auto' })));
+    setTone(id === 'email' || id === 'announcement' ? 'concise' : 'formal');
   };
-
-  const resetToHero = () => {
-    abortRef.current?.abort();
-    setGenerating(false);
-    setSections([]);
-    setDocTitle('');
-    setLiveStatus('');
-    setStats(null);
-    setSavedReportId(null);
-    setOutlineDraft(null);
-    setEditingId(null);
-    setCustomRewriteId(null);
-    setOpenPop(null);
-    setError('');
-    setNotice('');
+  const setPlan = (f: (o: ComposerOutlineSection[]) => ComposerOutlineSection[]) => { touchedPlan.current = true; setOutline(f); };
+  useEffect(() => { if (templates.length && stage === 'home' && !outline.length) choose(tpl); }, [templates, stage]); // eslint-disable-line react-hooks/exhaustive-deps
+  // chưa tự chọn loại và chưa sửa dàn ý: tờ giấy đổi theo lời yêu cầu
+  useEffect(() => { if (stage !== 'home' || touchedType.current || touchedPlan.current) return; const t = inferTemplate(instruction); if (t && t !== tpl && byId(templates, t)) choose(t); }, [instruction, templates]); // eslint-disable-line react-hooks/exhaustive-deps
+  const openDraft = async (id: string) => {
+    try {
+      const r = await getReport(id), p: any = r.payload || {};
+      await leave();
+      reportId.current = r.report_id; dirty.current = false;
+      setTitle(r.title || p.title || ''); setTpl(p.template_id || 'report'); setTone(p.tone || 'formal'); setLen(p.length || 'standard'); setInstruction(p.instruction || ''); setDetails(p.details || {});
+      const ids = new Set(docs.map(d => String(d.id))), had: string[] = p.source_ids ?? [];
+      setAuto(false); setPicked(had.filter(x => ids.has(x)));
+      setSecs(p.sections ?? []); setVersions(p.versions ?? []); setSaved('ok'); setStage('paper'); setTab('check'); setErr('');
+      const gone = had.filter(x => !ids.has(x)).length;
+      setNote(gone ? `${gone} tài liệu nguồn của bài này không còn trong kho.` : '');
+    } catch (e: any) { fail(e, 'Không mở được bản nháp.'); }
   };
+  useEffect(() => { if (initialReportId) { void openDraft(initialReportId); onClearInitialReport?.(); } }, [initialReportId]); // eslint-disable-line react-hooks/exhaustive-deps
+  const removeDraft = async (d: SavedReport) => { if (!window.confirm(`Xóa hẳn bản nháp “${d.title}”? Không khôi phục được.`)) return; try { await deleteReport(d.report_id); setDrafts(x => x && x.filter(i => i.report_id !== d.report_id)); } catch (e: any) { fail(e, 'Không xóa được.'); } };
 
-  // Bấm 'Soạn ngay' (1 chạm!) hoặc lập dàn ý nếu người dùng chủ động bật tùy chọn
-  const startCompose = async (customOutline?: ComposerOutlineSection[]) => {
-    if (!selectedIds.length) {
-      setError('Kho chưa có tài liệu nào được chọn. Hãy bấm “Tài liệu” để chọn hoặc nạp tệp từ máy / Google Drive.');
-      setOpenPop('sources');
-      return;
-    }
-    const tpl = templateTouched.current ? templateId : (inferTemplate(instruction) ?? templateId);
-    if (tpl !== templateId) setTemplateId(tpl);
-
-    if (reviewOutlineFirst && !customOutline && !outlineDraft) {
-      setOutlining(true);
-      setError('');
-      try {
-        const res = await suggestComposerOutline({
-          source_ids: selectedIds,
-          template_id: tpl,
-          instruction,
-        });
-        setDocTitle(res.title || '');
-        setOutlineDraft(res.sections || []);
-      } catch (e: any) {
-        setError(e?.message || 'Không tạo được dàn ý. Kiểm tra Ollama đang chạy.');
-      } finally {
-        setOutlining(false);
+  // ---- viết
+  const makeOutline = async () => {
+    if (!picked.length) { setErr('Hãy chọn ít nhất một tài liệu nguồn.'); setSrcOpen(true); return; }
+    setOutlining(true); setErr('');
+    try { const r = await suggestComposerOutline({ source_ids: picked, template_id: tpl, instruction, length: len, details }); if (r.title && !title.trim()) setTitle(r.title); touchedPlan.current = true; setOutline(r.sections.map(s => ({ ...s, id: nid() }))); }
+    catch (e: any) { fail(e, 'Không lập được dàn ý.'); } finally { setOutlining(false); }
+  };
+  const write = async (useOutline: boolean, t: ComposerTemplateId = tpl, src: string[] = picked) => {
+    const plan = useOutline ? outline.filter(s => s.title.trim()) : [];
+    if (useOutline && !plan.length) { setErr('Dàn ý cần ít nhất một mục có tiêu đề.'); return; }
+    if (!src.length) { setErr(docs.length ? 'Chưa có tài liệu căn cứ nào. Hãy chọn tài liệu.' : 'Kho chưa có tài liệu. Hãy thêm tài liệu trước.'); setSrcOpen(true); return; }
+    const ac = new AbortController(), mine = ++session.current; abort.current = ac; reportId.current = null;
+    setStage('paper'); setTab('check'); setSecs([]); setVersions([]); setEdit(null); setErr(''); setNote(''); setGen(true); setSaved('idle'); setLive({ i: 0, total: plan.length, text: 'Đang đọc tài liệu nguồn' });
+    document.querySelector('.st-main')?.scrollTo?.(0, 0);
+    let list = plan.map(s => ({ id: s.id, title: s.title.trim(), guidance: s.guidance.trim(), agent_id: s.agent_id || 'auto' })), ended = false, stopped = false;
+    const put = (s: Sec) => touch(p => { const i = p.findIndex(x => x.section_id === s.section_id); return i >= 0 ? p.map((x, k) => k === i ? s : x) : [...p, s]; });
+    try {
+      await streamComposerGenerate({ title: title.trim().slice(0, 220), template_id: t, tone, length: len, details, instruction: instruction.trim() || byId(templates, t)?.short_desc || '', source_ids: src, sections: list }, ev => {
+        if (mine !== session.current) return;
+        if (ev.type === 'outline_thinking') setLive({ i: 0, total: 0, text: 'Đang lập dàn ý từ tài liệu' });
+        else if (ev.type === 'outline_ready') { list = ev.sections.map(s => ({ id: s.id, title: s.title, guidance: s.guidance, agent_id: s.agent_id || 'auto' })); setOutline(ev.sections); if (ev.title) setTitle(ev.title); }
+        else if (ev.type === 'session_start') { if (ev.title) setTitle(ev.title); }
+        else if (ev.type === 'section_thinking') setLive({ i: ev.index, total: list.length, text: ev.title, agent: ev.agent_title_vi });
+        else if (ev.type === 'section_done') put(ev.section);
+        else if (ev.type === 'section_error') { const s = list[ev.index]; put(blank(ev.section_id, ev.title, s?.guidance ?? '', s?.agent_id ?? 'auto', ev.error)); }
+        else if (ev.type === 'session_done') ended = true;
+      }, ac.signal);
+      if (!ended) setErr('Kết nối bị ngắt giữa chừng. Các mục đã viết vẫn còn; bấm “Viết mục này” ở mục còn thiếu.');
+    } catch (e: any) { stopped = e?.name === 'AbortError'; if (mine === session.current) { if (stopped) say('Đã dừng. Các mục viết xong vẫn giữ lại.'); else fail(e, 'Không soạn được văn bản.'); } }
+    finally {
+      if (mine === session.current) {
+        // mục chưa kịp viết vẫn nằm trên giấy để viết tiếp, không biến mất
+        touch(p => [...p, ...list.filter(s => !p.some(x => x.section_id === s.id)).map(s => blank(s.id, s.title, s.guidance, s.agent_id, 'Mục này chưa được viết.'))]);
+        setGen(false); setLive(null);
       }
-      return;
-    }
-
-    abortRef.current?.abort();
-    const ac = new AbortController();
-    abortRef.current = ac;
-
-    setGenerating(true);
-    setOpenPop(null);
-    setError('');
-    setNotice('');
-    setEditingId(null);
-    setCustomRewriteId(null);
-    setSections([]);
-    setStats(null);
-    setSavedReportId(null);
-    setLiveStatus('Orchestrator đang phân tích tài liệu nguồn…');
-
-    const chosenOutline = customOutline ?? outlineDraft ?? [];
-    setOutlineDraft(null);
-
-    try {
-      await streamComposerGenerate(
-        {
-          title: docTitle.trim(),
-          template_id: tpl,
-          tone,
-          instruction: instruction.trim() || TEMPLATE_CHIPS.find(c => c.id === tpl)?.prompt || '',
-          source_ids: selectedIds,
-          sections: chosenOutline.map(s => ({
-            id: s.id,
-            title: s.title.trim(),
-            guidance: s.guidance.trim(),
-            agent_id: s.agent_id || 'auto',
-          })),
-        },
-        ev => {
-          if (ev.type === 'outline_thinking') {
-            setLiveStatus(ev.message);
-          } else if (ev.type === 'outline_ready') {
-            if (ev.title) setDocTitle(ev.title);
-            setLiveStatus(`Đã lập ${ev.sections.length} mục — đội ngũ 11 Agent bắt đầu viết…`);
-          } else if (ev.type === 'session_start') {
-            if (ev.title) setDocTitle(ev.title);
-          } else if (ev.type === 'section_thinking') {
-            setLiveStatus(`${ev.agent_name} đang viết mục ${ev.index + 1}: “${ev.title}”…`);
-          } else if (ev.type === 'section_done') {
-            setSections(prev => {
-              const i = prev.findIndex(x => x.section_id === ev.section.section_id);
-              return i >= 0 ? prev.map((x, idx) => (idx === i ? ev.section : x)) : [...prev, ev.section];
-            });
-          } else if (ev.type === 'section_error') {
-            setError(ev.error);
-          } else if (ev.type === 'session_done') {
-            setStats({ totalTokens: ev.total_tokens, totalLatencyMs: ev.total_latency_ms });
-            setLiveStatus('');
-          }
-        },
-        ac.signal,
-      );
-    } catch (e: any) {
-      if (e?.name === 'AbortError') {
-        setNotice('Đã dừng soạn thảo. Các mục viết xong vẫn được giữ lại.');
-      } else {
-        setError(e?.message || 'Quá trình soạn thảo gặp sự cố.');
-      }
-    } finally {
-      setGenerating(false);
-      setLiveStatus('');
     }
   };
-
-  const handleRewriteSection = async (sec: ComposerSectionResult, mode: ComposerRewriteMode, customInst = '') => {
-    setRewritingId(sec.section_id);
-    setError('');
+  const go = async () => {
+    if (instruction.trim().length < 6) { setErr('Hãy nói ngắn gọn bạn cần viết gì.'); return; }
+    // chưa sửa dàn ý thì để hệ thống lập theo tài liệu; thư và văn bản có thể thức cố định thì giữ nguyên khung
+    await write(touchedPlan.current || layout === 'letter' || ['decision', 'minutes', 'announcement', 'faq'].includes(tpl));
+  };
+  const common = () => ({ doc_title: (title.trim() || 'Văn bản').slice(0, 220), tone, source_ids: picked });
+  const needSrc = () => { if (picked.length) return true; setErr('Bài này không còn tài liệu nguồn nào. Hãy chọn nguồn trước.'); setSrcOpen(true); return false; };
+  const rewrite = async (s: Sec, mode: ComposerRewriteMode, custom = '') => {
+    if (!needSrc() || busy) return;
+    const mine = session.current; setMenu(null); setAsk(null); setBusy(s.section_id); setErr('');
+    const label = { shorten: 'Rút gọn', expand: 'Viết chi tiết', table: 'Đổi thành bảng', formal: 'Trang trọng hơn', simple: 'Dễ hiểu hơn', fix: 'Sửa theo cảnh báo', custom: 'Viết lại' }[mode];
     try {
-      const updated = await rewriteComposerSection({
-        doc_title: docTitle.trim() || 'Văn bản tổng hợp',
-        section_id: sec.section_id,
-        section_title: sec.title,
-        current_content: sec.content,
-        mode,
-        custom_instruction: customInst,
-        tone,
-        agent_id: sec.agent_id,
-        source_ids: selectedIds,
-      });
-      setSections(prev => prev.map(x => (x.section_id === sec.section_id ? updated : x)));
-      setCustomRewriteId(null);
-      setCustomRewriteText('');
-    } catch (e: any) {
-      setError(e?.message || 'Không viết lại được mục này.');
-    } finally {
-      setRewritingId(null);
-    }
+      const r = await rewriteComposerSection({ ...common(), section_id: s.section_id, section_title: s.title, current_content: s.content.slice(0, 20000), mode, custom_instruction: mode === 'fix' ? [...s.warnings, ...s.missing_info].join(' ').slice(0, 1400) : custom, agent_id: s.agent_id });
+      if (mine !== session.current) return;
+      keep(`${label}: ${cleanTitle(s.title)}`); touch(p => p.map(x => x.section_id === s.section_id ? { ...r, guidance: s.guidance } : x));
+    } catch (e: any) { if (mine === session.current) fail(e, 'Không viết lại được mục này.'); } finally { setBusy(null); }
+  };
+  const writeOne = async (s: Pick<Sec, 'section_id' | 'title' | 'guidance' | 'agent_id'>, fresh = false) => {
+    if (!needSrc() || busy) return false;
+    const mine = session.current; setBusy(s.section_id); setErr('');
+    try {
+      const r = await addComposerSection({ ...common(), template_id: tpl, instruction, section_title: s.title, section_guidance: s.guidance ?? '', agent_id: s.agent_id || 'auto', section_id: s.section_id, existing_titles: secs.filter(x => x.content && x.section_id !== s.section_id).map(x => x.title).slice(0, 15), length: len, details });
+      if (mine !== session.current) return false;
+      keep(fresh ? `Thêm mục: ${s.title}` : `Viết mục: ${s.title}`); touch(p => p.some(x => x.section_id === s.section_id) ? p.map(x => x.section_id === s.section_id ? r : x) : [...p, r]); return true;
+    } catch (e: any) { if (mine === session.current) fail(e, 'Không viết được mục này.'); return false; } finally { setBusy(null); }
+  };
+  const recheck = async (s: Sec) => {
+    if (!needSrc() || busy) return;
+    const mine = session.current; setBusy(s.section_id); setErr('');
+    try { const r = await checkComposerSection({ section_title: s.title, content: s.content.slice(0, 20000), template_id: tpl, source_ids: picked, details }); if (mine === session.current) touch(p => p.map(x => x.section_id === s.section_id ? { ...x, ...r } : x)); }
+    catch (e: any) { if (mine === session.current) fail(e, 'Không kiểm lại được.'); } finally { setBusy(null); }
+  };
+  const finishEdit = () => {
+    if (!edit) return;
+    const s = secs.find(x => x.section_id === edit.id);
+    if (s && s.content !== edit.text) { keep(`Sửa tay: ${cleanTitle(s.title)}`); touch(p => p.map(x => x.section_id === edit.id ? { ...x, content: edit.text, edited: true, status: edit.text.trim() ? 'EDITED' : 'FAILED', error: 'Mục đang trống.', warnings: [], missing_info: [] } : x)); }
+    setEdit(null);
+  };
+  const move = (i: number, d: number) => touch(p => { const n = [...p], [x] = n.splice(i, 1); n.splice(i + d, 0, x); return n; });
+
+  // ---- bôi đen một đoạn trên giấy
+  const onSelect = (s: Sec) => window.setTimeout(() => {
+    const g = window.getSelection(), text = g?.toString().trim() ?? '';
+    if (!g || g.isCollapsed || text.length < 4 || text.length > 2500 || gen || busy || edit) { setSel(null); return; }
+    const r = g.getRangeAt(0).getBoundingClientRect(), box = paperRef.current?.getBoundingClientRect();
+    if (box) setSel({ id: s.section_id, text, x: Math.max(130, Math.min(box.width - 130, r.left + r.width / 2 - box.left)), y: r.top - box.top });
+  }, 0);
+  useEffect(() => { const h = (e: MouseEvent) => { if (!(e.target as Element).closest?.('.cz-sel,.cz-body')) setSel(null); if (!(e.target as Element).closest?.('.cz-mn')) setMenu(null); if (!(e.target as Element).closest?.('.cz-ex')) setExp(x => x === 'menu' ? null : x); }; const k = (e: KeyboardEvent) => { if (e.key === 'Escape') { setSel(null); setMenu(null); setExp(null); setAsk(null); } }; window.addEventListener('mousedown', h); window.addEventListener('keydown', k); return () => { window.removeEventListener('mousedown', h); window.removeEventListener('keydown', k); }; }, []);
+  const rewriteSel = async (mode: 'shorten' | 'formal' | 'simple' | 'expand') => {
+    const s = secs.find(x => x.section_id === sel?.id); if (!sel || !s || !needSrc()) return;
+    // chữ bôi đen phải khớp đúng một chỗ trong bản gốc (chữ đậm, bảng, gạch đầu dòng nhiều dòng thì không khớp)
+    const at = s.content.indexOf(sel.text);
+    if (at < 0 || s.content.indexOf(sel.text, at + 1) >= 0) { setErr('Hãy bôi đen trọn trong một câu hoặc một đoạn chữ thường, hoặc dùng nút “Viết lại” của cả mục.'); setSel(null); return; }
+    const mine = session.current; setSel(null); setBusy(s.section_id); setErr('');
+    try { const r = await rewriteComposerText({ text: sel.text, context: s.content.slice(0, 20000), mode, source_ids: picked }); if (mine !== session.current) return; keep(`Sửa một đoạn: ${cleanTitle(s.title)}`); touch(p => p.map(x => x.section_id === s.section_id ? { ...x, content: x.content.replace(sel.text, () => r.text), edited: true, status: 'EDITED', warnings: [], missing_info: [] } : x)); }
+    catch (e: any) { if (mine === session.current) fail(e, 'Không viết lại được đoạn này.'); } finally { setBusy(null); }
   };
 
-  const openCitationChunk = async (ref: ComposerSourceRef) => {
-    setInspectChunk({ ref, text: ref.excerpt, loading: true });
+  // ---- xuất
+  const name = title.trim() || 'Văn bản';
+  const refs = useMemo(() => refsOf(secs), [secs]);
+  const md = useMemo(() => toMarkdown(name, secs, layout, details, cites), [name, secs, layout, details, cites]);
+  const bad = secs.filter(s => s.status === 'FAILED').length, weak = secs.filter(s => s.status === 'PARTIAL' || s.status === 'NO_EVIDENCE' || s.status === 'EDITED').length, good = secs.filter(s => s.status === 'COMPLETE').length;
+  const word = async (mode: 'plain' | 'admin' | 'academic') => {
+    setExporting(true); setErr('');
     try {
-      const ch = await getChunk(ref.chunk_id);
-      setInspectChunk({ ref, text: ch.text || ref.excerpt, loading: false });
-    } catch (e: any) {
-      setInspectChunk({ ref, text: ref.excerpt, loading: false, error: e?.message });
-    }
+      if (mode === 'plain') saveBlob(`${slug(name)}.docx`, await exportDocx(md, undefined, true));
+      else { saveDocTemplate({ org: meta.org, unit: meta.unit || '', place: meta.place, signer: meta.signer, advisor: meta.advisor || '' }); saveBlob(`${slug(name)}.docx`, await exportDocx(md, { ...meta, unit: meta.unit || '', advisor: meta.advisor || '', mode, title: meta.title || name })); }
+      setExp(null); say('Đã tải tệp Word.');
+    } catch (e: any) { fail(e, 'Không xuất được tệp Word.'); } finally { setExporting(false); }
+  };
+  const copy = async () => { try { await navigator.clipboard.writeText(md.replace(/^#+ /gm, '').replace(/\*\*/g, '')); say('Đã chép cả văn bản.'); } catch { setErr('Trình duyệt không cho chép. Hãy dùng Xuất tệp.'); } };
+  const openRef = async (ref: ComposerSourceRef) => { setChunk({ ref, text: ref.excerpt, loading: true }); try { setChunk({ ref, text: (await getChunk(ref.chunk_id)).text || ref.excerpt, loading: false }); } catch (e: any) { setChunk({ ref, text: ref.excerpt, loading: false, error: e?.message }); } };
+  const upload = async (fs: FileList | null) => {
+    const list = [...(fs ?? [])]; if (!list.length) return;
+    setUploading(true); takeNew.current = true; setAuto(false);
+    try { for (const f of list) await onUploadFile(f); say(`Đã thêm ${list.length} tài liệu và chọn làm nguồn.`); } catch (e: any) { takeNew.current = false; fail(e, 'Không tải được tệp.'); } finally { setUploading(false); }
   };
 
-  const fullMarkdown = useMemo(() => {
-    if (!sections.length) return '';
-    const uniqueNames = Array.from(
-      new Set(sections.flatMap(s => (s.sources || []).map(r => r.source_name))),
-    );
-    const body = sections.map((s, idx) => `## ${idx + 1}. ${cleanHeadingTitle(s.title)}\n\n${s.content.trim()}`).join('\n\n');
-    const refs = uniqueNames.length ? `\n\n## Tài liệu căn cứ\n\n${uniqueNames.map(n => `- ${n}`).join('\n')}` : '';
-    return `# ${docTitle.trim() || 'Văn bản tổng hợp'}\n\n${body}${refs}\n`;
-  }, [docTitle, sections]);
+  const shownDocs = docs.filter(d => d.source_file.toLowerCase().includes(q.trim().toLowerCase()));
+  const shownDrafts = (drafts ?? []).filter(d => d.title.toLowerCase().includes(draftQ.trim().toLowerCase()));
+  const msgs = <>{err && <div className="cz-msg is-bad" role="alert"><span>{err}</span><button type="button" onClick={() => setErr('')} aria-label="Đóng"><X size={16} /></button></div>}{note && <div className="cz-msg" role="status"><CheckCircle2 size={17} /><span>{note}</span></div>}</>;
+  const tpLabel = cur?.name ?? 'Văn bản';
+  const jump = (id: string) => document.getElementById(`cz-${id}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
 
-  const handleSaveDraft = async () => {
-    if (!sections.length) return;
-    if (!canSaveReports()) {
-      setError('Bản nháp chỉ lưu được ở Không gian cá nhân. Ở Không gian tổ chức, hãy xuất trực tiếp ra Word / PDF.');
-      return;
-    }
-    setSaving(true);
-    setError('');
-    const payload = {
-      title: docTitle.trim() || 'Văn bản soạn thảo AI',
-      template_id: templateId,
-      tone,
-      instruction,
-      source_ids: selectedIds,
-      sections,
-      stats,
-      markdown: fullMarkdown,
-    };
-    try {
-      if (savedReportId) {
-        await updateReport(savedReportId, payload, payload.title);
-        setNotice('Đã cập nhật bản nháp.');
-      } else {
-        const res = await saveReport({
-          kind: 'composer',
-          title: payload.title,
-          workspace_id: typeof workspaceId === 'string' && workspaceId.startsWith('ws_') ? workspaceId : null,
-          payload,
-        });
-        setSavedReportId(res.report_id);
-        setNotice('Đã lưu vào mục Kết quả & công việc.');
-      }
-      refreshDrafts();
-    } catch (e: any) {
-      setError(e?.message || 'Không lưu được bản nháp.');
-    } finally {
-      setSaving(false);
-    }
-  };
+  return <main className="pg cz">
+    <input ref={file} type="file" hidden multiple accept=".pdf,.docx,.xlsx,.csv,.md,.txt,.sql,.png,.jpg,.jpeg" onChange={e => { const fs = e.target.files; void upload(fs).then(() => undefined); e.target.value = ''; }} />
 
-  const handleExportWord = async (mode: 'plain' | 'admin' | 'academic') => {
-    setExporting(true);
-    setError('');
-    try {
-      const filename = `${slugifyFile(docTitle)}.docx`;
-      if (mode === 'plain') {
-        saveBlob(filename, await exportDocx(fullMarkdown, undefined, true));
-      } else {
-        saveDocTemplate({
-          org: docxMeta.org,
-          unit: docxMeta.unit || '',
-          place: docxMeta.place,
-          signer: docxMeta.signer,
-          advisor: docxMeta.advisor || '',
-        });
-        saveBlob(
-          filename,
-          await exportDocx(fullMarkdown, {
-            mode,
-            org: docxMeta.org,
-            unit: docxMeta.unit || '',
-            place: docxMeta.place,
-            kind: docxMeta.kind,
-            title: docxMeta.title || docTitle,
-            signer: docxMeta.signer,
-            advisor: docxMeta.advisor || '',
-            include_charts: docxMeta.include_charts,
-          }),
-        );
-      }
-      setDocxFormMode(null);
-      setOpenPop(null);
-      setNotice(
-        mode === 'academic'
-          ? 'Đã xuất tệp Word mẫu Tiểu luận / Báo cáo học thuật (kèm trang bìa, mục lục, số trang và biểu đồ).'
-          : 'Đã xuất tệp Word (.docx) thành công.',
-      );
-    } catch (e: any) {
-      setError(e?.message || 'Không xuất được tệp Word.');
-    } finally {
-      setExporting(false);
-    }
-  };
+    {stage === 'home' && <div className="cz-w">
+      <header className="cz-top"><h1>Soạn thảo AI</h1></header>
+      {msgs}{old && <div className="cz-msg is-bad" role="alert"><span>Máy chủ đang chạy bản cũ nên thiếu loại văn bản. Tắt rồi chạy lại bằng Ctrl+Shift+B.</span></div>}
+      <div className="cz-table">
+        <nav className="cz-lib" aria-label="Loại văn bản và bản nháp">
+          <Seg list={[['type', 'Loại văn bản'], ['draft', drafts?.length ? `Bản nháp ${drafts.length}` : 'Bản nháp']]} value={lib} onPick={v => setLib(v as 'type' | 'draft')} label="Danh sách" />
+          {lib === 'type' ? <div className="cz-ty">{GROUPS.map(([g, n]) => { const list = templates.filter(t => t.group === g); return list.length > 0 && <section key={g}><h2>{n}</h2><ul>{list.map(t => { const [I, c] = TYPE_ICON[t.id] ?? TYPE_ICON.custom; return <li key={t.id}><button type="button" aria-pressed={t.id === tpl} onClick={() => { touchedType.current = true; choose(t.id); }}><span className="lx-tile" style={hue(c)} aria-hidden="true"><I size={16} /></span>{t.name}</button></li>; })}</ul></section>; })}</div>
+            : <div className="cz-dr">{(drafts?.length ?? 0) > 5 && <label className="cz-find"><Search size={16} /><input value={draftQ} onChange={e => setDraftQ(e.target.value)} placeholder="Tìm bản nháp" aria-label="Tìm bản nháp" /></label>}
+              {!canSaveReports() ? <p className="cz-mut">Không gian tổ chức không lưu bản nháp. Hãy xuất tệp khi viết xong.</p> : drafts && !shownDrafts.length ? <p className="cz-mut">{drafts.length ? 'Không có bản nháp nào khớp.' : 'Văn bản viết xong sẽ tự lưu ở đây để bạn mở lại sửa tiếp.'}</p>
+                : <ul>{shownDrafts.slice(0, 30).map(d => <li key={d.report_id}><button type="button" onClick={() => void openDraft(d.report_id)}><DraftThumb title={d.title} text={d.body ?? ''} /><span><b>{d.title}</b><small>{when(d.updated_at ?? d.created_at)}</small></span></button><button type="button" className="cz-del" onClick={() => void removeDraft(d)} aria-label={`Xóa ${d.title}`}><Trash2 size={15} /></button></li>)}</ul>}</div>}
+        </nav>
 
-  const handleAddNewSection = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const titleTrim = newSecTitle.trim();
-    if (!titleTrim || addingSec) return;
-    if (!selectedIds.length) {
-      setError('Cần chọn ít nhất 1 tài liệu nguồn trước khi viết bổ sung mục mới.');
-      return;
-    }
-    setAddingSec(true);
-    setError('');
-    try {
-      const created = await addComposerSection({
-        doc_title: docTitle.trim() || 'Văn bản tổng hợp',
-        template_id: templateId,
-        tone,
-        instruction: instruction.trim(),
-        section_title: titleTrim,
-        section_guidance: newSecGuidance.trim(),
-        agent_id: newSecAgent,
-        source_ids: selectedIds,
-        existing_titles: sections.map(s => s.title),
-      });
-      setSections(prev => [...prev, created]);
-      setNewSecTitle('');
-      setNewSecGuidance('');
-      setNewSecAgent('auto');
-      setAddSecOpen(false);
-      setNotice(`Đã viết nối thêm mục “${created.title}” bởi ${created.agent_name}.`);
-    } catch (err: any) {
-      setError(err?.message || 'Không thể viết thêm mục mới.');
-    } finally {
-      setAddingSec(false);
-    }
-  };
+        <div className="cz-mat"><article className={`cz-pp is-set is-${cur?.group ?? ''}`} key={tpl}>
+          <PaperHead cur={cur} org={meta.org} place={meta.place} onOrg={v => setMeta(m => ({ ...m, org: v }))} onPlace={v => setMeta(m => ({ ...m, place: v }))} onDone={() => saveDocTemplate({ org: meta.org, unit: meta.unit || '', place: meta.place, signer: meta.signer, advisor: meta.advisor || '' })} />
+          <textarea className="cz-tt" rows={1} value={title} maxLength={220} onChange={e => setTitle(e.target.value.replace(/\n/g, ' '))} placeholder={cur ? cur.default_title : ''} aria-label="Tiêu đề, để trống thì AI tự đặt" />
+          {!!cur?.fields.length && <div className="cz-fi">{cur.fields.map(f => <label key={f.key}><span>{f.label}:</span><input value={details[f.key] ?? ''} maxLength={300} onChange={e => setDetails(d => ({ ...d, [f.key]: e.target.value }))} placeholder={f.hint} /></label>)}</div>}
+          <ol className="cz-ol">{outline.map((x, i) => <li key={x.id}><div><label>{layout !== 'letter' && <em>{i + 1}.</em>}<input value={x.title} maxLength={200} onChange={e => setPlan(o => o.map((y, k) => k === i ? { ...y, title: e.target.value } : y))} placeholder="Tên mục" aria-label={`Tên mục ${i + 1}`} /></label>
+            <textarea rows={1} value={x.guidance} maxLength={800} onChange={e => setPlan(o => o.map((y, k) => k === i ? { ...y, guidance: e.target.value } : y))} placeholder="Cần viết gì ở mục này" aria-label={`Nội dung cần viết ở mục ${i + 1}`} /></div>
+            <span><button type="button" disabled={!i} onClick={() => setPlan(o => { const n = [...o], [y] = n.splice(i, 1); n.splice(i - 1, 0, y); return n; })} aria-label={`Đưa mục ${i + 1} lên`}><ArrowUp size={15} /></button><button type="button" disabled={i === outline.length - 1} onClick={() => setPlan(o => { const n = [...o], [y] = n.splice(i, 1); n.splice(i + 1, 0, y); return n; })} aria-label={`Đưa mục ${i + 1} xuống`}><ArrowDown size={15} /></button><button type="button" disabled={outline.length < 2} onClick={() => setPlan(o => o.filter((_, k) => k !== i))} aria-label={`Xóa mục ${i + 1}`}><Trash2 size={15} /></button></span></li>)}</ol>
+          <div className="cz-ola"><button type="button" onClick={() => setPlan(o => o.length < 10 ? [...o, { id: nid(), title: '', guidance: '', agent_id: 'auto' }] : o)} disabled={outline.length >= 10}><Plus size={16} />Thêm mục</button><button type="button" onClick={() => void makeOutline()} disabled={outlining || picking}>{outlining ? <span className="spin is-dark" /> : <Wand2 size={16} />}{outlining ? 'Đang lập dàn ý' : 'Lập dàn ý theo tài liệu'}</button></div>
+          {layout === 'letter' && <p className="cz-sg"><span>Trân trọng,</span><b>{details.signer?.trim() || ' '}</b></p>}
+        </article></div>
 
-  const handleQuickUpload = async (list: FileList | null) => {
-    const files = Array.from(list ?? []);
-    if (!files.length) return;
-    setUploading(true);
-    setError('');
-    autoSelectNewRef.current = true;
-    try {
-      for (const f of files) await onUploadFile(f);
-      setNotice(`Đã nạp thêm ${files.length} tài liệu và tự động chọn làm nguồn.`);
-    } catch (e: any) {
-      autoSelectNewRef.current = false;
-      setError(e?.message || 'Không tải được tệp lên.');
-    } finally {
-      setUploading(false);
-    }
-  };
+        <form className="cz-bar" onSubmit={e => { e.preventDefault(); void go(); }}>
+          <section className="cz-ask"><h2>Bạn cần viết gì?</h2><textarea rows={4} maxLength={2000} value={instruction} onChange={e => setInstruction(e.target.value)} onKeyDown={e => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); void go(); } }} placeholder="Ví dụ: thông báo quy định nghỉ phép mới cho toàn bộ nhân viên" aria-label="Bạn cần viết gì" /></section>
+          <section><header><h2>Tài liệu căn cứ</h2><button type="button" onClick={() => setSrcOpen(true)}>{picked.length ? 'Đổi' : 'Chọn'}</button></header>
+            {picked.length ? <ul className="cz-fl2">{picked.slice(0, 5).map(id => { const d = docs.find(x => String(x.id) === id); return d && <li key={id}><FileIcon name={d.source_file} size={26} /><span><b title={d.source_file}>{d.source_file.replace(/\.[^.]+$/, '').replace(/_/g, ' ')}</b><small>{lengthLabel(d)}</small></span><button type="button" onClick={() => toggle(id)} aria-label={`Bỏ ${d.source_file}`}><X size={15} /></button></li>; })}</ul>
+              : <p className="cz-mut">{!docs.length ? 'Kho chưa có tài liệu. Bấm Chọn để thêm.' : picking ? 'Đang tìm tài liệu hợp với đề bài' : instruction.trim().length < 6 ? 'Nói việc cần viết, hệ thống tự tìm tài liệu trong kho.' : 'Không thấy tài liệu liên quan. Bấm Chọn để lấy tay.'}</p>}
+            {picked.length > 5 && <p className="cz-mut">và {picked.length - 5} tài liệu khác</p>}</section>
+          <section><h2>Giọng văn</h2><Seg list={TONES} value={tone} onPick={v => setTone(v as ComposerToneId)} label="Giọng văn" /></section>
+          <section><h2>Độ dài mỗi mục</h2><Seg list={LENGTHS} value={len} onPick={v => setLen(v as ComposerLength)} label="Độ dài mỗi mục" /></section>
+          <button type="submit" className="cz-cta is-big" disabled={outlining || picking || !templates.length}><Sparkles size={18} />{picking ? 'Đang tìm tài liệu' : 'Viết văn bản'}</button>
+        </form>
+      </div></div>}
 
-  const completeCount = sections.filter(s => s.status === 'COMPLETE').length;
-  const toneLabel = TONES.find(t => t.id === tone)?.label || 'Trang trọng';
+    {stage === 'paper' && <div className="cz-w">
+      <header className="cz-top is-p"><button type="button" className="cz-back" onClick={() => void home()} aria-label="Về trang đầu"><ArrowLeft size={18} /></button><h1>{tpLabel}</h1>
+        <span className={`cz-sv is-${saved}`}>{!canSaveReports() ? 'Không lưu nháp ở tổ chức' : gen ? '' : saved === 'ok' ? 'Đã lưu' : saved === 'saving' || saved === 'dirty' ? 'Đang lưu' : saved === 'error' ? <button type="button" onClick={() => void save()}>Chưa lưu được, thử lại</button> : ''}</span></header>
+      {msgs}
+      <div className="cz-ed">
+        <nav className="cz-nav" aria-label="Các mục">
+          {gen ? <button type="button" className="cz-stop" onClick={() => abort.current?.abort()}><Square size={14} />Dừng</button> : <div className="cz-na"><button type="button" onClick={undo} disabled={!versions.length} title={versions[0] ? `Hoàn tác: ${versions[0].label}` : 'Chưa có gì để hoàn tác'}><Undo2 size={16} />Hoàn tác</button><button type="button" onClick={() => void copy()} disabled={!secs.length}><Copy size={16} />Chép</button></div>}
+          <ol>{(gen && outline.length > secs.length ? outline.map(o => secs.find(s => s.section_id === o.id) ?? blank(o.id, o.title, '', '', '')) : secs).map((s, i) => { const on = secs.some(x => x.section_id === s.section_id), now = gen && live?.i === i && !on; return <li key={s.section_id} className={now ? 'is-now' : on ? `is-${STATUS[s.status][0]}` : 'is-wait'}><button type="button" onClick={() => jump(s.section_id)} disabled={!on}><i />{cleanTitle(s.title)}</button>{!gen && <span><button type="button" onClick={() => move(i, -1)} disabled={!i} aria-label={`Đưa ${s.title} lên`}><ArrowUp size={14} /></button><button type="button" onClick={() => move(i, 1)} disabled={i === secs.length - 1} aria-label={`Đưa ${s.title} xuống`}><ArrowDown size={14} /></button></span>}</li>; })}</ol>
+          {gen && live && <div className="cz-prog" role="status"><b>{live.total ? `${live.i + 1} / ${live.total}` : ''}</b><span>{live.text}{live.agent ? `, ${live.agent} đang viết` : '…'}</span><div>{Array.from({ length: 24 }, (_, i) => <i key={i} className={live.total && i < (live.i + .5) / live.total * 24 ? 'is-on' : undefined} />)}</div></div>}
+          {!gen && secs.length > 0 && <div className="cz-ex"><button type="button" className="cz-cta" onClick={() => setExp(exp === 'menu' ? null : 'menu')} aria-expanded={exp === 'menu'}><Download size={17} />Xuất tệp<ChevronDown size={15} /></button>
+            {exp === 'menu' && <div className="cz-pop"><button type="button" onClick={() => void word('plain')} disabled={exporting}><FileText size={17} />Word</button><button type="button" onClick={() => { setMeta({ ...loadDocTemplate(), kind: cur?.docx_kind && DOC_KIND_LABEL[cur.docx_kind] ? cur.docx_kind : 'bao_cao', title: name, include_charts: true }); setExp('admin'); }}><FileText size={17} />Word mẫu hành chính</button><button type="button" onClick={() => { setMeta({ ...loadDocTemplate(), kind: 'tieu_luan', title: name, include_charts: true }); setExp('academic'); }}><FileText size={17} />Word mẫu tiểu luận</button><button type="button" onClick={() => { setExp(null); try { printPdf(name, md); } catch (e: any) { fail(e, 'Không in được.'); } }}><Printer size={17} />In hoặc lưu PDF</button><button type="button" onClick={() => { setExp(null); download(`${slug(name)}.md`, md, 'text/markdown'); }}><Download size={17} />Markdown</button><label><input type="checkbox" checked={cites} onChange={e => setCites(e.target.checked)} />Kèm số nguồn [1] và danh sách căn cứ</label>{bad > 0 && <p>{bad} mục chưa viết sẽ bị bỏ khỏi tệp.</p>}</div>}</div>}
+        </nav>
 
-  const renderSourcesPopover = (alignRight = false) => (
-    <div className={`cmp-pop${alignRight ? ' is-right' : ''}`} role="dialog" aria-label="Chọn tài liệu nguồn">
-      <div className="cmp-pop-head">
-        <span>Tài liệu nguồn ({selectedIds.length}/{docs.length})</span>
-        {docs.length > 0 && (
-          <button
-            type="button"
-            className="cmp-link-btn"
-            onClick={() => setSelectedIds(selectedIds.length === docs.length ? [] : docs.map(d => String(d.id)))}
-          >
-            {selectedIds.length === docs.length ? 'Bỏ chọn' : 'Chọn hết'}
-          </button>
-        )}
-      </div>
-      {docs.length > 4 && (
-        <label className="cmp-doc-search">
-          <Search size={13} />
-          <input value={docSearch} onChange={e => setDocSearch(e.target.value)} placeholder="Tìm tài liệu…" />
-        </label>
-      )}
-      {docs.length === 0 ? (
-        <p style={{ margin: '6px 0', fontSize: 12.6, color: 'var(--muted)' }}>Kho chưa có tài liệu. Hãy tải tệp lên hoặc mở Google Drive.</p>
-      ) : (
-        <ul className="cmp-doc-list">
-          {filteredDocs.map(d => {
-            const id = String(d.id);
-            const on = selectedIds.includes(id);
-            return (
-              <li key={id}>
-                <label className={`cmp-doc-item${on ? ' is-on' : ''}`}>
-                  <input type="checkbox" checked={on} onChange={() => toggleDoc(id)} />
-                  <FileIcon name={d.source_file} size={18} />
-                  <span className="cmp-doc-item-name">
-                    <b title={d.source_file}>{d.source_file}</b>
-                    <small>{lengthLabel(d)}</small>
-                  </span>
-                </label>
-              </li>
-            );
-          })}
-        </ul>
-      )}
-      <div className="cmp-pop-foot">
-        <button type="button" className="btn btn-ghost is-sm" onClick={() => fileRef.current?.click()} disabled={uploading}>
-          <Upload size={13} />{uploading ? 'Đang nạp…' : 'Tải tệp'}
-        </button>
-        {remoteImportEnabled && (
-          <button type="button" className="btn btn-ghost is-sm" onClick={() => { setOpenPop(null); setDriveOpen(true); }}>
-            <HardDrive size={13} />Google Drive
-          </button>
-        )}
-      </div>
-    </div>
-  );
-
-  return (
-    <main className="pg cmp-shell">
-      <input
-        ref={fileRef}
-        type="file"
-        hidden
-        multiple
-        accept=".pdf,.docx,.xlsx,.csv,.md,.txt,.sql,.png,.jpg,.jpeg"
-        onChange={e => { const fs = e.target.files; e.target.value = ''; void handleQuickUpload(fs); }}
-      />
-
-      {!hasPaper ? (
-        /* ==================== MÀN HÌNH 1: KHỞI TẠO TRUNG TÂM TỐI GIẢN ==================== */
-        <div className="cmp-hero-wrap">
-          <header className="cmp-hero-head">
-            <h1>Bạn muốn soạn văn bản gì?</h1>
-            <p>Nhập ngắn gọn mục tiêu hoặc chọn nhanh một mẫu — đội ngũ 11 Agent sẽ tự tổng hợp từ tài liệu của bạn kèm trích dẫn kiểm chứng.</p>
-          </header>
-
-          {error && <div className="note is-error" role="alert" style={{ width: '100%' }}><AlertCircle size={16} /><span>{error}</span></div>}
-          {notice && <div className="note is-ok" role="status" style={{ width: '100%' }}><CheckCircle2 size={16} /><span>{notice}</span></div>}
-
-          <div className="cmp-prompt-box">
-            <textarea
-              className="cmp-prompt-input"
-              value={instruction}
-              onChange={e => setInstruction(e.target.value)}
-              onKeyDown={e => {
-                if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && !outlining) {
-                  e.preventDefault();
-                  void startCompose();
-                }
-              }}
-              placeholder="Ví dụ: Soạn tờ trình tổng hợp tình hình tài chính Q4 và đề xuất điều chỉnh phúc lợi nhân sự 2026…"
-              aria-label="Mô tả văn bản cần soạn"
-            />
-            <div className="cmp-prompt-bar">
-              <div className="cmp-prompt-left">
-                <div className="cmp-pop-anchor">
-                  <button
-                    type="button"
-                    className={`cmp-pill-btn${openPop === 'sources' ? ' is-on' : ''}`}
-                    onClick={() => setOpenPop(openPop === 'sources' ? null : 'sources')}
-                  >
-                    <FolderOpen size={14} />
-                    <span>Tài liệu</span>
-                    <em>{selectedIds.length}</em>
-                  </button>
-                  {openPop === 'sources' && renderSourcesPopover(false)}
-                </div>
-
-                <div className="cmp-pop-anchor">
-                  <button
-                    type="button"
-                    className={`cmp-pill-btn${openPop === 'options' ? ' is-on' : ''}`}
-                    onClick={() => setOpenPop(openPop === 'options' ? null : 'options')}
-                  >
-                    <SlidersHorizontal size={14} />
-                    <span>{toneLabel}</span>
-                    <ChevronDown size={13} />
-                  </button>
-                  {openPop === 'options' && (
-                    <div className="cmp-pop" role="dialog" aria-label="Tùy chọn soạn thảo">
-                      <div className="cmp-opt-row">
-                        <span>Giọng văn</span>
-                        <div className="cmp-tones">
-                          {TONES.map(t => (
-                            <button
-                              key={t.id}
-                              type="button"
-                              className={`cmp-tone${tone === t.id ? ' is-on' : ''}`}
-                              onClick={() => setTone(t.id)}
-                            >
-                              {t.label}
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-                      <label className="cmp-check-row">
-                        <input
-                          type="checkbox"
-                          checked={reviewOutlineFirst}
-                          onChange={e => { setReviewOutlineFirst(e.target.checked); if (!e.target.checked) setOutlineDraft(null); }}
-                        />
-                        <span>Cho tôi xem và chỉnh dàn ý trước khi viết</span>
-                      </label>
-                    </div>
-                  )}
-                </div>
-              </div>
-
-              <button
-                type="button"
-                className="cmp-go-btn"
-                onClick={() => void startCompose()}
-                disabled={outlining || !selectedIds.length}
-              >
-                {outlining ? <><span className="spin" />Đang lập dàn ý…</> : <><Sparkles size={15} />Soạn ngay</>}
-              </button>
-            </div>
-          </div>
-
-          {/* Hàng 6 chip mẫu 1 dòng siêu gọn */}
-          <div className="cmp-chips" role="radiogroup" aria-label="Chọn nhanh loại văn bản">
-            {TEMPLATE_CHIPS.map(({ id, label, prompt, Icon }) => {
-              const active = templateId === id;
-              return (
-                <button
-                  key={id}
-                  type="button"
-                  role="radio"
-                  aria-checked={active}
-                  className={`cmp-chip${active ? ' is-on' : ''}`}
-                  onClick={() => {
-                    setTemplateId(id);
-                    templateTouched.current = true;
-                    if (!instruction.trim() || TEMPLATE_CHIPS.some(c => c.prompt === instruction.trim())) {
-                      setInstruction(prompt);
-                    }
-                    if (id === 'custom') {
-                      setOutlineDraft(prev => prev && prev.length > 0 ? prev : CUSTOM_STARTER_OUTLINE.map(s => ({ ...s })));
-                    } else if (!reviewOutlineFirst) {
-                      setOutlineDraft(null);
-                    }
-                  }}
-                >
-                  <Icon size={14} />
-                  <span>{label}</span>
-                </button>
-              );
-            })}
-          </div>
-
-          {/* Tùy chọn chỉnh dàn ý (chỉ hiện nếu người dùng chủ động bật) */}
-          {outlineDraft && (
-            <section className="cmp-outline-sheet">
-              <div className="cmp-outline-sheet-head">
-                <b>Dàn ý đề xuất ({outlineDraft.length} mục) — chỉnh nhanh hoặc bấm viết ngay</b>
-                <button type="button" className="cmp-ico-btn" onClick={() => setOutlineDraft(null)} aria-label="Đóng dàn ý"><X size={15} /></button>
-              </div>
-              <div className="cmp-outline-list">
-                {outlineDraft.map((row, idx) => (
-                  <div key={row.id} className="cmp-outline-row">
-                    <span className="cmp-outline-num">{idx + 1}</span>
-                    <input
-                      value={row.title}
-                      onChange={e => setOutlineDraft(prev => prev ? prev.map((x, i) => (i === idx ? { ...x, title: e.target.value } : x)) : prev)}
-                      aria-label={`Tiêu đề mục ${idx + 1}`}
-                    />
-                    <select
-                      value={row.agent_id || 'auto'}
-                      onChange={e => setOutlineDraft(prev => prev ? prev.map((x, i) => (i === idx ? { ...x, agent_id: e.target.value } : x)) : prev)}
-                    >
-                      <option value="auto">Tự động</option>
-                      {specialists.map(sp => <option key={sp.agent_id} value={sp.agent_id}>{sp.agent_name}</option>)}
-                    </select>
-                    <button
-                      type="button"
-                      className="cmp-ico-btn"
-                      onClick={() => setOutlineDraft(prev => (prev && prev.length > 1 ? prev.filter((_, i) => i !== idx) : prev))}
-                      disabled={outlineDraft.length <= 1}
-                      aria-label="Xóa mục"
-                    >
-                      <Trash2 size={13} />
-                    </button>
-                  </div>
-                ))}
-              </div>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
-                <button
-                  type="button"
-                  className="btn btn-ghost is-sm"
-                  onClick={() => setOutlineDraft(prev => [...(prev || []), { id: `sec_${Date.now().toString(36)}`, title: 'Mục mới', guidance: '', agent_id: 'auto' }])}
-                >
-                  <Plus size={14} />Thêm mục
-                </button>
-                <button type="button" className="cmp-go-btn" onClick={() => void startCompose(outlineDraft)}>
-                  <Wand2 size={14} />Viết theo dàn ý này
-                </button>
-              </div>
-            </section>
-          )}
-
-          {/* Bản nháp gần đây (tối đa 3 thẻ gọn) */}
-          {canSaveReports() && drafts.length > 0 && (
-            <div className="cmp-recent">
-              <span>Tiếp tục bản nháp gần đây</span>
-              <div className="cmp-recent-grid">
-                {drafts.slice(0, 3).map(d => (
-                  <button key={d.report_id} type="button" className="cmp-recent-item" onClick={() => void loadSavedDraft(d.report_id)}>
-                    <b title={d.title}>{d.title}</b>
-                    <small>{new Date(d.updated_at ?? d.created_at).toLocaleString('vi-VN')}</small>
-                  </button>
-                ))}
-              </div>
-            </div>
-          )}
+        <div className="cz-desk" ref={paperRef}><article className={`cz-pp is-doc is-${layout} is-${cur?.group ?? ''}`}>
+          <PaperHead cur={cur} org={meta.org} place={meta.place} />
+          <textarea className="cz-tt" rows={Math.max(1, Math.ceil(title.length / 42))} maxLength={220} value={title} onChange={e => { dirty.current = true; setTitle(e.target.value.replace(/\n/g, ' ')); }} placeholder="Tiêu đề văn bản" aria-label="Tiêu đề văn bản" />
+          {layout === 'letter' ? details.recipient?.trim() && <p className="cz-fl">Kính gửi: {details.recipient}</p> : cur?.fields.filter(f => details[f.key]?.trim()).map(f => <p key={f.key} className="cz-fl"><span>{f.label}:</span> {details[f.key]}</p>)}
+          {secs.map((s, i) => { const ed = edit?.id === s.section_id, wait = busy === s.section_id, [st, sl] = STATUS[s.status];
+            return <section key={s.section_id} id={`cz-${s.section_id}`} className={`cz-b is-${st}${ed ? ' is-ed' : ''}${menu === s.section_id ? ' is-op' : ''}`}>
+              <header><h2>{layout === 'letter' ? <span>{cleanTitle(s.title)}</span> : `${i + 1}. ${cleanTitle(s.title)}`}</h2>
+                {!gen && <div className="cz-mn">{ed ? <><button type="button" className="is-p" onClick={finishEdit}><Check size={15} />Xong</button><button type="button" onClick={() => setEdit(null)}>Bỏ</button></> : s.status !== 'FAILED' && <><button type="button" onClick={() => setEdit({ id: s.section_id, text: s.content })} disabled={!!busy}><Pencil size={15} />Sửa</button><button type="button" onClick={() => setMenu(menu === s.section_id ? null : s.section_id)} disabled={!!busy} aria-expanded={menu === s.section_id}><Sparkles size={15} />Viết lại</button></>}
+                  <button type="button" onClick={() => { keep(`Xóa mục: ${cleanTitle(s.title)}`); touch(p => p.filter(x => x.section_id !== s.section_id)); }} disabled={!!busy} aria-label={`Xóa mục ${s.title}`}><Trash2 size={15} /></button>
+                  {menu === s.section_id && <div className="cz-pop">{([['shorten', 'Rút gọn', Minimize2], ['expand', 'Chi tiết hơn', Maximize2], ['formal', 'Trang trọng hơn', Type], ['simple', 'Dễ hiểu hơn', Type], ['table', 'Đổi thành bảng', Table2]] as const).map(([m, n, I]) => <button key={m} type="button" onClick={() => void rewrite(s, m)}><I size={16} />{n}</button>)}<button type="button" onClick={() => { setMenu(null); setAsk({ id: s.section_id, text: '' }); }}><Pencil size={16} />Theo yêu cầu riêng</button></div>}</div>}</header>
+              {ask?.id === s.section_id && <form className="cz-askb" onSubmit={e => { e.preventDefault(); if (ask.text.trim()) void rewrite(s, 'custom', ask.text); }}><input autoFocus value={ask.text} maxLength={1500} onChange={e => setAsk({ ...ask, text: e.target.value })} placeholder="Ví dụ: nhấn mạnh thời hạn nộp hồ sơ" aria-label="Yêu cầu viết lại" /><button type="submit" disabled={!ask.text.trim()}><ArrowRight size={17} /></button></form>}
+              <div className="cz-body" onMouseUp={() => onSelect(s)}>{wait ? <div className="cz-wr" role="status"><i /><i /><i /><span className="sr">Đang xử lý mục này</span></div> : ed ? <textarea value={edit!.text} maxLength={20000} onChange={e => setEdit({ ...edit!, text: e.target.value })} onKeyDown={e => { if (e.key === 'Escape') setEdit(null); if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) finishEdit(); }} autoFocus aria-label={`Sửa mục ${s.title}`} /> : s.status === 'FAILED' ? <div className="cz-fail"><p>{s.error || 'Mục này chưa được viết.'}</p><button type="button" className="cz-sky" onClick={() => void writeOne(s)} disabled={!!busy || gen}><RotateCcw size={15} />Viết mục này</button></div> : <div className="md"><Markdown text={s.content} enableCharts /></div>}</div>
+              {s.status !== 'FAILED' && !ed && <footer><button type="button" className={`cz-st is-${st}`} onClick={() => setTab('check')}>{sl}</button>{s.sources?.map(r => <button key={r.chunk_id} type="button" className="cz-no" onClick={() => void openRef(r)} title={`${r.source_name}, ${partLabel(r.chunk_id)}`}>{refs.no(r.chunk_id)}</button>)}</footer>}
+            </section>; })}
+          {gen && <div className="cz-b is-live"><header><h2>{live?.total ? `${layout === 'letter' ? '' : `${live.i + 1}. `}${live.text}` : live?.text ?? ''}</h2></header><div className="cz-wr"><i /><i /><i /></div></div>}
+          {layout === 'letter' && !gen && secs.length > 0 && <p className="cz-fl is-end">Trân trọng,{details.signer?.trim() && <b>{details.signer}</b>}</p>}
+          {!gen && secs.length > 0 && (adding ? <form className="cz-add" onSubmit={async e => { e.preventDefault(); const t = adding.title.trim(); if (t && await writeOne({ section_id: nid(), title: t, guidance: adding.guidance, agent_id: 'auto' }, true)) setAdding(null); }}><input autoFocus value={adding.title} maxLength={200} onChange={e => setAdding({ ...adding, title: e.target.value })} placeholder="Tên mục mới" aria-label="Tên mục mới" /><input value={adding.guidance} maxLength={800} onChange={e => setAdding({ ...adding, guidance: e.target.value })} placeholder="Cần viết gì (không bắt buộc)" aria-label="Ghi chú mục mới" /><div><button type="submit" className="cz-cta" disabled={!adding.title.trim() || !!busy}>{busy ? <span className="spin" /> : <Sparkles size={16} />}Viết mục này</button><button type="button" className="cz-sky" onClick={() => setAdding(null)}>Thôi</button></div></form> : <button type="button" className="cz-plus" onClick={() => setAdding({ title: '', guidance: '' })}><Plus size={17} />Thêm mục</button>)}
+        </article>
+          {sel && <div className="cz-sel" style={{ left: sel.x, top: sel.y }} role="toolbar" aria-label="Sửa đoạn đang chọn">{([['shorten', 'Rút gọn'], ['simple', 'Dễ hiểu'], ['formal', 'Trang trọng'], ['expand', 'Rõ hơn']] as const).map(([m, n]) => <button key={m} type="button" onMouseDown={e => e.preventDefault()} onClick={() => void rewriteSel(m)}>{n}</button>)}</div>}
         </div>
-      ) : (
-        /* ==================== MÀN HÌNH 2: TỜ GIẤY VĂN BẢN SẠCH ==================== */
-        <div className="cmp-doc-wrap">
-          <header className="cmp-toolbar">
-            <div className="cmp-tb-left">
-              <button type="button" className="btn btn-ghost is-sm" onClick={resetToHero}>
-                <Plus size={14} />Soạn mới
-              </button>
-              <div className="cmp-pop-anchor">
-                <button type="button" className="btn btn-ghost is-sm" onClick={() => setOpenPop(openPop === 'sources' ? null : 'sources')}>
-                  <FolderOpen size={14} />Nguồn ({selectedIds.length})
-                </button>
-                {openPop === 'sources' && renderSourcesPopover(false)}
-              </div>
-              {canSaveReports() && drafts.length > 0 && (
-                <div className="cmp-pop-anchor">
-                  <button type="button" className="btn btn-ghost is-sm" onClick={() => { refreshDrafts(); setOpenPop(openPop === 'drafts' ? null : 'drafts'); }}>
-                    <History size={14} />Bản nháp
-                  </button>
-                  {openPop === 'drafts' && (
-                    <div className="cmp-pop" role="menu">
-                      <div className="cmp-pop-head"><span>Bản nháp đã lưu</span></div>
-                      <ul className="cmp-doc-list">
-                        {drafts.slice(0, 10).map(d => (
-                          <li key={d.report_id}>
-                            <button type="button" className="cmp-export-item" onClick={() => void loadSavedDraft(d.report_id)}>
-                              <FileText size={14} />
-                              <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{d.title}</span>
-                            </button>
-                          </li>
-                        ))}
-                      </ul>
-                    </div>
-                  )}
-                </div>
-              )}
-            </div>
 
-            <div className="cmp-tb-right">
-              {generating ? (
-                <>
-                  <span className="cmp-badge-busy"><span className="spin is-dark" />Đang viết…</span>
-                  <button type="button" className="btn btn-ghost is-sm" onClick={() => abortRef.current?.abort()}>
-                    <Square size={13} />Dừng
-                  </button>
-                </>
-              ) : (
-                <>
-                  {sections.length > 0 && (
-                    <span className="cmp-badge-ok">
-                      <CheckCircle2 size={13} />{completeCount}/{sections.length} đủ căn cứ
-                    </span>
-                  )}
-                  {canSaveReports() && sections.length > 0 && (
-                    <button type="button" className="btn btn-ghost is-sm" onClick={() => void handleSaveDraft()} disabled={saving}>
-                      {saving ? <span className="spin is-dark" /> : <Save size={14} />}
-                      <span>{savedReportId ? 'Cập nhật' : 'Lưu'}</span>
-                    </button>
-                  )}
-                  {sections.length > 0 && (
-                    <div className="cmp-pop-anchor">
-                      <button
-                        type="button"
-                        className="btn btn-dark is-sm"
-                        onClick={() => { setDocxFormMode(null); setOpenPop(openPop === 'export' ? null : 'export'); }}
-                        disabled={exporting}
-                      >
-                        <Download size={14} />Xuất tệp <ChevronDown size={13} />
-                      </button>
-                      {openPop === 'export' && (
-                        <div className={`cmp-pop is-right cmp-export-menu${docxFormMode ? ' is-wide' : ''}`} role="menu">
-                          {!docxFormMode ? (
-                            <>
-                              <button type="button" className="cmp-export-item" onClick={() => void handleExportWord('plain')} disabled={exporting}>
-                                <FileText size={15} /><span>Tải Word (.docx)</span><small>+ Biểu đồ</small>
-                              </button>
-                              <button
-                                type="button"
-                                className="cmp-export-item"
-                                onClick={() => {
-                                  setDocxMeta({ ...loadDocTemplate(), kind: 'tieu_luan', title: docTitle, include_charts: true });
-                                  setDocxFormMode('academic');
-                                }}
-                              >
-                                <BookOpen size={15} /><span>Word mẫu Tiểu luận / Báo cáo</span>
-                              </button>
-                              <button
-                                type="button"
-                                className="cmp-export-item"
-                                onClick={() => {
-                                  const tplKind = TEMPLATE_CHIPS.find(c => c.id === templateId)?.docxKind || 'bao_cao';
-                                  setDocxMeta({ ...loadDocTemplate(), kind: tplKind, title: docTitle, include_charts: true });
-                                  setDocxFormMode('admin');
-                                }}
-                              >
-                                <FileSpreadsheet size={15} /><span>Word mẫu hành chính</span><small>NĐ 30</small>
-                              </button>
-                              <button type="button" className="cmp-export-item" onClick={() => { setOpenPop(null); try { printPdf(docTitle || 'Văn bản', fullMarkdown); } catch (e: any) { setError(e.message); } }}>
-                                <Printer size={15} /><span>In / Lưu thành PDF</span>
-                              </button>
-                              <button type="button" className="cmp-export-item" onClick={() => { setOpenPop(null); download(`${slugifyFile(docTitle)}.md`, fullMarkdown, 'text/markdown'); }}>
-                                <Download size={15} /><span>Tải Markdown (.md)</span>
-                              </button>
-                            </>
-                          ) : docxFormMode === 'academic' ? (
-                            <div className="cmp-tpl-form">
-                              <div className="cmp-pop-head">
-                                <span>Mẫu Tiểu luận / Báo cáo học thuật</span>
-                                <button type="button" className="cmp-ico-btn" onClick={() => setDocxFormMode(null)} aria-label="Quay lại"><X size={14} /></button>
-                              </div>
-                              <label>Loại tài liệu
-                                <select value={docxMeta.kind} onChange={e => setDocxMeta({ ...docxMeta, kind: e.target.value })}>
-                                  {Object.entries(ACADEMIC_KIND_LABEL).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
-                                </select>
-                              </label>
-                              <label>Trường / Cơ quan chủ quản
-                                <input value={docxMeta.org} onChange={e => setDocxMeta({ ...docxMeta, org: e.target.value })} placeholder="VD: Trường Đại học Duy Tân" />
-                              </label>
-                              <label>Khoa / Đơn vị
-                                <input value={docxMeta.unit || ''} onChange={e => setDocxMeta({ ...docxMeta, unit: e.target.value })} placeholder="VD: Khoa Công nghệ Thông tin" />
-                              </label>
-                              <label>Giảng viên hướng dẫn / Người duyệt
-                                <input value={docxMeta.advisor || ''} onChange={e => setDocxMeta({ ...docxMeta, advisor: e.target.value })} placeholder="VD: ThS. Lê Văn Tịnh" />
-                              </label>
-                              <label>Sinh viên / Nhóm thực hiện
-                                <input value={docxMeta.signer} onChange={e => setDocxMeta({ ...docxMeta, signer: e.target.value })} placeholder="VD: Nhóm C1SE.27" />
-                              </label>
-                              <label>Địa danh
-                                <input value={docxMeta.place} onChange={e => setDocxMeta({ ...docxMeta, place: e.target.value })} placeholder="Đà Nẵng" />
-                              </label>
-                              <label className="cmp-check-row">
-                                <input type="checkbox" checked={docxMeta.include_charts} onChange={e => setDocxMeta({ ...docxMeta, include_charts: e.target.checked })} />
-                                <span>Nhúng biểu đồ Word thật từ bảng số liệu</span>
-                              </label>
-                              <button type="button" className="btn btn-dark is-sm" onClick={() => void handleExportWord('academic')} disabled={exporting}>
-                                {exporting ? 'Đang tạo…' : 'Tải Word Tiểu luận / Báo cáo'}
-                              </button>
-                            </div>
-                          ) : (
-                            <div className="cmp-tpl-form">
-                              <div className="cmp-pop-head">
-                                <span>Mẫu hành chính (Nghị định 30)</span>
-                                <button type="button" className="cmp-ico-btn" onClick={() => setDocxFormMode(null)} aria-label="Quay lại"><X size={14} /></button>
-                              </div>
-                              <label>Loại văn bản
-                                <select value={docxMeta.kind} onChange={e => setDocxMeta({ ...docxMeta, kind: e.target.value })}>
-                                  {Object.entries(DOC_KIND_LABEL).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
-                                </select>
-                              </label>
-                              <label>Cơ quan / Đơn vị
-                                <input value={docxMeta.org} onChange={e => setDocxMeta({ ...docxMeta, org: e.target.value })} placeholder="VD: Công ty ABC" />
-                              </label>
-                              <label>Địa danh
-                                <input value={docxMeta.place} onChange={e => setDocxMeta({ ...docxMeta, place: e.target.value })} placeholder="Đà Nẵng" />
-                              </label>
-                              <label>Người ký
-                                <input value={docxMeta.signer} onChange={e => setDocxMeta({ ...docxMeta, signer: e.target.value })} placeholder="Họ và tên" />
-                              </label>
-                              <label className="cmp-check-row">
-                                <input type="checkbox" checked={docxMeta.include_charts} onChange={e => setDocxMeta({ ...docxMeta, include_charts: e.target.checked })} />
-                                <span>Nhúng biểu đồ Word thật từ bảng số liệu</span>
-                              </label>
-                              <button type="button" className="btn btn-dark is-sm" onClick={() => void handleExportWord('admin')} disabled={exporting}>
-                                {exporting ? 'Đang tạo…' : 'Tải Word theo mẫu'}
-                              </button>
-                            </div>
-                          )}
-                        </div>
-                      )}
-                    </div>
-                  )}
-                </>
-              )}
-            </div>
-          </header>
+        <aside className="cz-side">
+          <div className="cz-seg is-3" role="group" aria-label="Bảng bên" style={{ ['--i' as string]: ['check', 'src', 'ver'].indexOf(tab), ['--n' as string]: 3 }}>{([['check', 'Kiểm chứng', ShieldCheck], ['src', 'Nguồn', FileText], ['ver', 'Phiên bản', History]] as const).map(([k, n]) => <button key={k} type="button" aria-pressed={tab === k} onClick={() => setTab(k)}>{n}</button>)}</div>
+          {tab === 'check' && <><section className="cz-dark"><div><b>{good}</b><span>/ {secs.length} mục<br />đủ căn cứ</span></div><div className="cz-tk" aria-hidden="true">{secs.map(s => <i key={s.section_id} className={`is-${STATUS[s.status][0]}`} />)}</div><p>{words(secs.map(s => s.content).join(' ')).toLocaleString('vi-VN')} từ, {refs.list.length} trích dẫn từ {new Set(refs.list.map(r => r.source_id)).size} tài liệu</p></section>
+            {!gen && secs.length > 0 && !bad && !weak && <p className="cz-fine"><CheckCircle2 size={18} />Mọi mục đều khớp với tài liệu nguồn.</p>}
+            <ul className="cz-ck">{secs.filter(s => s.status !== 'COMPLETE').map(s => <li key={s.section_id}><button type="button" onClick={() => jump(s.section_id)}><i className={`is-${STATUS[s.status][0]}`} /><b>{cleanTitle(s.title)}</b></button>
+              {s.status === 'FAILED' ? <p>{s.error}</p> : s.status === 'EDITED' ? <p>Bạn đã sửa mục này. Kiểm lại để biết còn khớp tài liệu không.</p> : [...s.warnings, ...s.missing_info.map(m => `Tài liệu chưa có: ${m}`)].slice(0, 5).map((w, k) => <p key={k}>{w}</p>)}
+              {!gen && <div>{s.status === 'FAILED' ? <button type="button" className="cz-sky" onClick={() => void writeOne(s)} disabled={!!busy}>Viết mục này</button> : <><button type="button" className="cz-sky" onClick={() => void recheck(s)} disabled={!!busy}>{busy === s.section_id ? 'Đang kiểm' : 'Kiểm lại'}</button>{s.status === 'PARTIAL' && s.warnings.length > 0 && <button type="button" className="cz-sky" onClick={() => void rewrite(s, 'fix')} disabled={!!busy}>Sửa giúp</button>}</>}</div>}</li>)}</ul></>}
+          {tab === 'src' && <><button type="button" className="cz-wide" onClick={() => setSrcOpen(true)} disabled={gen}>{picked.length} tài liệu nguồn<span>Đổi</span></button>
+            <ol className="cz-rf">{refs.list.map((r, i) => <li key={r.chunk_id}><button type="button" onClick={() => void openRef(r)}><em>{i + 1}</em><span><b><FileIcon name={r.source_name} size={18} />{r.source_name}</b><small>{partLabel(r.chunk_id)}</small><p>{r.excerpt}</p></span></button></li>)}</ol>{!refs.list.length && <p className="cz-mut">Chưa có trích dẫn nào.</p>}</>}
+          {tab === 'ver' && <ol className="cz-vs"><li className="is-cur"><b>Bản đang mở</b><small>{words(secs.map(s => s.content).join(' ')).toLocaleString('vi-VN')} từ</small></li>{versions.map((v, i) => <li key={`${v.at}${i}`}><b>{v.label}</b><small>{when(v.at)}, {words(v.sections.map(s => s.content).join(' ')).toLocaleString('vi-VN')} từ</small><button type="button" className="cz-sky" onClick={() => restore(v)} disabled={gen || !!busy}>Quay về</button></li>)}{!versions.length && <li className="is-no"><small>Mỗi lần viết lại, sửa hay xóa mục, bản trước được giữ ở đây.</small></li>}</ol>}
+        </aside>
+      </div></div>}
 
-          {error && <div className="note is-error" role="alert"><AlertCircle size={16} /><span>{error}</span></div>}
-          {notice && <div className="note is-ok" role="status"><CheckCircle2 size={16} /><span>{notice}</span></div>}
-
-          <article className="cmp-paper" aria-label="Bản thảo văn bản">
-            <textarea
-              className="cmp-paper-title"
-              rows={1}
-              value={docTitle}
-              onChange={e => setDocTitle(e.target.value)}
-              placeholder="Đang tạo tiêu đề văn bản…"
-              aria-label="Tiêu đề văn bản"
-            />
-            <div className="cmp-paper-meta">
-              <span>{selectedIds.length} tài liệu nguồn</span>
-              <span>Giọng văn: {toneLabel}</span>
-              {stats && <span>{(stats.totalLatencyMs / 1000).toFixed(1)}s · {stats.totalTokens.toLocaleString('vi-VN')} token</span>}
-            </div>
-
-            {sections.map((sec, idx) => {
-              const isEditing = editingId === sec.section_id;
-              const isRewriting = rewritingId === sec.section_id;
-              const isCustom = customRewriteId === sec.section_id;
-              const dotCls = sec.status === 'COMPLETE' ? 'is-ok' : sec.status === 'PARTIAL' ? 'is-warn' : 'is-none';
-              const dotText = sec.status === 'COMPLETE' ? 'Đủ căn cứ' : sec.status === 'PARTIAL' ? 'Cần đối chiếu' : 'Thiếu tài liệu';
-
-              return (
-                <section key={sec.section_id} className={`cmp-block${isEditing ? ' is-editing' : ''}${isCustom ? ' is-custom' : ''}`}>
-                  <div className="cmp-block-head">
-                    <h2>{idx + 1}. {cleanHeadingTitle(sec.title)}</h2>
-                    <div className="cmp-block-tools">
-                      {isEditing ? (
-                        <>
-                          <button type="button" className="cmp-act is-on" onClick={() => { setSections(prev => prev.map(x => (x.section_id === sec.section_id ? { ...x, content: editDraft, edited: true } : x))); setEditingId(null); }}>
-                            <Check size={12} />Xong
-                          </button>
-                          <button type="button" className="cmp-act" onClick={() => setEditingId(null)}>Hủy</button>
-                        </>
-                      ) : (
-                        <>
-                          <button type="button" className="cmp-act" onClick={() => { setEditingId(sec.section_id); setEditDraft(sec.content); }} disabled={isRewriting || generating}><Pencil size={11} />Sửa</button>
-                          <button type="button" className="cmp-act" onClick={() => void handleRewriteSection(sec, 'shorten')} disabled={isRewriting || generating}><Minimize2 size={11} />Rút gọn</button>
-                          <button type="button" className="cmp-act" onClick={() => void handleRewriteSection(sec, 'expand')} disabled={isRewriting || generating}><Maximize2 size={11} />Chi tiết</button>
-                          <button type="button" className="cmp-act" onClick={() => void handleRewriteSection(sec, 'table')} disabled={isRewriting || generating}><Table2 size={11} />Bảng</button>
-                          <button type="button" className={`cmp-act${isCustom ? ' is-on' : ''}`} onClick={() => { setCustomRewriteId(isCustom ? null : sec.section_id); setCustomRewriteText(''); }} disabled={isRewriting || generating}><RefreshCw size={11} />Viết lại</button>
-                          <button type="button" className="cmp-ico-btn" onClick={() => setSections(prev => prev.filter(x => x.section_id !== sec.section_id))} disabled={isRewriting || generating} aria-label="Xóa mục"><Trash2 size={13} /></button>
-                        </>
-                      )}
-                    </div>
-                  </div>
-
-                  {isCustom && (
-                    <form
-                      className="cmp-rewrite-bar"
-                      onSubmit={e => { e.preventDefault(); void handleRewriteSection(sec, 'custom', customRewriteText); }}
-                    >
-                      <input
-                        value={customRewriteText}
-                        onChange={e => setCustomRewriteText(e.target.value)}
-                        placeholder="Nhập yêu cầu chỉnh sửa cho riêng mục này…"
-                        autoFocus
-                      />
-                      <button type="submit" className="btn btn-dark is-sm" disabled={isRewriting || !customRewriteText.trim()}>Áp dụng</button>
-                    </form>
-                  )}
-
-                  <div className="cmp-block-body">
-                    {isRewriting ? (
-                      <div className="cmp-skel" role="status"><i /><i /><i /></div>
-                    ) : isEditing ? (
-                      <textarea className="cmp-edit-area" value={editDraft} onChange={e => setEditDraft(e.target.value)} aria-label={`Sửa mục ${sec.title}`} />
-                    ) : (
-                      <div className="md"><Markdown text={sec.content} enableCharts /></div>
-                    )}
-                  </div>
-
-                  {((sec.warnings?.length ?? 0) > 0 || (sec.missing_info?.length ?? 0) > 0) && (
-                    <div className="cmp-warn-inline">
-                      <b>Kiểm định căn cứ:</b>{' '}
-                      {[...(sec.warnings || []), ...(sec.missing_info || []).map(m => `Thiếu nguồn: ${m}`)].join(' · ')}
-                    </div>
-                  )}
-
-                  <footer className="cmp-block-foot">
-                    <span className={`cmp-dot ${dotCls}`}>{dotText}</span>
-                    <span>· {sec.agent_name}{sec.edited ? ' · Đã chỉnh tay' : ''}</span>
-                    {(sec.sources || []).map(ref => (
-                      <button key={ref.chunk_id} type="button" className="cmp-cite-pill" onClick={() => void openCitationChunk(ref)}>
-                        <FileText size={11} /><span>{ref.source_name} · {partLabel(ref.chunk_id)}</span>
-                      </button>
-                    ))}
-                  </footer>
-                </section>
-              );
-            })}
-
-            {liveStatus && (
-              <div>
-                <div className="cmp-live-row" role="status"><span className="spin is-dark" /><span>{liveStatus}</span></div>
-                <div className="cmp-skel"><i /><i /><i /></div>
-              </div>
-            )}
-
-            {/* Nút viết bổ sung mục mới ngay cuối tờ giấy */}
-            {!generating && sections.length > 0 && (
-              <div className="cmp-add-sec">
-                {!addSecOpen ? (
-                  <button type="button" className="cmp-add-sec-btn" onClick={() => setAddSecOpen(true)}>
-                    <Plus size={15} />
-                    <span>Thêm mục mới để 11 Agent viết tiếp</span>
-                  </button>
-                ) : (
-                  <form className="cmp-add-sec-form" onSubmit={e => void handleAddNewSection(e)}>
-                    <div className="cmp-add-sec-head">
-                      <b>Viết nối thêm mục mới (không ảnh hưởng các mục trên)</b>
-                      <button type="button" className="cmp-ico-btn" onClick={() => { if (!addingSec) setAddSecOpen(false); }} aria-label="Đóng"><X size={14} /></button>
-                    </div>
-                    <div className="cmp-add-sec-row">
-                      <input
-                        value={newSecTitle}
-                        onChange={e => setNewSecTitle(e.target.value)}
-                        placeholder="Nhập tiêu đề mục muốn bổ sung (VD: Phân tích rủi ro & phương án dự phòng)…"
-                        disabled={addingSec}
-                        autoFocus
-                        required
-                      />
-                      <select value={newSecAgent} onChange={e => setNewSecAgent(e.target.value)} disabled={addingSec} aria-label="Chọn chuyên gia viết">
-                        <option value="auto">Tự động (11 Agent)</option>
-                        {specialists.map(sp => <option key={sp.agent_id} value={sp.agent_id}>{sp.agent_name}</option>)}
-                      </select>
-                    </div>
-                    <div className="cmp-add-sec-row">
-                      <input
-                        value={newSecGuidance}
-                        onChange={e => setNewSecGuidance(e.target.value)}
-                        placeholder="Gợi ý trọng tâm cho mục này (tùy chọn)…"
-                        disabled={addingSec}
-                      />
-                      <button type="submit" className="cmp-go-btn" style={{ height: 34, padding: '0 16px', fontSize: 13 }} disabled={addingSec || !newSecTitle.trim()}>
-                        {addingSec ? <><span className="spin" />Đang viết…</> : <><Sparkles size={13} />Viết mục này</>}
-                      </button>
-                    </div>
-                  </form>
-                )}
-              </div>
-            )}
-          </article>
-        </div>
-      )}
-
-      {/* Modal xem đoạn gốc khi bấm chip trích dẫn */}
-      {inspectChunk && (
-        <StudioModal
-          labelId="cmp-chunk-title"
-          icon={<FileIcon name={inspectChunk.ref.source_name} size={20} />}
-          title={inspectChunk.ref.source_name}
-          subtitle={`Đoạn #${inspectChunk.ref.index + 1} · Mã trích dẫn: ${inspectChunk.ref.chunk_id}`}
-          onClose={() => setInspectChunk(null)}
-          footer={<button type="button" className="btn btn-dark" onClick={() => setInspectChunk(null)}>Đóng</button>}
-        >
-          {inspectChunk.loading && <p className="muted-line"><span className="spin is-dark" />Đang tải đoạn gốc…</p>}
-          {inspectChunk.error && <p className="note is-error">{inspectChunk.error}</p>}
-          <pre className="cmp-chunk-pre">{inspectChunk.text}</pre>
-        </StudioModal>
-      )}
-
-      {/* Hộp thoại Google Drive Picker */}
-      <GoogleDriveModal
-        open={driveOpen}
-        onClose={() => setDriveOpen(false)}
-        workspaceId={workspaceId}
-        onImported={async count => {
-          autoSelectNewRef.current = true;
-          await onRefreshDocs?.();
-          setNotice(`Đã nhập ${count} tài liệu từ Google Drive và tự động chọn làm nguồn.`);
-        }}
-        onUploadFile={onUploadFile}
-        onImportUrl={onImportRemote}
-        onOpenUrlImport={onImportRemote ? () => setUrlOpen(true) : undefined}
-        inOrg={inOrg}
-        orgLevel={orgLevel}
-        terms={terms}
-      />
-
-      {onImportRemote && (
-        <RemoteImportModal
-          open={urlOpen}
-          onClose={() => setUrlOpen(false)}
-          onImport={onImportRemote}
-          onOpenGoogleDrive={() => setDriveOpen(true)}
-          inOrg={inOrg}
-          orgLevel={orgLevel}
-          terms={terms}
-        />
-      )}
-    </main>
-  );
+    {srcOpen && <StudioModal labelId="cz-src-t" title="Tài liệu nguồn" subtitle={`Đã chọn ${picked.length} / ${docs.length}`} onClose={() => setSrcOpen(false)} footer={<button type="button" className="btn btn-dark" onClick={() => setSrcOpen(false)}>Xong</button>}>
+      <div className="cz-sm"><div className="cz-smh"><label className="cz-find"><Search size={16} /><input value={q} onChange={e => setQ(e.target.value)} placeholder="Tìm tài liệu" aria-label="Tìm tài liệu" /></label>
+        <button type="button" className="cz-sky" onClick={() => { setAuto(false); setPicked(picked.length ? [] : docs.slice(0, MAX_SOURCES).map(d => String(d.id))); }} disabled={!docs.length}>{picked.length ? 'Bỏ hết' : 'Chọn hết'}</button>{stage !== 'paper' && <button type="button" className="cz-sky" onClick={() => setAuto(true)} disabled={auto}>Tự chọn theo đề bài</button>}
+        <button type="button" className="cz-sky" onClick={() => file.current?.click()} disabled={uploading}><Upload size={15} />{uploading ? 'Đang thêm' : 'Thêm tệp'}</button>{remoteImportEnabled && <button type="button" className="cz-sky" onClick={() => { setSrcOpen(false); setDrive(true); }}><HardDrive size={15} />Google Drive</button>}</div>
+        <ul>{shownDocs.map(d => { const id = String(d.id); return <li key={id}><label><input type="checkbox" checked={picked.includes(id)} onChange={() => toggle(id)} /><FileIcon name={d.source_file} size={24} /><span><b>{d.source_file}</b><small>{lengthLabel(d)}</small></span></label></li>; })}</ul>{!shownDocs.length && <p className="cz-mut">{docs.length ? 'Không có tài liệu nào khớp.' : 'Kho chưa có tài liệu. Thêm tệp hoặc lấy từ Google Drive.'}</p>}</div></StudioModal>}
+    {(exp === 'admin' || exp === 'academic') && <StudioModal labelId="cz-ex-t" size="md" title={exp === 'admin' ? 'Word mẫu hành chính' : 'Word mẫu tiểu luận'} subtitle={exp === 'admin' ? 'Thể thức theo Nghị định 30/2020' : 'Có trang bìa, mục lục, số trang'} onClose={() => setExp(null)} footer={<button type="button" className="btn btn-dark" disabled={exporting} onClick={() => void word(exp)}>{exporting ? 'Đang tạo' : 'Tải Word'}</button>}>
+      <div className="cz-fields is-m"><label><span>Loại văn bản</span><select value={meta.kind} onChange={e => setMeta({ ...meta, kind: e.target.value })}>{Object.entries(exp === 'admin' ? DOC_KIND_LABEL : ACADEMIC_KIND_LABEL).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></label>
+        {([['org', exp === 'admin' ? 'Cơ quan, đơn vị' : 'Trường, cơ quan chủ quản'], ...(exp === 'academic' ? [['unit', 'Khoa, đơn vị'], ['advisor', 'Người hướng dẫn']] : []), ['signer', exp === 'admin' ? 'Người ký' : 'Người thực hiện'], ['place', 'Địa danh']] as [keyof typeof meta, string][]).map(([k, n]) => <label key={k}><span>{n}</span><input value={String(meta[k] ?? '')} onChange={e => setMeta({ ...meta, [k]: e.target.value })} /></label>)}
+        <label className="is-c"><input type="checkbox" checked={meta.include_charts} onChange={e => setMeta({ ...meta, include_charts: e.target.checked })} />Vẽ biểu đồ từ bảng số liệu</label></div></StudioModal>}
+    {chunk && <StudioModal labelId="cz-ck-t" icon={<FileIcon name={chunk.ref.source_name} size={22} />} title={chunk.ref.source_name} subtitle={partLabel(chunk.ref.chunk_id)} onClose={() => setChunk(null)}>{chunk.loading && <p className="muted-line"><span className="spin is-dark" />Đang mở đoạn gốc</p>}{chunk.error && <p className="note is-error">{chunk.error}</p>}<pre className="cmp-chunk-pre">{chunk.text}</pre></StudioModal>}
+    <GoogleDriveModal open={drive} onClose={() => setDrive(false)} workspaceId={workspaceId} onImported={async n => { takeNew.current = true; setAuto(false); await onRefreshDocs?.(); say(`Đã nhập ${n} tài liệu từ Google Drive và chọn làm nguồn.`); }} onUploadFile={onUploadFile} onImportUrl={onImportRemote} onOpenUrlImport={onImportRemote ? () => setUrl(true) : undefined} inOrg={inOrg} orgLevel={orgLevel} terms={terms} />
+    {onImportRemote && <RemoteImportModal open={url} onClose={() => setUrl(false)} onImport={onImportRemote} onOpenGoogleDrive={() => setDrive(true)} inOrg={inOrg} orgLevel={orgLevel} terms={terms} />}
+  </main>;
 };
+
+function Seg({ list, value, onPick, label }: { list: readonly (readonly [string, string])[]; value: string; onPick: (v: string) => void; label: string }) {
+  return <div className="cz-seg" role="group" aria-label={label} style={{ ['--i' as string]: list.findIndex(x => x[0] === value), ['--n' as string]: list.length }}>{list.map(([k, n]) => <button key={k} type="button" aria-pressed={k === value} onClick={() => onPick(k)}>{n}</button>)}</div>;
+}

@@ -17,9 +17,11 @@ from __future__ import annotations
 import json
 import re
 import time
+from difflib import SequenceMatcher
 from typing import Any, Callable
 
-from app.analysis.traceability import evidence_for
+from app.analysis.domain_tools import document_validity
+from app.analysis.traceability import bm25_rank, evidence_for
 from app.api.office import AGENT_PERSONAS
 from app.core.answer_checks import (
     apply_calc,
@@ -106,8 +108,8 @@ COMPOSER_TONES: dict[str, dict[str, str]] = {
 COMPOSER_TEMPLATES: list[dict[str, Any]] = [
     {
         "id": "briefing",
-        "name": "Tổng hợp đa tài liệu",
-        "short_desc": "Gộp thông tin từ nhiều tài liệu thành 1 bản tóm tắt đầy đủ có trích dẫn.",
+        "name": "Tổng hợp tài liệu",
+        "short_desc": "Gộp nhiều tài liệu thành một bản đủ ý.",
         "docx_kind": "bao_cao",
         "default_title": "Bản tổng hợp nội dung đa tài liệu",
         "sections": [
@@ -119,8 +121,8 @@ COMPOSER_TEMPLATES: list[dict[str, Any]] = [
     },
     {
         "id": "announcement",
-        "name": "Thông báo / Email / Công văn",
-        "short_desc": "Soạn văn bản truyền đạt chính sách, quy định hoặc hướng dẫn cho tập thể.",
+        "name": "Thông báo",
+        "short_desc": "Phổ biến quy định, thay đổi cho tập thể.",
         "docx_kind": "thong_bao",
         "default_title": "Thông báo triển khai nội dung theo tài liệu",
         "sections": [
@@ -132,8 +134,8 @@ COMPOSER_TEMPLATES: list[dict[str, Any]] = [
     },
     {
         "id": "comparison",
-        "name": "So sánh & Đánh giá phương án",
-        "short_desc": "Đối chiếu nhiều phương án, báo giá hoặc phiên bản tài liệu bằng bảng rõ ràng.",
+        "name": "So sánh phương án",
+        "short_desc": "Bảng đối chiếu và khuyến nghị lựa chọn.",
         "docx_kind": "bao_cao",
         "default_title": "Báo cáo so sánh & đánh giá phương án",
         "sections": [
@@ -145,8 +147,8 @@ COMPOSER_TEMPLATES: list[dict[str, Any]] = [
     },
     {
         "id": "plan",
-        "name": "Kế hoạch triển khai / Đề cương",
-        "short_desc": "Lập lộ trình thực hiện, phân công đầu việc, nguồn lực và kiểm soát rủi ro.",
+        "name": "Kế hoạch",
+        "short_desc": "Giai đoạn, phân công, nguồn lực, rủi ro.",
         "docx_kind": "bao_cao",
         "default_title": "Kế hoạch triển khai thực hiện",
         "sections": [
@@ -158,8 +160,8 @@ COMPOSER_TEMPLATES: list[dict[str, Any]] = [
     },
     {
         "id": "report",
-        "name": "Báo cáo tổng hợp / Tờ trình",
-        "short_desc": "Soạn báo cáo quản trị hoặc tờ trình đề xuất chuẩn mực để trình phê duyệt.",
+        "name": "Báo cáo, tờ trình",
+        "short_desc": "Hiện trạng, vấn đề và kiến nghị phê duyệt.",
         "docx_kind": "to_trinh",
         "default_title": "Báo cáo tổng hợp & Tờ trình đề xuất",
         "sections": [
@@ -171,8 +173,8 @@ COMPOSER_TEMPLATES: list[dict[str, Any]] = [
     },
     {
         "id": "compliance",
-        "name": "Biên bản rà soát tuân thủ",
-        "short_desc": "Đối chiếu thực tế với quy chế, hợp đồng hoặc tiêu chuẩn để phát hiện thiếu sót.",
+        "name": "Rà soát tuân thủ",
+        "short_desc": "Điểm đạt, điểm thiếu và cách khắc phục.",
         "docx_kind": "bien_ban",
         "default_title": "Biên bản rà soát tuân thủ tài liệu",
         "sections": [
@@ -183,9 +185,112 @@ COMPOSER_TEMPLATES: list[dict[str, Any]] = [
         ],
     },
     {
+        "id": "official_letter", "group": "admin", "layout": "letter",
+        "name": "Công văn", "short_desc": "Gửi cơ quan, đối tác: nêu việc, căn cứ và đề nghị.",
+        "docx_kind": "cong_van", "default_title": "Về việc triển khai nội dung theo tài liệu",
+        "fields": [{"key": "recipient", "label": "Kính gửi", "hint": "Cơ quan, đơn vị nhận"}, {"key": "signer", "label": "Người ký", "hint": "Họ tên, chức vụ"}, {"key": "deadline", "label": "Hạn phản hồi", "hint": "Ví dụ 15/12/2026"}],
+        "sections": [
+            {"title": "Căn cứ và lý do", "guidance": "Một đoạn nêu căn cứ văn bản và lý do gửi công văn."},
+            {"title": "Nội dung", "guidance": "Trình bày nội dung cần thông tin hoặc trao đổi, đúng số liệu trong tài liệu."},
+            {"title": "Đề nghị", "guidance": "Nêu rõ đề nghị với bên nhận và thời hạn nếu tài liệu hoặc người dùng có nêu."},
+        ],
+    },
+    {
+        "id": "decision", "group": "admin", "layout": "numbered",
+        "name": "Quyết định", "short_desc": "Căn cứ, các điều quyết định, trách nhiệm thi hành.",
+        "docx_kind": "quyet_dinh", "default_title": "Quyết định về việc ban hành nội dung theo tài liệu",
+        "fields": [{"key": "signer", "label": "Người ký", "hint": "Họ tên, chức vụ"}, {"key": "effective", "label": "Hiệu lực từ", "hint": "Ví dụ 01/01/2027"}],
+        "sections": [
+            {"title": "Căn cứ ban hành", "guidance": "Liệt kê các căn cứ có trong tài liệu, mỗi căn cứ một dòng."},
+            {"title": "Nội dung quyết định", "guidance": "Viết thành các Điều rõ ràng, ngắn gọn, bám đúng tài liệu."},
+            {"title": "Trách nhiệm và hiệu lực thi hành", "guidance": "Đơn vị, cá nhân chịu trách nhiệm và thời điểm hiệu lực."},
+        ],
+    },
+    {
+        "id": "minutes", "group": "admin", "layout": "numbered",
+        "name": "Biên bản họp", "short_desc": "Thành phần, diễn biến, kết luận và việc cần làm.",
+        "docx_kind": "bien_ban", "default_title": "Biên bản họp",
+        "fields": [{"key": "time", "label": "Thời gian, địa điểm", "hint": "Ví dụ 9h ngày 30/11, phòng họp 2"}, {"key": "attendees", "label": "Thành phần", "hint": "Chủ trì, thư ký, người dự"}],
+        "sections": [
+            {"title": "Thời gian, địa điểm, thành phần", "guidance": "Ghi đúng thông tin người dùng cung cấp hoặc có trong tài liệu; thiếu thì ghi rõ là thiếu."},
+            {"title": "Nội dung trao đổi", "guidance": "Tóm tắt từng vấn đề đã bàn và ý kiến chính."},
+            {"title": "Kết luận và phân công", "guidance": "Lập bảng: việc, người phụ trách, thời hạn."},
+        ],
+    },
+    {
+        "id": "email", "group": "work", "layout": "letter",
+        "name": "Email công việc", "short_desc": "Thư ngắn, vào thẳng việc, có lời chào và lời kết.",
+        "docx_kind": "thong_bao", "default_title": "Thông tin cần bạn nắm",
+        "fields": [{"key": "recipient", "label": "Gửi tới", "hint": "Anh/chị, nhóm, khách hàng"}, {"key": "signer", "label": "Người gửi", "hint": "Tên của bạn"}, {"key": "deadline", "label": "Cần phản hồi trước", "hint": "Ngày, giờ"}],
+        "sections": [
+            {"title": "Mở đầu", "guidance": "Một đến hai câu nêu lý do viết thư. Không viết lời chào, không ký tên."},
+            {"title": "Nội dung chính", "guidance": "Các ý cần người nhận nắm, ngắn gọn, đúng số liệu."},
+            {"title": "Việc cần làm", "guidance": "Việc người nhận cần làm và thời hạn nếu có. Không viết lời chào kết."},
+        ],
+    },
+    {
+        "id": "proposal", "group": "work", "layout": "numbered",
+        "name": "Đề xuất", "short_desc": "Vấn đề, giải pháp, chi phí, lợi ích và bước tiếp theo.",
+        "docx_kind": "to_trinh", "default_title": "Đề xuất thực hiện",
+        "fields": [{"key": "recipient", "label": "Trình", "hint": "Người duyệt"}, {"key": "budget", "label": "Ngân sách dự kiến", "hint": "Nếu có"}],
+        "sections": [
+            {"title": "Vấn đề cần giải quyết", "guidance": "Nêu vấn đề bằng số liệu, dẫn chứng trong tài liệu."},
+            {"title": "Giải pháp đề xuất", "guidance": "Mô tả giải pháp và phạm vi."},
+            {"title": "Chi phí và lợi ích", "guidance": "Lập bảng chi phí, lợi ích chỉ từ số liệu có thật."},
+            {"title": "Rủi ro và bước tiếp theo", "guidance": "Rủi ro chính và việc cần làm ngay khi được duyệt."},
+        ],
+    },
+    {
+        "id": "progress", "group": "work", "layout": "numbered",
+        "name": "Báo cáo tiến độ", "short_desc": "Đã làm, đang làm, vướng mắc và kế hoạch kỳ tới.",
+        "docx_kind": "bao_cao", "default_title": "Báo cáo tiến độ",
+        "fields": [{"key": "period", "label": "Kỳ báo cáo", "hint": "Ví dụ tuần 48, tháng 11"}, {"key": "recipient", "label": "Gửi", "hint": "Người nhận báo cáo"}],
+        "sections": [
+            {"title": "Kết quả trong kỳ", "guidance": "Việc đã hoàn thành kèm số liệu."},
+            {"title": "Việc đang làm", "guidance": "Lập bảng: việc, tình trạng, hạn."},
+            {"title": "Vướng mắc", "guidance": "Vấn đề và hỗ trợ cần thiết."},
+            {"title": "Kế hoạch kỳ tới", "guidance": "Việc sẽ làm và mốc thời gian."},
+        ],
+    },
+    {
+        "id": "guide", "group": "knowledge", "layout": "numbered",
+        "name": "Hướng dẫn từng bước", "short_desc": "Biến quy định thành các bước làm theo được.",
+        "docx_kind": "bao_cao", "default_title": "Hướng dẫn thực hiện",
+        "fields": [{"key": "audience", "label": "Dành cho", "hint": "Ví dụ nhân viên mới"}],
+        "sections": [
+            {"title": "Khi nào áp dụng", "guidance": "Đối tượng và điều kiện áp dụng."},
+            {"title": "Chuẩn bị", "guidance": "Giấy tờ, điều kiện cần có trước khi làm."},
+            {"title": "Các bước thực hiện", "guidance": "Đánh số từng bước: ai làm, làm gì, trong bao lâu."},
+            {"title": "Lưu ý thường gặp", "guidance": "Ngoại lệ, lỗi hay gặp và cách xử lý theo tài liệu."},
+        ],
+    },
+    {
+        "id": "faq", "group": "knowledge", "layout": "numbered",
+        "name": "Sổ tay hỏi đáp", "short_desc": "Các câu hay hỏi kèm câu trả lời đúng tài liệu.",
+        "docx_kind": "bao_cao", "default_title": "Sổ tay hỏi đáp",
+        "fields": [{"key": "audience", "label": "Dành cho", "hint": "Ai sẽ đọc"}],
+        "sections": [
+            {"title": "Câu hỏi chung", "guidance": "4 đến 6 cặp Hỏi và Đáp ngắn về quy định chung. Mỗi câu hỏi in đậm."},
+            {"title": "Điều kiện và thủ tục", "guidance": "4 đến 6 cặp Hỏi và Đáp về điều kiện, hồ sơ, các bước."},
+            {"title": "Trường hợp đặc biệt", "guidance": "3 đến 5 cặp Hỏi và Đáp về ngoại lệ, thời hạn, hậu quả."},
+        ],
+    },
+    {
+        "id": "lesson", "group": "knowledge", "layout": "numbered",
+        "name": "Đề cương bài giảng", "short_desc": "Mục tiêu, nội dung, hoạt động và câu hỏi kiểm tra.",
+        "docx_kind": "de_cuong", "default_title": "Đề cương bài giảng",
+        "fields": [{"key": "audience", "label": "Người học", "hint": "Ví dụ sinh viên năm 2"}, {"key": "duration", "label": "Thời lượng", "hint": "Ví dụ 90 phút"}],
+        "sections": [
+            {"title": "Mục tiêu bài học", "guidance": "Người học biết, hiểu, làm được gì."},
+            {"title": "Nội dung trọng tâm", "guidance": "Khái niệm chính và giải thích theo tài liệu."},
+            {"title": "Ví dụ và hoạt động", "guidance": "Ví dụ lấy từ tài liệu và hoạt động trên lớp."},
+            {"title": "Câu hỏi kiểm tra", "guidance": "5 câu hỏi kèm đáp án đúng theo tài liệu."},
+        ],
+    },
+    {
         "id": "custom",
         "name": "Dàn ý tự do",
-        "short_desc": "Tự định nghĩa các mục theo nhu cầu riêng, hệ thống tự phân công 11 Agent viết.",
+        "short_desc": "Tự đặt các mục theo ý bạn.",
         "docx_kind": "bao_cao",
         "default_title": "Văn bản tổng hợp theo yêu cầu",
         "sections": [
@@ -196,6 +301,25 @@ COMPOSER_TEMPLATES: list[dict[str, Any]] = [
     },
 ]
 
+_GROUP = {"report": "admin", "announcement": "admin", "compliance": "check", "comparison": "check", "plan": "work",
+          "briefing": "knowledge", "custom": "custom"}
+_FIELDS: dict[str, list[dict[str, str]]] = {
+    "report": [{"key": "recipient", "label": "Kính trình", "hint": "Người hoặc cấp phê duyệt"}, {"key": "signer", "label": "Người trình", "hint": "Họ tên, đơn vị"}],
+    "announcement": [{"key": "recipient", "label": "Gửi tới", "hint": "Toàn thể nhân viên, lớp, phòng ban"}, {"key": "effective", "label": "Áp dụng từ", "hint": "Ngày có hiệu lực"}],
+    "comparison": [{"key": "criteria", "label": "Tiêu chí quan trọng", "hint": "Ví dụ giá, thời hạn, bảo hành"}],
+    "plan": [{"key": "period", "label": "Thời gian", "hint": "Ví dụ quý I/2027"}, {"key": "owner", "label": "Phụ trách", "hint": "Đơn vị, cá nhân"}],
+    "compliance": [{"key": "target", "label": "Đối tượng rà soát", "hint": "Hồ sơ, hợp đồng, quy trình nào"}],
+}
+for _t in COMPOSER_TEMPLATES:
+    _t.setdefault("group", _GROUP.get(_t["id"], "work"))
+    _t.setdefault("layout", "numbered")
+    _t.setdefault("fields", _FIELDS.get(_t["id"], []))
+
+COMPOSER_LENGTHS: dict[str, dict[str, Any]] = {
+    "short": {"id": "short", "label": "Ngắn", "rule": "Viết ngắn, khoảng 60–110 từ.", "tokens": 650},
+    "standard": {"id": "standard", "label": "Vừa", "rule": "", "tokens": 1100},
+    "long": {"id": "long", "label": "Dài", "rule": "Viết đầy đủ, khoảng 250–400 từ, nhưng chỉ khi tài liệu có đủ ý; không kéo dài bằng câu chung chung.", "tokens": 1500},
+}
 _TEMPLATES_BY_ID: dict[str, dict[str, Any]] = {t["id"]: t for t in COMPOSER_TEMPLATES}
 
 _OUTLINE_SCHEMA: dict[str, Any] = {
@@ -237,6 +361,36 @@ def get_template(template_id: str) -> dict[str, Any]:
 
 def get_tone(tone_id: str) -> dict[str, str]:
     return COMPOSER_TONES.get(tone_id, COMPOSER_TONES["formal"])
+
+
+def get_length(length_id: str) -> dict[str, Any]:
+    return COMPOSER_LENGTHS.get(length_id, COMPOSER_LENGTHS["standard"])
+
+
+def details_block(template_id: str, details: dict[str, str] | None) -> str:
+    """Thông tin người dùng tự điền (người nhận, hạn, kỳ…): được phép dùng trong bài dù tài liệu không có."""
+    names = {f["key"]: f["label"] for f in get_template(template_id)["fields"]}
+    lines = [f"- {names[k]}: {v.strip()}" for k, v in (details or {}).items() if k in names and v.strip()]
+    return "THÔNG TIN NGƯỜI DÙNG CUNG CẤP (được dùng nguyên văn):\n" + "\n".join(lines) if lines else ""
+
+
+def evidence_budget_chars(provider: Any, output_tokens: int) -> int:
+    """Chừa chỗ cho lời dặn và phần trả lời trong num_ctx; trước đây nhồi 9.600 ký tự vào 4.096 token nên phần đầu
+    (gồm quy tắc không bịa) có thể bị cắt âm thầm. Tiếng Việt với qwen khoảng 2,6 ký tự mỗi token."""
+    ctx = int(getattr(provider, "num_ctx", 0) or RuntimeConfig.from_env().ollama_num_ctx)
+    return max(1800, min(9600, int((ctx - output_tokens - 1000) * 2.6)))
+
+
+def pick_sources(chunks: list[SourceChunk], query: str, limit: int = 6) -> list[str]:
+    """Tài liệu liên quan nhất tới yêu cầu (BM25 theo đoạn, gộp theo tài liệu). Tài liệu đứng đầu kém xa thì bỏ."""
+    ranked = bm25_rank(query, chunks)[:24]
+    score: dict[str, float] = {}
+    for pos, ch in enumerate(ranked):
+        score[ch.source_id] = score.get(ch.source_id, 0.0) + 1.0 / (pos + 2)
+    if not score:
+        return []
+    best = max(score.values())
+    return [sid for sid, v in sorted(score.items(), key=lambda kv: -kv[1]) if v >= best * 0.3][:limit]
 
 
 def agent_metadata(agent_id: str) -> dict[str, str]:
@@ -357,6 +511,8 @@ async def suggest_outline(
     instruction: str,
     chunks: list[SourceChunk],
     embed: Callable[[str], tuple[float, ...]] | None = None,
+    length: str = "standard",
+    details: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """Orchestrator gợi ý tiêu đề + dàn ý 3–6 mục bám đúng tài liệu nguồn và phân công chuyên gia 11 Agent."""
     template = get_template(template_id)
@@ -375,9 +531,10 @@ async def suggest_outline(
         f"Loại văn bản mẫu: {template['name']} ({template['short_desc']})\n"
         f"Khung gợi ý của mẫu:\n{default_sections_text}\n\n"
         f"Yêu cầu trọng tâm của người dùng: {instruction.strip() or '(Không có yêu cầu thêm — bám sát khung mẫu và nội dung các tài liệu nguồn)'}\n\n"
+        f"{details_block(template_id, details)}\n"
         f"Tóm lược các tài liệu nguồn đã chọn:\n{preview}\n\n"
         "Hãy trả về JSON gồm `title` (tiêu đề văn bản cụ thể, tiếng Việt) và `sections` "
-        "(mảng 3–5 phần tử, mỗi phần tử có `title` ngắn gọn và `guidance` mô tả nội dung cần viết trong 1–2 câu)."
+        f"(mảng {({'short': '2–3', 'long': '4–6'}).get(length, '3–5')} phần tử, mỗi phần tử có `title` ngắn gọn và `guidance` mô tả nội dung cần viết trong 1–2 câu)."
     )
 
     parsed, _raw, latency_ms, tokens = await _generate_json(
@@ -528,6 +685,18 @@ def _format_evidence_block(chunks: list[SourceChunk], max_chars: int = 9600) -> 
     return "\n\n---\n\n".join(blocks)
 
 
+def _fit_evidence(chunks: list[SourceChunk], max_chars: int) -> tuple[str, list[SourceChunk]]:
+    """Khối căn cứ vừa ngân sách, kèm đúng các đoạn đã đưa vào (không kiểm chứng bằng đoạn mô hình chưa được đọc)."""
+    used, kept = 0, []
+    for ch in chunks:
+        size = len(sanitize_evidence_text(ch.text)) + 60
+        if kept and used + size > max_chars:
+            continue  # đoạn này dài quá, thử đoạn sau ngắn hơn
+        kept.append(ch)
+        used += size
+    return _format_evidence_block(kept, max_chars=max(max_chars, used + len(kept) * 60)), kept
+
+
 def _format_source_refs(citation_ids: list[str], evidence: list[SourceChunk]) -> list[dict[str, Any]]:
     by_id = {c.chunk_id: c for c in evidence}
     refs: list[dict[str, Any]] = []
@@ -559,7 +728,15 @@ def _extract_section_payload(parsed: dict[str, Any] | None, fallback_raw: str) -
         missing = [str(x).strip() for x in raw_missing if str(x).strip()] if isinstance(raw_missing, list) else []
         if content:
             return content, cites, missing
-    return fallback_raw.strip(), [], []
+    raw = fallback_raw.strip()
+    cut = re.search(r'"content"\s*:\s*"((?:[^"\\]|\\.)*)', raw, re.S) if raw.startswith("{") else None
+    if cut:  # JSON bị cắt giữa chừng vì hết token: giữ phần content đã viết, không dán JSON thô lên giấy
+        try:
+            text = json.loads('"' + cut.group(1).rstrip("\\") + '"', strict=False)
+        except json.JSONDecodeError:
+            text = cut.group(1).replace("\\n", "\n").replace('\\"', '"')
+        return text.strip(), re.findall(r"src_[A-Za-z0-9_-]+_c\d+", raw[cut.end():]), ["Mục này dài quá giới hạn nên có thể bị ngắt ở cuối."]
+    return ("" if raw.startswith("{") else raw), [], []
 
 
 def _strip_duplicate_heading(content: str, section_title: str) -> str:
@@ -569,9 +746,52 @@ def _strip_duplicate_heading(content: str, section_title: str) -> str:
         return content
     first = re.sub(r"^[#*\s\d.)–—-]+|[*:\s]+$", "", lines[0]).strip().casefold()
     target = re.sub(r"^[#*\s\d.)–—-]+|[*:\s]+$", "", section_title or "").strip().casefold()
-    if first and target and first == target:
+    # mô hình hay chép lại tiêu đề sai vài chữ ("cần nhắm" thay vì "cần nắm")
+    if first and target and SequenceMatcher(None, first, target).ratio() >= 0.85:
         return "\n".join(lines[1:]).lstrip()
     return content
+
+
+def _split_inline_bullets(text: str) -> str:
+    """Mô hình hay dồn nhiều gạch đầu dòng "• a • b" trên một dòng: tách thành danh sách."""
+    out = []
+    for line in text.splitlines():
+        if line.count("•") >= 2 or line.lstrip().startswith("•"):
+            head, *items = line.split("•")
+            out += ([head.rstrip(), ""] if head.strip() else []) + [f"- {i.strip()}" for i in items if i.strip()]
+        else:
+            out.append(line)
+    return "\n".join(out)
+
+
+async def suggest_title(provider: Any, template_id: str, instruction: str, titles: list[str]) -> str:
+    """Tiêu đề cụ thể khi người dùng tự lập dàn ý nhưng để trống tiêu đề."""
+    template = get_template(template_id)
+    if not instruction.strip() or instruction.strip() == template["short_desc"]:
+        return template["default_title"]
+    try:
+        parsed, _raw, _ms, _tok = await _generate_json(
+            provider, system="Đặt một tiêu đề văn bản tiếng Việt, dưới 16 từ, cụ thể theo yêu cầu, không bịa số liệu. Trả JSON {\"title\": \"...\"}.",
+            user=f"Loại văn bản: {template['name']}\nYêu cầu: {instruction[:600]}\nCác mục: {'; '.join(titles)[:400]}",
+            schema={"type": "object", "properties": {"title": {"type": "string"}}, "required": ["title"], "additionalProperties": False}, max_tokens=80)
+    except Exception:  # tiêu đề chỉ là phần phụ: không có thì dùng tiêu đề mẫu
+        parsed = None
+    title = str((parsed or {}).get("title") or "").strip().strip('"“”').rstrip(".")
+    known = set(re.findall(r"\d+", instruction))
+    return title[:200] if title and not [n for n in re.findall(r"\d+", title) if n not in known] else template["default_title"]
+
+
+def drop_replaced(source_ids: list[str], chunks: list[SourceChunk], text: str, template_id: str) -> list[str]:
+    """Văn bản đã có bản thay thế trong cùng kho thì không tự chọn làm căn cứ, trừ khi đề bài là so sánh."""
+    if template_id == "comparison" or is_version_compare_question(text, strict=False):
+        return source_ids
+    by: dict[str, list[SourceChunk]] = {}
+    for c in chunks:
+        by.setdefault(c.source_id, []).append(c)
+    docs = [(sid, cs[0].source_name, "\n\n".join(c.text for c in sorted(cs, key=lambda c: c.index))) for sid, cs in by.items()]
+    info = document_validity(docs)["documents"]
+    old = {o["source_id"] for o in info for n in info if o is not n and o.get("number") and o["number"] in n["replaces"]}
+    return [s for s in source_ids if s not in old] or source_ids
 
 
 def _review_section(
@@ -593,7 +813,7 @@ def _review_section(
         cleaned,
         allow_grounded_fallback=True,
     )
-    cleaned = _strip_inline_chunk_tags(cleaned)
+    cleaned = _split_inline_bullets(_strip_inline_chunk_tags(cleaned))
     bad_nums = unsupported_numbers(cleaned, evidence_text)
     bad_ids = unsupported_identifiers(cleaned, evidence_text)
     bad_arts = unsupported_articles(cleaned, evidence_text)
@@ -685,6 +905,8 @@ async def draft_section(
     source_ids: list[str],
     previous_summaries: list[str] | None = None,
     embed: Callable[[str], tuple[float, ...]] | None = None,
+    length: str = "standard",
+    details: dict[str, str] | None = None,
 ) -> tuple[dict[str, Any], list[SourceChunk]]:
     """Biên soạn hoàn chỉnh 1 mục bởi đúng chuyên gia trong đội 11 Agent + Reviewer kiểm chứng bằng chứng."""
     started = time.perf_counter()
@@ -723,10 +945,14 @@ async def draft_section(
             [],
         )
 
-    evidence_block = _format_evidence_block(evidence)
-    verified = verified_changes_block(all_chunks, f"{instruction} {section_title} {section_guidance}")
+    size = get_length(length)
+    budget = evidence_budget_chars(provider, size["tokens"])
+    verified = verified_changes_block(all_chunks, f"{instruction} {section_title} {section_guidance}")[: budget // 2]
+    given = details_block(template_id, details)
+    evidence_block, evidence = _fit_evidence(evidence, budget - len(verified) - len(given))
     if verified:
         evidence_block = f"{verified}\n\n{evidence_block}"
+    extra = "\n".join(x for x in (verified, given) if x)
     prev_ctx = ""
     if previous_summaries:
         prev_ctx = "\nCác mục đã viết trước đó (tránh lặp lại y nguyên):\n" + "\n".join(
@@ -736,8 +962,9 @@ async def draft_section(
     system = (
         f"Bạn là {agent['agent_name']} ({agent['agent_title_vi']}) thuộc đội 11 Agent của OrchestrIQ Studio.\n"
         f"Chuyên môn cốt lõi: {agent['agent_focus']}.\n"
-        f"Phong cách biên soạn: {tone['instruction']}\n"
-        "QUY TẮC TRUNG THỰC KHOA HỌC BẮT BUỘC:\n"
+        f"Phong cách biên soạn: {tone['instruction']} {size['rule']}\n"
+        + ("Đây là thư: viết thành đoạn văn liền mạch, không đặt tiêu đề mục.\n" if template["layout"] == "letter" else "")
+        +         "QUY TẮC TRUNG THỰC KHOA HỌC BẮT BUỘC:\n"
         "1. Chỉ viết dựa trên các đoạn tài liệu gốc được cung cấp dưới đây. TUYỆT ĐỐI KHÔNG tự bịa số liệu, ngày tháng, tên điều khoản hay tên người.\n"
         "2. Nếu yêu cầu của mục có phần tài liệu không đề cập, hãy ghi rõ phần thiếu đó vào mảng `missing_info`, KHÔNG bịa để lấp chỗ trống.\n"
         "3. Mọi đoạn tài liệu bạn sử dụng phải được liệt kê đúng mã đoạn (ví dụ `src_..._c0001`) trong mảng `citations`.\n"
@@ -748,7 +975,7 @@ async def draft_section(
         f"Yêu cầu chung: {instruction.strip() or 'Tổng hợp đầy đủ, chính xác và có căn cứ.'}\n"
         f"Mục cần viết: {section_title}\n"
         f"Hướng dẫn chi tiết cho mục này: {section_guidance or 'Trình bày rõ ràng theo đúng nội dung tài liệu nguồn.'}"
-        f"{prev_ctx}\n\n"
+        f"{prev_ctx}\n\n{given}\n"
         f"CÁC ĐOẠN TÀI LIỆU NGUỒN ĐÃ TRUY XUẤT:\n{evidence_block}\n\n"
         "Trả về JSON với các trường: `content` (Markdown tiếng Việt), `citations` (danh sách mã đoạn đã dùng), "
         "`missing_info` (danh sách thông tin còn thiếu trong tài liệu, để mảng rỗng [] nếu đã đủ)."
@@ -759,18 +986,20 @@ async def draft_section(
         system=system,
         user=user,
         schema=_SECTION_SCHEMA,
-        max_tokens=1100,
+        max_tokens=size["tokens"],
     )
     raw_content, raw_cites, missing_info = _extract_section_payload(parsed, fallback_raw)
+    if not raw_content.strip():
+        raise ValueError("EMPTY_SECTION")
     reviewed = _review_section(
         section_title=section_title,
         content=raw_content,
         raw_citations=raw_cites,
         missing_info=missing_info,
         evidence=evidence,
-        extra_text=verified,
+        extra_text=extra,
     )
-    reviewed, extra_tokens = await _llm_review(provider, system, user, reviewed, raw_cites, section_title, evidence, verified)
+    reviewed, extra_tokens = await _llm_review(provider, system, user, reviewed, raw_cites, section_title, evidence, extra)
     tokens += extra_tokens
 
     return (
@@ -791,6 +1020,9 @@ _REWRITE_PROMPTS: dict[str, str] = {
     "shorten": "Rút gọn nội dung xuống còn khoảng 50% độ dài, cực kỳ súc tích nhưng BẮT BUỘC giữ nguyên toàn bộ số liệu, mốc thời gian và điều khoản quan trọng có trong tài liệu gốc.",
     "expand": "Mở rộng và phân tích chi tiết hơn dựa trên các đoạn tài liệu gốc cung cấp, bổ sung đầy đủ chi tiết, điều kiện và số liệu có thật trong nguồn.",
     "table": "Chuyển đổi toàn bộ nội dung của mục này thành bảng Markdown rõ cột, rõ hàng, dễ đối chiếu (kèm 1–2 câu nhận xét ngắn bên dưới nếu cần), giữ nguyên 100% số liệu gốc.",
+    "formal": "Viết lại bằng giọng trang trọng, chuẩn mực hành chính; giữ nguyên ý, số liệu và độ dài.",
+    "simple": "Viết lại cho dễ hiểu, câu ngắn, từ thông dụng; giữ nguyên ý và số liệu.",
+    "fix": "Sửa các điểm bị cảnh báo: ý hoặc con số không có trong tài liệu thì bỏ hoặc sửa đúng theo tài liệu; phần còn lại giữ nguyên.",
     "custom": "Chỉnh sửa nội dung mục theo đúng yêu cầu cụ thể của người dùng, vẫn giữ tuyệt đối trung thực theo tài liệu gốc.",
 }
 
@@ -826,7 +1058,11 @@ async def rewrite_section(
     )
 
     mode_rule = _REWRITE_PROMPTS.get(mode, _REWRITE_PROMPTS["custom"])
-    evidence_block = _format_evidence_block(evidence) if evidence else "(Không có đoạn nguồn bổ sung)"
+    verified = verified_changes_block(all_chunks, f"{section_title} {custom_instruction} {current_content[:300]}")
+    room = evidence_budget_chars(provider, 1100) - min(len(current_content), 3000) - len(verified)
+    evidence_block, evidence = _fit_evidence(evidence, max(1500, room)) if evidence else ("(Không có đoạn nguồn bổ sung)", [])
+    if verified:
+        evidence_block = f"{verified}\n\n{evidence_block}"
 
     system = (
         f"Bạn là {agent['agent_name']} ({agent['agent_title_vi']}) thuộc đội 11 Agent của OrchestrIQ Studio.\n"
@@ -852,13 +1088,19 @@ async def rewrite_section(
         max_tokens=1100,
     )
     raw_content, raw_cites, missing_info = _extract_section_payload(parsed, fallback_raw)
+    if not raw_content.strip():
+        raise ValueError("EMPTY_SECTION")
     reviewed = _review_section(
         section_title=section_title,
         content=raw_content,
         raw_citations=raw_cites,
         missing_info=missing_info,
         evidence=evidence,
+        extra_text=f"{verified}\n{custom_instruction}",
     )
+    # chữ "Đủ căn cứ" chỉ hiện khi Reviewer đã đối chiếu, kể cả mục viết lại
+    reviewed, extra_tokens = await _llm_review(provider, system, user, reviewed, raw_cites, section_title, evidence, verified)
+    tokens += extra_tokens
 
     return (
         {
@@ -874,7 +1116,60 @@ async def rewrite_section(
     )
 
 
+async def check_section(provider: Any, pipeline: Any, *, section_title: str, content: str, template_id: str,
+                        details: dict[str, str] | None, all_chunks: list[SourceChunk], source_ids: list[str],
+                        ) -> tuple[dict[str, Any], list[SourceChunk]]:
+    """Kiểm chứng lại nội dung người dùng tự sửa. Không đổi một chữ nào; chỉ trả trạng thái, nguồn và cảnh báo."""
+    evidence = _retrieve_section_evidence(pipeline, query=f"{section_title}. {content[:600]}", all_chunks=all_chunks,
+                                          source_ids=source_ids, top_k=8)
+    given = details_block(template_id, details)
+    _block, evidence = _fit_evidence(evidence, evidence_budget_chars(provider, 500) - min(len(content), 4000))
+    reviewed = _review_section(content=content, raw_citations=[], missing_info=[], evidence=evidence, extra_text=given)
+    if reviewed["status"] != "NO_EVIDENCE" and reviewer_enabled(complex_request=True):
+        review = await review_answer(provider, content, "\n\n".join([given, *(c.text for c in evidence)]), RunMetrics())
+        if review["status"] == "ok" and review["unsupported"]:
+            reviewed["warnings"].append("Reviewer chưa thấy trong tài liệu: " + "; ".join(f"“{c}”" for c in review["unsupported"][:5]))
+            reviewed["status"] = "PARTIAL"
+        elif review["status"] not in ("ok", "skipped"):
+            reviewed["warnings"].append("Reviewer chưa đối chiếu được mục này; hãy tự kiểm tra với nguồn.")
+            reviewed["status"] = "PARTIAL"
+    reviewed.pop("content")
+    return reviewed, evidence
+
+
+_TEXT_PROMPTS = {
+    "shorten": "Rút gọn còn khoảng một nửa.", "expand": "Viết rõ hơn một chút, không thêm dữ kiện mới.",
+    "formal": "Viết lại trang trọng hơn.", "simple": "Viết lại dễ hiểu, câu ngắn.",
+}
+
+
+async def rewrite_text(provider: Any, *, text: str, mode: str, context: str, custom_instruction: str = "") -> dict[str, Any]:
+    """Viết lại đúng đoạn đang bôi đen. Con số mới (không có trong đoạn gốc và mục chứa nó) thì từ chối."""
+    rule = _TEXT_PROMPTS.get(mode) or custom_instruction.strip() or _TEXT_PROMPTS["simple"]
+    parsed, _raw, _ms, tokens = await _generate_json(
+        provider,
+        system=("Bạn biên tập văn bản tiếng Việt. Chỉ viết lại đúng đoạn được giao, giữ nguyên mọi số liệu, ngày, tên riêng, "
+                "không thêm dữ kiện, không thêm lời dẫn. Trả JSON {\"text\": \"...\"}."),
+        user=f"Yêu cầu: {rule}\n\nNgữ cảnh (không viết lại phần này):\n{context[:1500]}\n\nĐOẠN CẦN VIẾT LẠI:\n{text}",
+        schema={"type": "object", "properties": {"text": {"type": "string"}}, "required": ["text"], "additionalProperties": False},
+        max_tokens=700,
+    )
+    out = _strip_inline_chunk_tags(str((parsed or {}).get("text") or (parsed or {}).get("content") or "")).strip()
+    if not out:
+        raise ValueError("EMPTY_TEXT")
+    # nghiêm hơn unsupported_numbers (bỏ qua số nhỏ): đoạn viết lại không được có con số nào mới
+    known = set(re.findall(r"\d+", f"{text} {context} {custom_instruction}"))
+    added = [n for n in re.findall(r"\d+", out) if n not in known]
+    if added:
+        raise ValueError("NEW_NUMBERS: " + ", ".join(added[:4]))
+    return {"text": out, "total_tokens": tokens}
+
+
 __all__ = [
+    "COMPOSER_LENGTHS",
+    "check_section",
+    "pick_sources",
+    "rewrite_text",
     "COMPOSER_SPECIALISTS",
     "COMPOSER_TEMPLATES",
     "COMPOSER_TONES",

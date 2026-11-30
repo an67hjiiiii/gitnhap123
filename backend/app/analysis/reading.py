@@ -422,6 +422,8 @@ DOC_KINDS = {
     "bien_ban": "BIÊN BẢN",
     "thong_bao": "THÔNG BÁO",
     "bao_cao": "BÁO CÁO",
+    "quyet_dinh": "QUYẾT ĐỊNH",
+    "cong_van": "",  # công văn không ghi tên loại (Nghị định 30/2020)
     "tieu_luan": "TIỂU LUẬN / BÁO CÁO NGHIÊN CỨU",
     "de_cuong": "ĐỀ CƯƠNG NGHIÊN CỨU",
 }

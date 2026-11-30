@@ -295,7 +295,7 @@ class DocxTemplate(BaseModel):
     org: str = Field(default="", max_length=160)
     unit: str = Field(default="", max_length=160)
     place: str = Field(default="", max_length=80)
-    kind: Literal["to_trinh", "bien_ban", "thong_bao", "bao_cao", "tieu_luan", "de_cuong"] = "bao_cao"
+    kind: Literal["to_trinh", "bien_ban", "thong_bao", "bao_cao", "quyet_dinh", "cong_van", "tieu_luan", "de_cuong"] = "bao_cao"
     title: str = Field(default="", max_length=240)
     signer: str = Field(default="", max_length=120)
     advisor: str = Field(default="", max_length=120)

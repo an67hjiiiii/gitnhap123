@@ -1283,15 +1283,21 @@ export async function streamOfficeWorkSession(
 }
 
 // ---- Trang Soạn thảo AI đa tài liệu (11 Agent thật, NDJSON stream) ----
-export type ComposerTemplateId = 'briefing' | 'announcement' | 'comparison' | 'plan' | 'report' | 'compliance' | 'custom';
+export type ComposerTemplateId = 'briefing' | 'announcement' | 'comparison' | 'plan' | 'report' | 'compliance' | 'custom'
+  | 'official_letter' | 'decision' | 'minutes' | 'email' | 'proposal' | 'progress' | 'guide' | 'faq' | 'lesson';
+export type ComposerLayout = 'numbered' | 'letter';
+export type ComposerLength = 'short' | 'standard' | 'long';
 export type ComposerToneId = 'formal' | 'concise' | 'technical';
-export type ComposerRewriteMode = 'shorten' | 'expand' | 'table' | 'custom';
+export type ComposerRewriteMode = 'shorten' | 'expand' | 'table' | 'formal' | 'simple' | 'fix' | 'custom';
 
 export interface ComposerTemplate {
   id: ComposerTemplateId;
   name: string;
   short_desc: string;
-  docx_kind: 'to_trinh' | 'bien_ban' | 'thong_bao' | 'bao_cao';
+  docx_kind: string;
+  group: string;
+  layout: ComposerLayout;
+  fields: { key: string; label: string; hint: string }[];
   default_title: string;
   sections: { title: string; guidance: string }[];
 }
@@ -1359,7 +1365,12 @@ export type ComposerStreamEvent =
 export const getComposerTemplates = () =>
   call<{ templates: ComposerTemplate[]; tones: ComposerTone[]; specialists: ComposerSpecialist[] }>('/studio/composer/templates');
 
-export const suggestComposerOutline = (body: { source_ids: string[]; template_id: ComposerTemplateId; instruction?: string }) =>
+export const pickComposerSources = (body: { instruction: string; template_id: ComposerTemplateId }) => post<{ source_ids: string[] }>('/studio/composer/pick-sources', body);
+export const checkComposerSection = (body: { section_title: string; content: string; template_id: ComposerTemplateId; source_ids: string[]; details?: Record<string, string> }) =>
+  post<Pick<ComposerSectionResult, 'status' | 'citations' | 'sources' | 'missing_info' | 'warnings' | 'unsupported_numbers' | 'unsupported_articles' | 'evidence_chunks'>>('/studio/composer/check-section', body);
+export const rewriteComposerText = (body: { text: string; context: string; mode: 'shorten' | 'expand' | 'formal' | 'simple'; source_ids: string[] }) =>
+  post<{ text: string; total_tokens: number }>('/studio/composer/rewrite-text', body);
+export const suggestComposerOutline = (body: { source_ids: string[]; template_id: ComposerTemplateId; instruction?: string; length?: ComposerLength; details?: Record<string, string> }) =>
   post<{ title: string; template_id: ComposerTemplateId; docx_kind: string; sections: ComposerOutlineSection[]; latency_ms: number; total_tokens: number }>(
     '/studio/composer/outline',
     body,
@@ -1387,6 +1398,9 @@ export const addComposerSection = (body: {
   agent_id?: string;
   source_ids: string[];
   existing_titles?: string[];
+  section_id?: string;
+  length?: ComposerLength;
+  details?: Record<string, string>;
 }) => post<ComposerSectionResult>('/studio/composer/add-section', body);
 
 export async function streamComposerGenerate(
@@ -1397,6 +1411,8 @@ export async function streamComposerGenerate(
     instruction?: string;
     source_ids: string[];
     sections?: { id: string; title: string; guidance: string; agent_id?: string }[];
+    length?: ComposerLength;
+    details?: Record<string, string>;
   },
   onEvent: (ev: ComposerStreamEvent) => void,
   signal?: AbortSignal,
