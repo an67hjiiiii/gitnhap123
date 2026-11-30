@@ -1266,10 +1266,11 @@ def build_router(
         for c in store.chunks(None):
             by.setdefault(c.source_id, []).append(c.text)
         validity = domain_tools.document_validity([(sid, names.get(sid, sid), "\n\n".join(t)) for sid, t in by.items()])["documents"]
-        old = {d["source_id"] for d in validity if d["status"] == "REPLACED"}
+        newer = {o["source_id"]: n["source_id"] for o in validity for n in validity if o is not n and o.get("number") and o["number"] in n["replaces"]}
         out = {}
         for report_id, ids in rows:
-            missing, replaced = [x for x in ids if x not in names], [names[x] for x in ids if x in old]
+            # kết quả đã dùng cả bản thay thế (so sánh hai bản, rà hiệu lực cả kho) thì không phải kết quả cũ
+            missing, replaced = [x for x in ids if x not in names], [names[x] for x in ids if x in newer and newer[x] not in ids]
             if missing or replaced:
                 out[report_id] = {"missing": len(missing), "replaced": replaced}
         return out
