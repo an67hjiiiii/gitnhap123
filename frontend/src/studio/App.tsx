@@ -41,7 +41,6 @@ import './styles/studio-shell.css';
 import './components/brand-logo.css';
 import './styles/admin-portal.css';
 import { ResultsHub, HubTab } from './components/ResultsHub';
-import { OverviewActions } from './components/OverviewActions';
 import { orgNoteText } from './components/Header';
 // mỗi trang một gói mã, chỉ tải khi mở (AUD-09). CSS vẫn nạp sẵn ở trên theo thứ tự cũ để không đổi lớp đè kiểu dáng.
 const BenchmarkLab = lazy(() => import('./components/BenchmarkLab').then(m => ({ default: m.BenchmarkLab })));
@@ -219,8 +218,6 @@ function DashboardWorkspace({
   // Đội ngũ 11 Agent 3D tự động định tuyến đa ngành, không khóa bộ lọc theo gói Phần mềm cũ
   const isSoftware = false;
 
-  const overviewActions = React.useMemo(() => <OverviewActions recent={conversations} workspaceId={currentWorkspaceId} spaceId={inOrg ? String(currentWorkspaceId) : undefined}
-    onOpenConversation={id => { setActiveConversationId(id); setActiveTab('orchestration'); }} onGo={setActiveTab} />, [conversations, inOrg, currentWorkspaceId]);
   const refreshSequence = useRef(0);
   const selectedWorkspace = useRef(currentWorkspaceId);
   selectedWorkspace.current = currentWorkspaceId;
@@ -613,7 +610,8 @@ function DashboardWorkspace({
           remoteImportEnabled={health?.remote_import_enabled !== false}
           inOrg={inOrg} orgLevel={inOrg ? currentWs?.level : undefined} terms={inOrg ? orgTerms(currentWs) : undefined} />}
         {activeTab === 'organization' && <OrgView workspaceId={currentWorkspaceId} docs={documents} onOpenSpace={id => { void openSpace(id); }} onChanged={refreshState} onAsk={() => setActiveTab('orchestration')} />}
-        {activeTab === 'overview' && <OverviewView health={health} userName={user?.full_name} actions={overviewActions} />}
+        {activeTab === 'overview' && <OverviewView health={health} userName={user?.full_name} recent={conversations} docs={documents} spaceId={inOrg ? String(currentWorkspaceId) : undefined} onGo={setActiveTab}
+          onOpenConversation={id => { setActiveConversationId(id); setActiveTab('orchestration'); }} onAsk={q => { setActiveConversationId(null); setPrefill({ text: q, key: Date.now() }); setActiveTab('orchestration'); }} />}
         {activeTab === 'documents' && <DocumentProfileView key={`doc-${currentWorkspaceId}-${profileSource}`} docs={documents} initialSourceId={profileSource || undefined}
           onAsk={(q, sourceId, sourceName) => { setActiveConversationId(null); setPrefill({ text: q, key: Date.now(), sourceId, sourceName }); setActiveTab('orchestration'); }} />}
         {activeTab === 'library' && <LibraryView key={`lib-${libraryFind}`} initialFind={libraryFind} docs={documents} loading={health === null} workspaceId={currentWorkspaceId} onUploadFile={async f => { await handleUpload(f); }}
