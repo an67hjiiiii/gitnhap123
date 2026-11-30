@@ -49,5 +49,5 @@ def test_loi_nguoi_dung_khong_vao_loi_nhac_he_thong():
 
 @pytest.mark.skipif(not VIEW.is_file(), reason="không có mã giao diện (trong ảnh Docker backend)")
 def test_khoa_khop_trang_ky_nang():
-    keys = set(re.findall(r"^  '([a-z_]+:[a-z_]+)': \{ group", VIEW.read_text(encoding="utf-8"), re.M))
+    keys = set(re.findall(r"^  '([a-z_]+:[a-z_]+)': \{ name:", VIEW.read_text(encoding="utf-8"), re.M))
     assert keys == {k for k, _ in ss.CHOICES.values()} and len(keys) == 16
