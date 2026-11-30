@@ -16,12 +16,13 @@ import secrets
 from typing import Any, Callable, Literal
 
 import httpx
-from fastapi import APIRouter, File, HTTPException, Request, Response, UploadFile
+from fastapi import APIRouter, File, HTTPException, Query, Request, Response, UploadFile
 from app.core.rate_limit import SlidingLimiter
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import text
 
 from app.analysis.skill_suggest import suggest_skill
+from app.analysis.work_items import split_handled, work_items
 from app.analysis.skill_router import SKILLS, route_skill
 from app.research.registry import product_agent_pack
 from app.research.product_intents import is_library_question
@@ -42,7 +43,7 @@ from app.core.types import SourceChunk
 from app.providers.factory import get_provider
 
 ReportKind = Literal["traceability", "design", "security_review", "evaluation", "eval_set", "consistency", "doc_profile", "doc_compare", "mindmap", "req_quality",
-                     "criteria", "condition_check", "procedure", "composer", "answer", "compare"]
+                     "criteria", "condition_check", "procedure", "composer", "answer", "compare", "skill"]
 Domain = Literal["database", "api_architecture", "security"]
 PackName = Literal[tuple(PACKS)]  # type: ignore[valid-type]  # lĩnh vực của không gian; bỏ trống = Phần mềm
 MAX_PAYLOAD_BYTES = 2_000_000
@@ -173,6 +174,23 @@ class RouteBody(BaseModel):
     message: str = Field(min_length=1, max_length=4000)
     source_ids: list[str] | None = Field(default=None, max_length=200)
     skill: str | None = Field(default=None, max_length=32)  # người dùng gọi bằng "/": bỏ qua luật nhận ý định
+
+
+class WorkStateBody(BaseModel):
+    key: str = Field(pattern=r"^(replace|conflict|duplicate|quality):[\w:.-]{1,190}$", max_length=200)
+    state: Literal["done", "ignored", "open"]
+
+
+class ReportMeta(BaseModel):
+    title: str | None = Field(default=None, min_length=1, max_length=200)
+    pinned: bool | None = None
+
+    @field_validator("title")
+    @classmethod
+    def _not_blank(cls, v: str | None) -> str | None:
+        if v is not None and not v.strip():
+            raise ValueError("Tiêu đề không được để trống.")
+        return v
 
 
 class SuggestBody(BaseModel):
@@ -920,10 +938,8 @@ def build_router(
             headers={"Content-Disposition": 'attachment; filename="bao-cao.docx"'},
         )
 
-    @router.get("/library-quality")
-    def library_quality(request: Request, workspace_id: str | None = None) -> dict:
-        """Có workspace_id (thư mục cá nhân): chỉ xét tài liệu của không gian đó, kể cả khi dò trùng."""
-        user = current_user(request)
+    def _library(user: dict, workspace_id: str | None) -> tuple[dict, dict[str, list], dict[str, str], list[dict]]:
+        """(chất lượng, đoạn theo tài liệu, tên, hiệu lực) của kho đang mở; thư mục cá nhân thì chỉ xét tài liệu trong đó."""
         store = owner_pipeline(user).source_store
         inside = None
         if workspace_id:
@@ -950,7 +966,34 @@ def build_router(
                 newer = next((d["source_id"] for d in validity if it["number"] and it["number"] in d["replaces"]), None)
                 doc["issues"].append({"level": "medium", "code": "replaced", "message": f"{it['status_note']}.", "other_id": newer})
         out["with_issues"] = sum(bool(d["issues"]) for d in out["docs"])
-        return out
+        return out, by_source, names, validity
+
+    @router.get("/library-quality")
+    def library_quality(request: Request, workspace_id: str | None = None) -> dict:
+        """Có workspace_id (thư mục cá nhân): chỉ xét tài liệu của không gian đó, kể cả khi dò trùng."""
+        return _library(current_user(request), workspace_id)[0]
+
+    # ---------------- Việc cần xem xét: tính từ tình trạng thật của kho (analysis/work_items.py)
+    @router.get("/work-items")
+    def list_work_items(request: Request, workspace_id: str | None = None) -> dict:
+        user = current_user(request)
+        out, by_source, names, validity = _library(user, workspace_id)
+        with _db() as db:
+            states = dict(db.execute(text("SELECT item_key, state FROM studio_work_item_states WHERE owner_user_id = :o"), {"o": str(user["user_id"])}).all())
+        return split_handled(work_items(out, by_source, names, validity), states)
+
+    @router.put("/work-items/state")
+    def set_work_item_state(body: WorkStateBody, request: Request) -> dict:
+        owner = str(current_user(request)["user_id"])
+        with _db() as db:
+            if body.state == "open":
+                db.execute(text("DELETE FROM studio_work_item_states WHERE owner_user_id = :o AND item_key = :k"), {"o": owner, "k": body.key})
+            else:
+                db.execute(text("INSERT INTO studio_work_item_states (owner_user_id, item_key, state) VALUES (:o, :k, :s) "
+                                "ON CONFLICT (owner_user_id, item_key) DO UPDATE SET state = EXCLUDED.state, updated_at = now()"),
+                           {"o": owner, "k": body.key, "s": body.state})
+            db.commit()
+        return {"key": body.key, "state": body.state}
 
     @router.get("/admin/feedback")
     def admin_feedback(request: Request, limit: int = 200) -> dict:
@@ -1188,15 +1231,60 @@ def build_router(
         }
 
     # ---------------- Báo cáo đã lưu
+    def _report_sources(payload: str) -> str:
+        return json.dumps(sorted(set(re.findall(r"src_[0-9a-f]{16}", payload))))
+
     @router.get("/reports")
-    def list_reports(request: Request, kind: str | None = None) -> list[dict]:
+    def list_reports(request: Request, kind: str | None = None, q: str | None = Query(default=None, max_length=200),
+                     offset: int = Query(default=0, ge=0)) -> list[dict]:
+        """Ghim trước, mới trước; mỗi lần 100. q: tìm trong tiêu đề VÀ nội dung (không phân biệt hoa thường)."""
         owner = str(current_user(request)["user_id"])
+        like = "%" + re.sub(r"([\\%_])", r"\\\1", q.strip()) + "%" if q and q.strip() else None
         with _db() as db:
             rows = db.execute(text(
-                "SELECT report_id, workspace_id, kind, title, created_at, updated_at FROM studio_reports "
-                "WHERE owner_user_id = :o AND (CAST(:k AS TEXT) IS NULL OR kind = :k) ORDER BY created_at DESC LIMIT 100"),
-                {"o": owner, "k": kind}).mappings().all()
+                "SELECT report_id, workspace_id, kind, title, pinned, payload->>'tool' AS tool, created_at, updated_at FROM studio_reports "
+                "WHERE owner_user_id = :o AND (CAST(:k AS TEXT) IS NULL OR kind = :k) "
+                "AND (CAST(:q AS TEXT) IS NULL OR title ILIKE :q OR payload::text ILIKE :q) "
+                "ORDER BY pinned DESC, updated_at DESC, report_id LIMIT 100 OFFSET :f"),
+                {"o": owner, "k": kind, "q": like, "f": offset}).mappings().all()
         return [{**dict(r), "created_at": r["created_at"].isoformat(), "updated_at": r["updated_at"].isoformat()} for r in rows]
+
+    @router.get("/reports-stale")
+    def stale_reports(request: Request) -> dict:
+        """Kết quả có nguồn đã bị xóa hoặc đã có bản thay thế. Chỉ xét ở không gian cá nhân (nơi kết quả được lưu)."""
+        user = current_user(request)
+        if user.get("space_id"):
+            return {}
+        with _db() as db:
+            rows = db.execute(text("SELECT report_id, source_ids FROM studio_reports WHERE owner_user_id = :o AND source_ids <> '[]'::jsonb"),
+                              {"o": str(user["user_id"])}).all()
+        if not rows:
+            return {}
+        store = owner_pipeline(user).source_store
+        names = {x["source_id"]: x["source_name"] for x in store.list_sources()}
+        by: dict[str, list[str]] = {}
+        for c in store.chunks(None):
+            by.setdefault(c.source_id, []).append(c.text)
+        validity = domain_tools.document_validity([(sid, names.get(sid, sid), "\n\n".join(t)) for sid, t in by.items()])["documents"]
+        old = {d["source_id"] for d in validity if d["status"] == "REPLACED"}
+        out = {}
+        for report_id, ids in rows:
+            missing, replaced = [x for x in ids if x not in names], [names[x] for x in ids if x in old]
+            if missing or replaced:
+                out[report_id] = {"missing": len(missing), "replaced": replaced}
+        return out
+
+    @router.patch("/reports/{report_id}/meta")
+    def report_meta(report_id: str, body: ReportMeta, request: Request) -> dict:
+        """Đổi tên, ghim; không đụng nội dung nên không đổi ngày cập nhật."""
+        owner = str(current_user(request)["user_id"])
+        with _db() as db:
+            n = db.execute(text("UPDATE studio_reports SET title = COALESCE(:t, title), pinned = COALESCE(:p, pinned) WHERE report_id = :r AND owner_user_id = :o"),
+                           {"t": body.title.strip() if body.title else None, "p": body.pinned, "r": report_id, "o": owner}).rowcount
+            db.commit()
+        if not n:
+            raise HTTPException(404, "Không tìm thấy báo cáo.")
+        return {"report_id": report_id}
 
     @router.post("/reports")
     def save_report(body: ReportBody, request: Request) -> dict:
@@ -1214,9 +1302,9 @@ def build_router(
             if body.workspace_id and db.execute(text("SELECT 1 FROM studio_workspaces WHERE workspace_id = :w AND owner_user_id = :o"),
                                                 {"w": body.workspace_id, "o": owner}).scalar() is None:
                 raise HTTPException(404, "Không tìm thấy không gian làm việc.")
-            db.execute(text("INSERT INTO studio_reports (report_id, owner_user_id, workspace_id, kind, title, payload) "
-                            "VALUES (:r, :o, :w, :k, :t, CAST(:p AS JSONB))"),
-                       {"r": report_id, "o": owner, "w": body.workspace_id, "k": body.kind, "t": body.title.strip(), "p": payload})
+            db.execute(text("INSERT INTO studio_reports (report_id, owner_user_id, workspace_id, kind, title, payload, source_ids) "
+                            "VALUES (:r, :o, :w, :k, :t, CAST(:p AS JSONB), CAST(:s AS JSONB))"),
+                       {"r": report_id, "o": owner, "w": body.workspace_id, "k": body.kind, "t": body.title.strip(), "p": payload, "s": _report_sources(payload)})
             db.commit()
         return {"report_id": report_id}
 
@@ -1239,9 +1327,9 @@ def build_router(
         if len(payload.encode("utf-8")) > MAX_PAYLOAD_BYTES:
             raise HTTPException(413, "Báo cáo quá lớn để lưu.")
         with _db() as db:
-            updated = db.execute(text("UPDATE studio_reports SET payload = CAST(:p AS JSONB), title = COALESCE(:t, title), updated_at = now() "
+            updated = db.execute(text("UPDATE studio_reports SET payload = CAST(:p AS JSONB), source_ids = CAST(:s AS JSONB), title = COALESCE(:t, title), updated_at = now() "
                                       "WHERE report_id = :r AND owner_user_id = :o"),
-                                 {"p": payload, "t": body.title.strip() if body.title else None, "r": report_id, "o": owner}).rowcount
+                                 {"p": payload, "s": _report_sources(payload), "t": body.title.strip() if body.title else None, "r": report_id, "o": owner}).rowcount
             db.commit()
         if not updated:
             raise HTTPException(404, "Không tìm thấy báo cáo.")

@@ -14,6 +14,7 @@ UI = Path(__file__).resolve().parents[2] / "frontend/src/studio/components"
 def test_moi_loai_giao_dien_luu_deu_duoc_nhan():
     used = set()
     for f in UI.rglob("*.tsx"):
-        used |= set(re.findall(r"saveReport\(\{\s*kind:\s*'(\w+)'", f.read_text(encoding="utf-8")))
-    assert {"answer", "compare", "doc_profile"} <= used
+        text = f.read_text(encoding="utf-8")
+        used |= set(re.findall(r"saveReport\(\{\s*kind:\s*'(\w+)'", text)) | set(re.findall(r"useRun\(\{[^}]*?\bkind: '(\w+)'", text))
+    assert {"answer", "compare", "doc_profile", "design", "req_quality"} <= used
     assert used <= set(get_args(ReportKind))

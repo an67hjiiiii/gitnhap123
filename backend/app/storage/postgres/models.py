@@ -7,6 +7,7 @@ from sqlalchemy import (
     JSON,
     BigInteger,
     Boolean,
+    false,
     CheckConstraint,
     DateTime,
     ForeignKey,
@@ -790,8 +791,22 @@ class StudioReportRecord(Base):
     kind: Mapped[str] = mapped_column(String(32), nullable=False)
     title: Mapped[str] = mapped_column(String(200), nullable=False)
     payload: Mapped[dict[str, Any]] = mapped_column(JSON().with_variant(postgresql.JSONB(), "postgresql"), nullable=False)
+    pinned: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=false())
+    source_ids: Mapped[list[str]] = mapped_column(JSON().with_variant(postgresql.JSONB(), "postgresql"), nullable=False, default=list, server_default="[]")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now())
+
+
+class WorkItemStateRecord(Base):
+    """Người dùng đánh dấu một việc cần xem xét là đã xử lý hoặc bỏ qua (khóa việc: analysis/work_items.py)."""
+
+    __tablename__ = "studio_work_item_states"
+    __table_args__ = (CheckConstraint("state IN ('done', 'ignored')", name="ck_work_item_state"),)
+
+    owner_user_id: Mapped[str] = mapped_column(String(64), ForeignKey("users.user_id", ondelete="CASCADE"), primary_key=True)
+    item_key: Mapped[str] = mapped_column(String(200), primary_key=True)
+    state: Mapped[str] = mapped_column(String(8), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
 
 
 class StudioFeedbackRecord(Base):
