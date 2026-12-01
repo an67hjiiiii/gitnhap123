@@ -62,7 +62,10 @@ export function AgentOrchestratorCanvas({
             latestPos.current = moved;
             for (const a of moved) {
               const node = labelRefs.current.get(a.id);
-              if (node) node.style.transform = place(a);
+              if (node) {
+                const transform = place(a);
+                if (node.style.transform !== transform) node.style.transform = transform;
+              }
             }
           },
           onFirstFrame: () => setReady(true),
@@ -72,7 +75,10 @@ export function AgentOrchestratorCanvas({
             latestBadgePos.current = moved;
             for (const b of moved) {
               const node = flowBadgeRefs.current.get(b.key);
-              if (node) node.style.transform = `translate3d(${Math.round(b.x)}px, ${Math.round(b.y)}px, 0) translate(-50%, -50%)`;
+              if (node) {
+                const transform = `translate3d(${Math.round(b.x)}px, ${Math.round(b.y)}px, 0) translate(-50%, -50%)`;
+                if (node.style.transform !== transform) node.style.transform = transform;
+              }
             }
           },
           onFlowLogsUpdated,
@@ -120,7 +126,7 @@ export function AgentOrchestratorCanvas({
   };
 
   return (
-    <div className="relative h-full w-full overflow-hidden bg-[#f3efe9]">
+    <div className="relative h-full w-full overflow-hidden bg-[#eaf2fc]">
       <div ref={containerRef} className="h-full w-full" />
 
       {failed && (

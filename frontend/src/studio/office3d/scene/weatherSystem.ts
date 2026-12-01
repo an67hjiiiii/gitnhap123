@@ -32,7 +32,7 @@ interface WeatherPalette {
 
 const WEATHER_PALETTES: Record<WeatherMode, WeatherPalette> = {
   sunny: {
-    indoorBg: 0xe6dfd3,
+    indoorBg: 0xeaf2fc,
     bg: 0xcbe0f2,
     indoorFogDensity: 0.0064,
     fogDensity: 0.0011,

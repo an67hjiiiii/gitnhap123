@@ -745,3 +745,42 @@
 .og-secret-act{display:inline-flex;align-items:center;gap:4px;font-size:12px;font-weight:700;padding:3px 8px;border-radius:999px}
 .og-secret-act.is-view{background:#eef4fd;color:#1d5fc4}.og-secret-act.is-ask{background:#fff4e2;color:#94570c}
 @media (max-width:767px){.og-secret-list li{grid-template-columns:auto 1fr}.og-secret-doc,.og-secret-list time{grid-column:2}}
+
+/* Chế độ tối: giữ nền và độ tương phản đồng bộ với token của Studio. */
+.st-app[data-theme="dark"] .og-home-hero {
+  color: var(--ink);
+  background:
+    radial-gradient(520px 320px at 80% 55%, rgba(180, 130, 85, .12), transparent 70%),
+    radial-gradient(480px 340px at 0% 0%, rgba(77, 133, 213, .14), transparent 70%),
+    var(--surface);
+  box-shadow: inset 0 0 0 1px var(--line), 0 20px 44px -30px rgba(0, 0, 0, .5);
+}
+.st-app[data-theme="dark"] .og-home-copy h1 { color: var(--ink); }
+.st-app[data-theme="dark"] .og-home-copy > p { color: var(--text); }
+.st-app[data-theme="dark"] .og-join {
+  background: var(--glass-strong);
+  border-color: var(--line);
+  color: var(--muted);
+}
+.st-app[data-theme="dark"] .og-join:focus-within {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+.st-app[data-theme="dark"] .og-join input,
+.st-app[data-theme="dark"] .og-join input:focus { color: var(--ink); }
+.st-app[data-theme="dark"] .og-join input::placeholder { color: var(--muted); opacity: 1; }
+.st-app[data-theme="dark"] .og-home-acts .btn-ghost {
+  background: var(--glass-strong);
+  color: var(--ink);
+}
+.st-app[data-theme="dark"] .og-org-stats {
+  background: color-mix(in srgb, var(--tint) 8%, var(--surface));
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+.st-app[data-theme="dark"] .og-org-stats > span { color: var(--text); }
+.st-app[data-theme="dark"] .og-org-stats > span + span { border-left-color: var(--line); }
+.st-app[data-theme="dark"] .og-org-now {
+  background: var(--glass-strong);
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+.st-app[data-theme="dark"] .og-org-now.is-wait { color: #fbbf24; }

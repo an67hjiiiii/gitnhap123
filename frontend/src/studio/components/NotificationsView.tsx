@@ -113,7 +113,7 @@ export const NotificationsView: React.FC<{ workspaces: Workspace[]; onGo: (tab: 
         {loading && !items.length ? <div className="ib-sk" role="status" aria-label="Đang tải thông báo">{[0, 1, 2, 3, 4].map(i => <i key={i} />)}</div>
           : !rows.length ? <div className="ib-none"><span className="lx-tile" style={hue('blue')} aria-hidden="true"><Bell size={30} strokeWidth={1.5} /></span><b>{filter === 'unread' ? 'Bạn đã xem hết' : day ? 'Ngày này không có thông báo' : 'Chưa có thông báo'}</b><p>{filter === 'unread' ? 'Có gì mới sẽ hiện ở đây.' : day ? 'Chọn ngày khác hoặc bỏ lọc ngày.' : 'Lời mời, tài liệu mới và hoạt động của bạn sẽ hiện ở đây.'}</p></div>
             : groups.map(([d, list]) => <section key={key(d)} className="ib-d"><h2>{dayName(d)}</h2><ul>{list.map(it => { const many = it.more.length > 0, all = [it, ...it.more], files = all.filter(x => x.sub && FILE.test(x.sub)), ex = open.has(it.id);
-              return <li key={it.id} className={`${it.unread ? 'is-new' : ''}${it.go === 'consistency' ? ' is-warn' : ''}${ex ? ' is-open' : ''}`}>
+              return <li key={it.id} className={`${it.unread ? 'is-new' : ''}${it.go === 'consistency' ? ' is-warn' : ''}${it.bad ? ' is-bad' : ''}${ex ? ' is-open' : ''}`}>
                 <time dateTime={it.at.toISOString()}>{hm.format(it.at)}</time><span className="lx-tile" style={hue(it.tone)} aria-hidden="true"><it.Icon size={18} /></span>
                 <div><b>{it.title}{many && <em>{all.length} lần</em>}</b>
                   {!many && it.sub && <small>{FILE.test(it.sub) && <FileIcon name={it.sub} size={18} />}<span title={it.sub}>{it.sub}</span></small>}
@@ -122,7 +122,7 @@ export const NotificationsView: React.FC<{ workspaces: Workspace[]; onGo: (tab: 
                   {it.invite && inviteBtns(it)}</div>
                 {it.unread && <strong>Mới</strong>}
                 {many ? <button type="button" className="ib-ic" aria-expanded={ex} aria-label={ex ? 'Thu gọn' : `Xem ${all.length} mục`} onClick={() => setOpen(s => { const x = new Set(s); if (!x.delete(it.id)) x.add(it.id); return x; })}><ChevronDown size={18} /></button>
-                  : it.go && <button type="button" className={`ib-b${it.go === 'consistency' ? ' is-warn' : ''}`} onClick={() => onGo(it.go!)}>{it.go === 'consistency' ? 'Kiểm tra' : 'Mở'}</button>}
+                  : it.go && <button type="button" className="ib-b" onClick={() => onGo(it.go!)}>{it.go === 'consistency' ? 'Kiểm tra' : 'Mở'}</button>}
               </li>; })}</ul></section>)}
         {rows.length > PAGE && <nav className="ib-pg" aria-label="Trang thông báo"><span>{(cur - 1) * PAGE + 1} đến {Math.min(cur * PAGE, rows.length)} trong {rows.length}</span><div><button type="button" disabled={cur === 1} onClick={() => goPage(cur - 1)} aria-label="Trang trước"><ChevronLeft size={18} /></button>{pages(cur, total).map((x, i) => x ? <button key={x} type="button" aria-current={x === cur ? 'page' : undefined} onClick={() => goPage(x)}>{x}</button> : <i key={`g${i}`}>…</i>)}<button type="button" disabled={cur === total} onClick={() => goPage(cur + 1)} aria-label="Trang sau"><ChevronRight size={18} /></button></div></nav>}
       </section>

@@ -1,6 +1,6 @@
 import { FileIcon } from './FileIcon';
 import React, { useRef, useState, useMemo } from 'react';
-import { Plus, MoreHorizontal, Search, Sparkles, Zap, Trash2, Eye, FileText, Database, FileSpreadsheet, FileCode, Lock, UploadCloud, Globe, UsersRound, ShieldCheck, ShieldAlert, FilePen, ChevronDown, Check } from 'lucide-react';
+import { Plus, MoreHorizontal, Search, Zap, Trash2, Eye, FileText, Database, FileSpreadsheet, FileCode, Lock, UploadCloud, Globe, UsersRound, ShieldCheck, ShieldAlert, FilePen, ChevronDown, Check } from 'lucide-react';
 import { DocumentInfo, User } from '../types';
 import { useDismiss } from './Header';
 import { ClassBadge } from './OrgView';
@@ -12,7 +12,6 @@ interface LeftPanelProps {
   documents: DocumentInfo[];
   onUpload: (file: File, publish?: { classification: Classification }) => Promise<void>;
   onClear: () => Promise<void>;
-  onSeedDocs: () => Promise<void>;
   onInspectDocument?: (doc: DocumentInfo) => void;
   onOpenPlayground?: () => void;
   onDeleteDocument?: (docId: number) => Promise<void>;
@@ -51,7 +50,7 @@ function domainOf(doc: DocumentInfo): Exclude<Domain, 'all'> | null {
 
 // Kho tri thức hiển thị như một mục trong thanh bên.
 export const LeftPanel: React.FC<LeftPanelProps> = ({
-  documents, onUpload, onClear, onSeedDocs, onInspectDocument, onOpenPlayground, onDeleteDocument, isUploading, totalChunks, user, orgLevel, terms, spaceId, softwareFilter = true,
+  documents, onUpload, onClear, onInspectDocument, onOpenPlayground, onDeleteDocument, isUploading, totalChunks, user, orgLevel, terms, spaceId, softwareFilter = true,
 }) => {
   // Mỗi người chỉ thấy và xóa được tài liệu của chính mình (máy chủ kiểm tra quyền sở hữu).
   const canDelete = !!user;
@@ -157,7 +156,6 @@ export const LeftPanel: React.FC<LeftPanelProps> = ({
           {menuOpen && (
             <div className="pop is-right" role="menu">
               {onOpenPlayground && <button role="menuitem" className="pop-item" onClick={() => { setMenuOpen(false); onOpenPlayground(); }}><Zap size={15} />Thử truy xuất</button>}
-              <button role="menuitem" className="pop-item" onClick={() => { setMenuOpen(false); void onSeedDocs(); }}><Sparkles size={15} />Nạp tài liệu mẫu</button>
               {documents.length > 0 && (canDelete
                 ? <button role="menuitem" className="pop-item is-danger" onClick={() => { setMenuOpen(false); void onClear(); }}><Trash2 size={15} />Xóa toàn bộ tài liệu</button>
                 : <span className="pop-item is-off" title="Chỉ Trưởng nhóm hoặc Quản trị viên được xóa"><Lock size={15} />Xóa toàn bộ (không có quyền)</span>)}
@@ -208,9 +206,15 @@ export const LeftPanel: React.FC<LeftPanelProps> = ({
       <div className="kb-list">
         {documents.length === 0 ? (
           <div className="kb-empty-c">
-            <span className="kb-empty-ico"><UploadCloud size={16} /></span>
-            <span className="kb-empty-t"><b>Chưa có tài liệu</b>
-              <span><button type="button" onClick={() => fileInputRef.current?.click()}>Tải lên</button> · <button type="button" onClick={() => void onSeedDocs()}>Dùng bộ mẫu</button></span></span>
+            <span className="kb-empty-ico" aria-hidden="true"><UploadCloud size={20} /></span>
+            <div className="kb-empty-t">
+              <b>Thêm tài liệu đầu tiên</b>
+              <span>Để AI trả lời từ nguồn của bạn</span>
+            </div>
+            <button type="button" className="kb-empty-upload" disabled={isUploading} onClick={() => fileInputRef.current?.click()}>
+              <Plus size={15} aria-hidden="true" />{isUploading ? 'Đang tải lên…' : 'Tải tài liệu lên'}
+            </button>
+            <span className="kb-empty-hint">Hoặc kéo thả tệp vào đây</span>
           </div>
         ) : docs.length === 0 ? <p className="kb-none">Không có tài liệu khớp.</p> : docs.map((doc, idx) => {
           const d = domainOf(doc);

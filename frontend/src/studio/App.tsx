@@ -579,7 +579,7 @@ function DashboardWorkspace({
         onOpenAdmin={user?.role === 'admin' ? () => switchPortal('admin') : undefined}
         docCount={documents.length}
         chunkCount={totalChunks}
-        bottom={user ? <div className="sb-kbx"><LeftPanel documents={documents} onUpload={handleUpload} onClear={handleClearDocs} onSeedDocs={handleSeedDocs} onInspectDocument={handleInspectDocument}
+        bottom={user ? <div className="sb-kbx"><LeftPanel documents={documents} onUpload={handleUpload} onClear={handleClearDocs} onInspectDocument={handleInspectDocument}
             onOpenPlayground={() => handleOpenPlayground()} onDeleteDocument={handleDeleteSingleDoc} isUploading={isUploading} totalChunks={totalChunks} user={user}
             orgLevel={inOrg ? currentWs?.level : undefined} terms={inOrg ? orgTerms(currentWs) : undefined} softwareFilter={isSoftware} spaceId={inOrg ? String(currentWorkspaceId) : undefined} /></div> : undefined}
       />
@@ -689,9 +689,10 @@ function AppContent() {
   const needsSession = pathname.startsWith('/studio');
 
   const [user, setUser] = useState<User | null>(null);
-  const [sessionLoading, setSessionLoading] = useState(needsSession);
+  const [sessionLoading, setSessionLoading] = useState(true); // còn true cho tới lần kiểm tra đầu: vào từ landing không bị đẩy nhầm sang đăng nhập
   useEffect(() => {
-    if (!needsSession || user) {
+    if (!needsSession) return;
+    if (user) {
       setSessionLoading(false);
       return;
     }

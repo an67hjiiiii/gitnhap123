@@ -370,8 +370,8 @@ export class Office3DEngine implements Studio3DController {
     container.appendChild(this.renderer.domElement);
 
     this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color(0xe6dfd3);
-    this.scene.fog = new THREE.FogExp2(0xe6dfd3, 0.0064);
+    this.scene.background = new THREE.Color(0xeaf2fc);
+    this.scene.fog = new THREE.FogExp2(0xeaf2fc, 0.0064);
 
     // Wide far plane (680m) so zooming out to orbit DTU Hòa Khánh Nam, Stadium & Đà Nẵng mountains stays crisp!
     this.camera = new THREE.PerspectiveCamera(40, width / height, 0.5, 680);

@@ -32,7 +32,7 @@ import type {
 } from './types';
 
 const WEATHER_BG_CLASS: Record<WeatherMode, string> = {
-  sunny: 'bg-[#e6dfd3]',
+  sunny: 'bg-[#eaf2fc]',
   sunset: 'bg-[#d9b39a]',
   night: 'bg-[#0b1326]',
   storm: 'bg-[#1a2636]',
@@ -742,7 +742,7 @@ export default function OfficeView({
     <div
       ref={pageRef}
       data-quality={quality.level}
-      className={`office3d-page relative flex overflow-hidden text-stone-900 select-none transition-colors duration-700 ${WEATHER_BG_CLASS[weather]}${isLive ? ' is-live-office' : ''}${isNarrow ? ' is-narrow' : ''}${showSideChat ? ' has-side-chat' : ''}${showFullTabChat ? ' is-chat-tab' : ''}`}
+      className={`office3d-page relative flex overflow-hidden text-slate-900 select-none transition-colors duration-700 ${WEATHER_BG_CLASS[weather]}${isLive ? ' is-live-office' : ''}${isNarrow ? ' is-narrow' : ''}${showSideChat ? ' has-side-chat' : ''}${showFullTabChat ? ' is-chat-tab' : ''}`}
     >
       {/* Thanh chuyển đổi thống nhất cho bảng hẹp */}
       {hasInteractiveFeed && isNarrow && (
