@@ -1,0 +1,98 @@
+/* Mục "Xem từng bước": nền mực chuyển sáng; văn phòng 3D ở giữa, trao đổi bên trái, kết quả bên phải. Không khung, một màu nhấn.
+   Vào mục: tiêu đề trồi lên từng dòng, văn phòng nở ra, hai bên trượt vào từ phía mình (một lần, lớp .is-in). */
+.od{--pad:clamp(20px,4vw,72px);position:relative;color:var(--ink);padding:240px var(--pad) 110px;
+  background:linear-gradient(var(--night),#1a2c42 60px,rgba(169,185,203,.85) 170px,rgba(245,247,250,0) 260px),radial-gradient(ellipse at 50% 58%,#dbe9f9 0%,transparent 55%),var(--bg)}
+.od + .wk{padding-top:120px;background:var(--bg)}
+/* Vệt sáng nền nằm ở lớp riêng, mờ dần về mép trên/dưới: ranh giới với phần kề không lộ đường cắt ngang. */
+.od{isolation:isolate;background:linear-gradient(var(--night),#1a2c42 60px,rgba(169,185,203,.85) 170px,rgba(245,247,250,0) 260px),var(--bg)}
+.od + .wk{position:relative;isolation:isolate}
+.od::before,.od + .wk::before{content:'';position:absolute;inset:0;z-index:-1;pointer-events:none;-webkit-mask-image:linear-gradient(transparent,#000 320px,#000 calc(100% - 320px),transparent);mask-image:linear-gradient(transparent,#000 320px,#000 calc(100% - 320px),transparent)}
+.od::before{background:radial-gradient(ellipse at 50% 58%,#dbe9f9 0%,transparent 55%)}
+.od + .wk::before{background:radial-gradient(ellipse at 10% 32%,#dfedfb 0%,transparent 48%),radial-gradient(ellipse at 90% 70%,#e3f3fa 0%,transparent 45%)}
+
+.od-head{max-width:900px;margin:0 auto 52px;text-align:center}
+.lp .od-head h2{margin:0;font-family:var(--display);font-size:clamp(38px,4.8vw,72px);font-weight:700;line-height:1.08;letter-spacing:-.04em;color:var(--ink)}
+.od-head h2 span{display:block;overflow:hidden;padding-bottom:.06em}
+.od-head h2 span>i{display:block;font-style:normal}
+.od-head h2 span+span>i{color:var(--blue)}
+.lp .od-head p{margin:20px auto 0;max-width:50ch;font-size:18px;line-height:1.65;color:#33465a}
+
+.od-main{max-width:1440px;margin:0 auto;display:grid;grid-template-columns:minmax(240px,310px) minmax(0,1fr) minmax(240px,310px);gap:clamp(24px,3vw,52px);align-items:start}
+
+/* Giữa: văn phòng */
+.od-stage{display:grid;justify-items:center;gap:20px}
+.od-room{position:relative;width:100%;aspect-ratio:1600/1016;border-radius:24px;overflow:hidden;background:#e9eef4;box-shadow:0 1px 0 #d3deea,0 40px 70px -36px rgba(15,29,43,.45)}
+.od-room>img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+.od-3d{position:absolute;inset:0;opacity:0;transition:opacity .8s ease}
+.od-3d.is-shown{opacity:1}
+.od-3d-canvas{position:absolute;inset:0}
+.od-3d-canvas canvas{display:block}
+.od-bubble{display:none}
+.od-steps{list-style:none;margin:0;padding:0;width:min(100%,640px);display:grid;grid-template-columns:repeat(5,1fr);gap:8px}
+.od-steps li{font-size:13px;line-height:1.2;color:#7f93aa;text-align:center;font-weight:600}
+.od-steps li::before{content:"";display:block;height:4px;border-radius:4px;background:#d3deea;margin-bottom:8px;transition:background .4s}
+.od-steps .is-done{color:#33465a}.od-steps .is-done::before{background:var(--blue)}
+.od-steps .is-now{color:var(--ink);font-weight:800}.od-steps .is-now::before{background:var(--blue);animation:od-pulse 1.2s ease-in-out infinite}
+@keyframes od-pulse{50%{opacity:.4}}
+
+.od-side{display:flex;flex-direction:column;min-height:0;padding-top:4px}
+
+/* Vào mục */
+.od-head h2 span>i,.od-head p,.od-room,.od-steps,.od-chat,.od-result{transition:transform 1s cubic-bezier(.2,.8,.2,1),opacity .9s ease,clip-path 1.1s cubic-bezier(.65,0,.35,1)}
+.od:not(.is-in) .od-head h2 span>i{transform:translateY(105%)}
+.od:not(.is-in) .od-head p{opacity:0;transform:translateY(16px)}
+.od:not(.is-in) .od-room{transform:scale(.9);opacity:0;clip-path:inset(12% 12% round 24px)}
+.od:not(.is-in) .od-steps{opacity:0}
+.od:not(.is-in) .od-chat{opacity:0;transform:translateX(-40px)}
+.od:not(.is-in) .od-result{opacity:0;transform:translateX(40px)}
+.od-head h2 span+span>i{transition-delay:.08s}
+.od-head p{transition-delay:.2s}
+.od-room{transition-delay:.25s;clip-path:inset(0 0 round 24px)}
+.od-steps{transition-delay:.6s}
+.od-chat,.od-result{transition-delay:.5s}
+.lp .od-cap{margin:0 0 16px;font-size:13px;font-weight:800;letter-spacing:.02em;color:var(--blue)}
+
+.od-chat{position:relative}
+.od-feed{flex:1;max-height:440px;overflow:auto;display:flex;flex-direction:column;gap:14px;scrollbar-width:none;mask-image:linear-gradient(transparent,#000 36px)}
+.od-feed::-webkit-scrollbar{display:none}
+.od-msg{display:grid;grid-template-columns:26px 1fr;gap:10px;align-items:start;animation:od-in .4s ease both}
+.od-msg:first-child{margin-top:24px}
+.od-msg img{width:26px;height:auto}
+.od-msg b{font-size:13px;font-weight:800;color:var(--ink)}
+.od-msg em{font-style:normal;font-weight:500;color:#7f93aa}
+.lp .od-msg p{margin:3px 0 0;font-size:15px;line-height:1.5;color:#1f3347}
+.od-typing{display:flex;gap:4px;padding:2px 0 2px 36px}
+.od-typing i{width:6px;height:6px;border-radius:50%;background:#9fb2c7;animation:od-dot 1s ease-in-out infinite}
+.od-typing i:nth-child(2){animation-delay:.15s}.od-typing i:nth-child(3){animation-delay:.3s}
+@keyframes od-dot{50%{transform:translateY(-3px);opacity:.5}}
+@keyframes od-in{from{opacity:0;transform:translateY(8px)}}
+
+.od-result{gap:14px}
+.lp .od-result .od-cap{margin:0}
+.lp .od-q{margin:0;font-family:var(--display);font-size:24px;font-weight:700;line-height:1.3;letter-spacing:-.01em;color:var(--ink)}
+.od-plan{list-style:none;margin:0;padding:0;display:grid;gap:8px}
+.od-plan li{display:flex;align-items:center;gap:9px;font-size:15px;font-weight:500;color:#1f3347;transition:opacity .3s}
+.od-plan li::before{content:"";flex:none;width:15px;height:15px;border-radius:50%;border:1.5px solid #b7c6d6}
+.od-plan .is-wait{opacity:.35}
+.od-plan .is-now::before{border-color:var(--blue);border-top-color:transparent;animation:od-spin .9s linear infinite}
+.od-plan .is-done::before{border-color:var(--blue);background:var(--blue) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 14 14'%3E%3Cpath d='M3.5 7.2l2.3 2.3 4.7-4.9' fill='none' stroke='%23fff' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center/100% no-repeat}
+@keyframes od-spin{to{transform:rotate(360deg)}}
+.lp .od-wait{margin:4px 0 0;font-size:14px;color:#7f93aa}
+.od-out{padding-top:14px;border-top:1px solid #d3deea;animation:od-in .45s ease both}
+.lp .od-out p{margin:0 0 12px;font-size:16px;font-weight:500;line-height:1.6;color:var(--ink)}
+.od-out sup{color:var(--blue);font-weight:700;margin-left:1px}
+.lp .od-src{margin:0;font-weight:600;padding-left:18px;list-style:decimal;display:grid;gap:4px;font-size:13px;color:#33465a}
+.od-src li::marker{color:var(--blue);font-weight:700}
+.lp .od-note{max-width:1440px;margin:28px auto 0;text-align:center;font-size:13px;color:#7f93aa}
+.od button:focus-visible{outline:2px solid var(--blue);outline-offset:3px}
+
+@media(max-width:1023px){
+ .od{padding:190px var(--pad) 84px}
+ .od-head{margin-bottom:36px}
+ .od-main{grid-template-columns:1fr;gap:36px}
+ .od-stage{order:-1}
+ .od-feed{max-height:340px}
+ .od-steps li{font-size:10.5px;white-space:nowrap;letter-spacing:-.01em}
+ .od:not(.is-in) .od-chat,.od:not(.is-in) .od-result{transform:translateY(24px)}
+}
+@media(prefers-reduced-motion:reduce){.od-msg,.od-out{animation:none}.od-typing i,.od-steps .is-now::before,.od-plan .is-now::before{animation:none}.od *{transition:none!important}.od:not(.is-in) *{transform:none!important;opacity:1!important;clip-path:none!important}}

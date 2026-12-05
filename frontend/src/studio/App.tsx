@@ -61,6 +61,10 @@ const CompareView = lazy(() => import('./components/CompareView').then(m => ({ d
 const NotificationsView = lazy(() => import('./components/NotificationsView').then(m => ({ default: m.NotificationsView })));
 const QuickGuideView = lazy(() => import('./components/QuickGuideView').then(m => ({ default: m.QuickGuideView })));
 const LandingPage = lazy(() => import('./pages/LandingPage').then(module => ({default: module.LandingPage}))); 
+const LandingNew = lazy(() => import('./pages/LandingNew').then(m => ({ default: m.LandingNew })));
+const ThuChuongPage = lazy(() => import('./pages/ThuChuongPage').then(m => ({ default: m.ThuChuongPage })));
+const ThuHuongPage = lazy(() => import('./pages/ThuHuongPage').then(m => ({ default: m.ThuHuongPage })));
+const LandingCalm = lazy(() => import('./pages/LandingCalm').then(m => ({ default: m.LandingCalm })));
 // Văn phòng 3D (three.js) nằm ở gói riêng, chỉ tải khi mở trang này
 const loadOffice = () => import('./office3d/OfficeView');
 const OfficeView = lazy(loadOffice);
@@ -76,6 +80,7 @@ import './styles/context-2026.css'; // cột ngữ cảnh bên phải (21/11)
 import { forgetPages } from './utils/pages';
 import './styles/pages-2026.css'; // Sức khỏe kho, So sánh phiên bản (21/11)
 import './styles/chat-2026.css';    // ô chat: quá trình xử lý, bảng, nguồn, ảnh dán (21/11)
+import './styles/context-v2.css'; // cột ngữ cảnh bản 5 + thẻ Đang xử lý (05/12)
 import { 
   analyzeQuery, 
   getReport,
@@ -152,6 +157,8 @@ function DashboardWorkspace({
   const adminMode = user?.role === 'admin' && portal === 'admin';
   const switchPortal = (p: 'research' | 'admin') => { setPortal(p); try { localStorage.setItem('orchestriq-portal', p); } catch { /* chế độ riêng tư */ } };
   const [prefill, setPrefill] = useState<{ text: string; key: number; sourceId?: string; sourceName?: string } | null>(null);
+  // Câu người dùng gõ ở ô hỏi trên landing: đặt sẵn vào ô chat khi Studio mở, không tự gửi.
+  useEffect(() => { try { const q = sessionStorage.getItem('orchestriq-ask'); if (q) { sessionStorage.removeItem('orchestriq-ask'); setPrefill({ text: q.slice(0, 500), key: Date.now() }); } } catch { /* trình duyệt chặn bộ nhớ phiên */ } }, []);
   const [isMobileDrawerOpen, setIsMobileDrawerOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   // thẻ So sánh trong chat → trang So sánh phiên bản với đúng cặp tài liệu
@@ -615,6 +622,7 @@ function DashboardWorkspace({
         {activeTab === 'documents' && <DocumentProfileView key={`doc-${currentWorkspaceId}-${profileSource}`} docs={documents} initialSourceId={profileSource || undefined}
           onAsk={(q, sourceId, sourceName) => { setActiveConversationId(null); setPrefill({ text: q, key: Date.now(), sourceId, sourceName }); setActiveTab('orchestration'); }} />}
         {activeTab === 'library' && <LibraryView key={`lib-${libraryFind}`} initialFind={libraryFind} docs={documents} loading={health === null} workspaceId={currentWorkspaceId} onUploadFile={async f => { await handleUpload(f); }}
+          onDeleteDocument={user ? handleDeleteSingleDoc : undefined}
           onImportRemote={handleImportRemote}
           onRefreshDocs={refreshState}
           remoteImportEnabled={health?.remote_import_enabled !== false}
@@ -739,6 +747,12 @@ function AppContent() {
   return (
     <Routes>
       <Route path="/" element={<Suspense fallback={<div className="page-loading" role="status">Đang mở không gian C27…</div>}><LandingPage /></Suspense>} />
+      <Route path="/landing-cu" element={<Suspense fallback={null}><LandingPage /></Suspense>} />
+      <Route path="/landing-thu" element={<Suspense fallback={null}><LandingCalm /></Suspense>} />
+      <Route path="/thu-chuong" element={<Suspense fallback={null}><ThuChuongPage /></Suspense>} />
+      <Route path="/thu-huong" element={<Suspense fallback={null}><ThuHuongPage /></Suspense>} />
+      <Route path="/landing-moi" element={<Suspense fallback={null}><LandingNew /></Suspense>} />
+      <Route path="/landing-truoc" element={<Suspense fallback={null}><LandingPage next /></Suspense>} />
       <Route path="/studio" element={sessionLoading ? <div role="status" className="page-loading">Đang xác thực phiên làm việc…</div> : user ? <DashboardWorkspace key={user.id} user={user} onLogout={handleLogout} onUserChange={setUser} /> : <Navigate to={`/login?next=${encodeURIComponent(safeNext('/studio' + search))}`} replace />} />
       <Route path="/login" element={<LoginPage onLoginSuccess={handleLoginSuccess} />} />
       <Route path="/register" element={<RegisterPage onRegisterSuccess={handleLoginSuccess} />} />

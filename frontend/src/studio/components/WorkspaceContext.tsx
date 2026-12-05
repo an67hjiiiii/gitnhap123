@@ -5,7 +5,7 @@
 import { canView, lengthLabel, pageInfo, pageOf, partLabel } from '../utils/pages';
 import { pageUrl } from '../services/api';
 import React, { useEffect, useMemo, useState } from 'react';
-import { BookOpen, Check, ChevronDown, ChevronLeft, ChevronRight, Clock, Copy, Cpu, ExternalLink, FolderCog, Layers, ListChecks, Play, Sparkles, Users, X } from 'lucide-react';
+import { Check, ChevronDown, ChevronLeft, ChevronRight, Clock, Copy, Cpu, ExternalLink, FolderCog, Play, Plus, Sparkles, Upload, Users, X } from 'lucide-react';
 import { DOC_TYPES, DocValidity, documentValidity, getChunk, SKILL_LIST, SkillKey } from '../services/api';
 import { FileIcon } from './FileIcon';
 import { highlightParts, keyTerms, suggestSkills, traceOf } from '../utils/workspaceAssist';
@@ -21,6 +21,7 @@ const AGENT_VI: Record<string, string> = {
   requirements: 'Yêu cầu', testing: 'Kiểm thử', deployment: 'Triển khai', performance: 'Hiệu năng',
 };
 export const agentName = (a: string) => AGENT_VI[a] ?? a.replace(/Agent$/, '').replace(/_/g, ' ');
+const cap = (t: string) => t ? t[0].toUpperCase() + t.slice(1) : t;
 const docTitle = (f: string) => f.replace(/\.[^.]+$/, '').replace(/_/g, ' ');
 // đoạn gốc thường là Markdown: bỏ dấu tiêu đề, kẻ bảng, in đậm để đọc như văn bản (chỉ để hiển thị, không đổi dữ liệu)
 const plain = (t: string) => t.replace(/^\s*#{1,6}\s*/gm, '').replace(/^\s*\|?[\s:|-]{3,}\|?\s*$/gm, '').replace(/\s*\|\s*/g, ' · ').replace(/[*`]+/g, '').replace(/\n{3,}/g, '\n\n').trim();
@@ -85,6 +86,12 @@ function Passage({ text, terms }: { text: string; terms: string[] }) {
   return <div className="cx-pass">{out}</div>;
 }
 
+// biểu tượng đặc cho thanh tab kính (nét đậm dễ đọc trên nền mờ)
+const IcoBook = () => <svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M11.25 4.533A9.707 9.707 0 0 0 6 3a9.735 9.735 0 0 0-3.25.555.75.75 0 0 0-.5.707v14.25a.75.75 0 0 0 1 .707A8.237 8.237 0 0 1 6 18.75c1.995 0 3.823.707 5.25 1.886V4.533ZM12.75 20.636A8.214 8.214 0 0 1 18 18.75c.966 0 1.89.166 2.75.47a.75.75 0 0 0 1-.708V4.262a.75.75 0 0 0-.5-.707A9.735 9.735 0 0 0 18 3a9.707 9.707 0 0 0-5.25 1.533v16.103Z" /></svg>;
+const IcoList = () => <svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="6" r="2.4" /><circle cx="5" cy="12" r="2.4" /><circle cx="5" cy="18" r="2.4" /><rect x="9.5" y="4.7" width="12" height="2.6" rx="1.3" /><rect x="9.5" y="10.7" width="12" height="2.6" rx="1.3" /><rect x="9.5" y="16.7" width="9" height="2.6" rx="1.3" /></svg>;
+/** Nhãn loại tệp nhỏ (PDF, DOC…) dùng trong thẻ trích dẫn và danh sách tài liệu. */
+const FileGlyph = ({ name }: { name: string }) => <FileIcon name={name} size={30} />;
+
 /** Mục có dải tiêu đề bấm để thu/mở (như bản phác của nhóm). */
 function Sect({ title, icon, open: initial = true, children, right }: { title: React.ReactNode; icon?: React.ReactNode; open?: boolean; children: React.ReactNode; right?: React.ReactNode }) {
   const [open, setOpen] = useState(initial);
@@ -114,6 +121,8 @@ function phasesOf(steps: string[]): Phase[] {
   }
   return Object.values(ph).filter(p => p.steps.length);
 }
+const PHASE_ORDER = ['understand', 'plan', 'agents', 'write'];
+const PHASE_TITLE: Record<string, string> = { understand: 'Hiểu yêu cầu', plan: 'Lập và kiểm tra kế hoạch', agents: 'Tác tử đọc tài liệu', write: 'Viết câu trả lời' };
 function phaseNote(p: Phase): string {
   if (p.key === 'plan') {
     const rounds = p.steps.filter(s => /lập kế hoạch nhiều bước/i.test(s)).length;
@@ -148,9 +157,11 @@ interface Props {
   onCite?: (id: string) => void;
   collapsed: boolean;
   onCollapse: (v: boolean) => void;
+  /** mở hộp chọn tệp tải lên (trạng thái kho trống) */
+  onUpload?: () => void;
 }
 
-export const WorkspaceContext: React.FC<Props> = ({ tab, onTab, docs, chunk, question = '', onCloseChunk, onOpenFull, run, live, draft, onUseSkill, manage, mobileOpen, onMobileClose, cites = [], onCite, collapsed, onCollapse }) => {
+export const WorkspaceContext: React.FC<Props> = ({ tab, onTab, docs, chunk, question = '', onCloseChunk, onOpenFull, run, live, draft, onUseSkill, manage, mobileOpen, onMobileClose, cites = [], onCite, collapsed, onCollapse, onUpload }) => {
   const ids = useMemo(() => docs.map(d => String(d.id ?? '')).filter(Boolean), [docs]);
   // nhãn bản cũ/mới: luật đọc số hiệu và "thay thế" trong văn bản (không gọi mô hình)
   const [validity, setValidity] = useState<Record<string, DocValidity>>({});
@@ -229,16 +240,16 @@ export const WorkspaceContext: React.FC<Props> = ({ tab, onTab, docs, chunk, que
 
   // nút tròn trên mép trái, giống nút thu gọn của thanh bên trái
   const edge = <button type="button" className="cx-edge" onClick={() => onCollapse(!collapsed)} aria-label={collapsed ? 'Mở rộng cột ngữ cảnh' : 'Thu gọn cột ngữ cảnh'} title={collapsed ? 'Mở rộng' : 'Thu gọn'}>
-    {collapsed ? <ChevronLeft size={15} strokeWidth={2.4} /> : <ChevronRight size={15} strokeWidth={2.4} />}</button>;
+    {collapsed ? <ChevronLeft size={18} strokeWidth={2.6} /> : <ChevronRight size={18} strokeWidth={2.6} />}</button>;
 
   // thu gọn: không giữ cột trống; chỉ còn một viên nhỏ nổi ở góc trên phải khung chat (khung chat rộng hết cỡ)
   if (collapsed && !mobileOpen) return (
     <aside className={`cx-pill${fresh ? ' is-new' : ''}`} aria-label="Ngữ cảnh câu trả lời (đã thu gọn)">
       <button type="button" onClick={() => { onTab('sources'); onCollapse(false); }} aria-label={cites.length ? `Mở Nguồn và tài liệu, ${cites.length} đoạn` : 'Mở Nguồn và tài liệu'} title="Mở cột Nguồn & Tài liệu">
-        <BookOpen size={16} /><span>Nguồn</span>{cites.length > 0 && <i>{cites.length}</i>}</button>
+        <IcoBook /><span>Nguồn</span>{cites.length > 0 && <i>{cites.length}</i>}</button>
       <button type="button" onClick={() => { onTab('process'); onCollapse(false); }} aria-label="Mở Quá trình xử lý" title="Mở cột Quá trình xử lý">
-        <ListChecks size={16} /><span>Quá trình</span>{live && <i className="is-live" />}</button>
-      <button type="button" className="cx-pill-open" onClick={() => onCollapse(false)} aria-label="Mở rộng cột ngữ cảnh" title="Mở rộng"><ChevronLeft size={16} strokeWidth={2.4} /></button>
+        <IcoList /><span>Quá trình</span>{live && <i className="is-live" />}</button>
+      <button type="button" className="cx-pill-open" onClick={() => onCollapse(false)} aria-label="Mở rộng cột ngữ cảnh" title="Mở rộng"><ChevronLeft size={18} strokeWidth={2.6} /></button>
     </aside>
   );
 
@@ -247,10 +258,10 @@ export const WorkspaceContext: React.FC<Props> = ({ tab, onTab, docs, chunk, que
   const docList = <ul className="cx-kb">{ordered.map(d => {
     const id = String(d.id ?? ''), on = usedIds.has(id), v = validity[id], u = used.find(x => x.sid === id);
     return <li key={id} className={on ? 'is-used' : ''}>
-      <FileIcon name={d.source_file} size={24} />
+      <FileGlyph name={d.source_file} />
       <span className="cx-src"><b title={d.source_file}>{docTitle(d.source_file)}</b>
         <small>{lengthLabel(d as any)}{d.doc_type ? ` · ${DOC_TYPES[d.doc_type] ?? d.doc_type}` : ''}</small></span>
-      {on ? <em className="cx-tag is-use" title={`Câu trả lời dùng ${u?.n.length ?? 0} đoạn của tài liệu này`}><Check size={11} strokeWidth={3} />Đã dùng{u && u.n.length > 1 ? ` ${u.n.length}` : ''}</em>
+      {on ? <em className="cx-tag is-use" title={`Câu trả lời dùng ${u?.n.length ?? 0} đoạn của tài liệu này`}><Check size={12} strokeWidth={3} />Đã dùng{u && u.n.length > 1 ? ` · ${u.n.length} đoạn` : ''}</em>
         : v?.status === 'REPLACED' ? <em className="cx-tag is-old" title={v.status_note}>Bản cũ</em> : null}
     </li>;
   })}</ul>;
@@ -261,22 +272,25 @@ export const WorkspaceContext: React.FC<Props> = ({ tab, onTab, docs, chunk, que
     <>
       {mobileOpen && <div className="wc-scrim" onClick={onMobileClose} />}
       <aside className={`wc cx${mobileOpen ? ' is-open' : ''}`} aria-label="Ngữ cảnh câu trả lời">
-        {edge}
         <div className="wc-grab" aria-hidden="true" />
-        <div className="cx-tabs" role="tablist" aria-label="Ngữ cảnh">
-          <button role="tab" aria-selected={tab === 'sources'} className={tab === 'sources' ? 'is-on' : ''} onClick={() => onTab('sources')}>Nguồn & Tài liệu{cites.length > 0 && <i className="cx-count">{cites.length}</i>}</button>
-          <button role="tab" aria-selected={tab === 'process'} className={tab === 'process' ? 'is-on' : ''} onClick={() => onTab('process')}>Quá trình xử lý{live && <i className="wc-live" aria-label="đang chạy" />}</button>
+        <div className="cx-top">
+          <div className="cx-tabs" role="tablist" aria-label="Ngữ cảnh">
+            <button role="tab" aria-selected={tab === 'sources'} className={tab === 'sources' ? 'is-on' : ''} onClick={() => onTab('sources')} title="Nguồn & Tài liệu"><IcoBook />Nguồn{cites.length > 0 && <i className="cx-count">{cites.length}</i>}</button>
+            <button role="tab" aria-selected={tab === 'process'} className={tab === 'process' ? 'is-on' : ''} onClick={() => onTab('process')} title="Quá trình xử lý"><IcoList />Quá trình{live && <i className="wc-live" aria-label="đang chạy" />}</button>
+          </div>
+          {edge}
           <button className="wc-x" onClick={onMobileClose} aria-label="Đóng ngữ cảnh"><X size={18} /></button>
         </div>
 
         <div className="wc-body cx-body" role="tabpanel">
           {tab === 'sources' ? <>
-            {used.length > 0 && <Sect title={usedTitle}>
-              <ul className="cx-used">{used.map(u => {
+            {/* tài liệu đã dùng: chỉ hiện riêng khi có từ 2 tài liệu hoặc có thông tin ban hành/phiên bản; 1 tài liệu thì thẻ trích dẫn đã nói đủ */}
+            {used.length > 0 && (used.length > 1 || used.some(u => validity[u.sid]?.issued || validity[u.sid]?.effective || validity[u.sid]?.status === 'REPLACED' || (validity[u.sid]?.replaces.length ?? 0) > 0)) && <Sect title={usedTitle}>
+              <ul className="cx-used cx-card">{used.map(u => {
                 const v = validity[u.sid];
                 const dates = [v?.issued && `Ban hành: ${fmtDate(v.issued)}`, v?.effective && `Hiệu lực: ${fmtDate(v.effective)}`].filter(Boolean).join(' · ');
                 return <li key={u.sid}><button type="button" className={cur?.sid === u.sid ? 'is-on' : ''} onClick={() => setSel(u.first)}>
-                  <FileIcon name={u.file || '.md'} />
+                  <FileGlyph name={u.file || '.md'} />
                   <span className="cx-src"><b title={u.name}>{u.name}</b>
                     <small>{dates || [u.type, `${u.n.length} đoạn được trích`].filter(Boolean).join(' · ')}</small></span>
                   {v?.status === 'REPLACED' ? <em className="cx-tag is-old" title={v.status_note}>Bản cũ</em>
@@ -285,29 +299,34 @@ export const WorkspaceContext: React.FC<Props> = ({ tab, onTab, docs, chunk, que
               })}</ul>
             </Sect>}
 
-            {cur && <Sect title="Trích dẫn liên quan">
-              <div className="cx-pick">
-                <select value={cur.id} onChange={e => setSel(e.target.value)} aria-label="Chọn trích dẫn">
-                  {at < 0 && <option key={cur.id} value={cur.id}>{curText ? passageTitle(curText) : cur.name} ({cur.part ?? cur.name})</option>}
-                  {sources.map(s => <option key={s.id} value={s.id}>{texts[s.id] ? passageTitle(texts[s.id]!) : s.name} ({s.part ?? s.name})</option>)}
-                </select>
-                <ChevronDown size={16} className="cx-pick-chev" aria-hidden="true" />
-              </div>
-              <div className="cx-card">
-                {onOpenFull && canView(cur.sid) && !pageInfo(cur.sid)?.secret && <button type="button" className="cx-page" onClick={() => onOpenFull(cur.sid, cur.name, cur.id)} aria-label={`Mở ${cur.name}, ${cur.part ?? 'tệp gốc'}`}>
-                  <img key={cur.id} src={pageUrl(cur.sid, pageOf(cur.id) ?? 1)} alt="" loading="lazy" onError={e => { (e.currentTarget.parentElement as HTMLElement).hidden = true; }} /></button>}
+            {cur && <Sect title="Trích dẫn cho câu trả lời" right={sources.length > 0 ? <small className="cx-sect-r">{sources.length} đoạn</small> : undefined}>
+              <div className="cx-card cx-ev">
+                <div className="cx-ev-h">
+                  <FileGlyph name={docs.find(d => String(d.id) === cur.sid)?.source_file ?? '.md'} />
+                  <span className="cx-ev-t"><b title={cur.name}>{cur.name}</b>
+                    <span className="cx-pick">
+                      <select value={cur.id} onChange={e => setSel(e.target.value)} aria-label="Chọn trích dẫn" disabled={sources.length + (at < 0 ? 1 : 0) < 2}>
+                        {at < 0 && <option key={cur.id} value={cur.id}>{cur.part ? `${cap(cur.part)} · ` : ''}{curText ? passageTitle(curText) : cur.name}</option>}
+                        {sources.map(s => <option key={s.id} value={s.id}>{s.n}. {s.part ? `${cap(s.part)} · ` : ''}{texts[s.id] ? passageTitle(texts[s.id]!) : s.name}</option>)}
+                      </select>
+                      {sources.length + (at < 0 ? 1 : 0) > 1 && <ChevronDown size={13} className="cx-pick-chev" aria-hidden="true" />}
+                    </span></span>
+                  {sources.length > 1 && <span className="cx-nav">
+                    <button type="button" disabled={at <= 0} onClick={() => setSel(sources[at - 1].id)} aria-label="Trích dẫn trước"><ChevronLeft size={14} /></button>
+                    <small>{at + 1}/{sources.length}</small>
+                    <button type="button" disabled={at >= sources.length - 1} onClick={() => setSel(sources[at + 1].id)} aria-label="Trích dẫn sau"><ChevronRight size={14} /></button></span>}
+                </div>
+                {onOpenFull && canView(cur.sid) && !pageInfo(cur.sid)?.secret && <div className="cx-stage"><button type="button" className="cx-page" onClick={() => onOpenFull(cur.sid, cur.name, cur.id)} aria-label={`Mở ${cur.name}, ${cur.part ?? 'tệp gốc'}`}>
+                  <img key={cur.id} src={pageUrl(cur.sid, pageOf(cur.id) ?? 1)} alt="" loading="lazy" onError={e => { (e.currentTarget.closest('.cx-stage') as HTMLElement).hidden = true; }} /></button></div>}
                 <div className="cx-doc">
+                  <span className="cx-doc-l">Đoạn được trích</span>
                   {curText == null ? <p className="cx-load"><span className="spin is-dark" />Đang tải đoạn…</p>
                     : curText === '' ? <p className="note is-error">Không tải được đoạn này.</p>
                     : <Passage text={curText} terms={terms} />}
                 </div>
                 <div className="cx-acts">
-                  {onOpenFull ? <button type="button" onClick={() => onOpenFull(cur.sid, cur.name, cur.id)}><ExternalLink size={14} />{canView(cur.sid) ? `Xem ${pageOf(cur.id) ? `trang ${pageOf(cur.id)}` : 'tệp gốc'}` : 'Xem toàn văn'}</button> : <span />}
+                  {onOpenFull && <button type="button" onClick={() => onOpenFull(cur.sid, cur.name, cur.id)}><ExternalLink size={14} />{canView(cur.sid) ? `Xem ${pageOf(cur.id) ? `trang ${pageOf(cur.id)}` : 'tệp gốc'}` : 'Xem toàn văn'}</button>}
                   {onOpenFull && canView(cur.sid) && <button type="button" onClick={() => onOpenFull(cur.sid, cur.name, cur.id, true)}>Toàn văn</button>}
-                  {sources.length > 1 && <span className="cx-nav">
-                    <button type="button" disabled={at <= 0} onClick={() => setSel(sources[at - 1].id)} aria-label="Trích dẫn trước"><ChevronLeft size={15} /></button>
-                    <small>{at + 1}/{sources.length}</small>
-                    <button type="button" disabled={at >= sources.length - 1} onClick={() => setSel(sources[at + 1].id)} aria-label="Trích dẫn sau"><ChevronRight size={15} /></button></span>}
                   <button type="button" onClick={copyCite} disabled={!curText}>{copied ? <Check size={14} /> : <Copy size={14} />}{copied ? 'Đã chép' : 'Sao chép'}</button>
                 </div>
               </div>
@@ -321,51 +340,72 @@ export const WorkspaceContext: React.FC<Props> = ({ tab, onTab, docs, chunk, que
                   <Play size={13} className="cx-go" fill="currentColor" aria-hidden="true" /></button>; })}</div>
             </Sect>}
 
-            <Sect title="Tài liệu trong không gian" icon={<Layers size={15} className="cx-sect-ico" />} open={sources.length === 0}
-              right={<small className="cx-sect-r">{docs.length === 0 ? 'Chưa có' : used.length ? `Dùng ${used.length}/${docs.length}` : `${docs.length} tài liệu`}</small>}>
-              {docs.length === 0 ? <ol className="cx-guide">
-                  <li><b>Tải tài liệu lên</b><small>PDF, Word, Excel hoặc ảnh chụp, bằng nút ở giữa màn hình hoặc mục Kho tài liệu bên dưới.</small></li>
-                  <li><b>Đặt câu hỏi</b><small>C27 tự tìm trong mọi tài liệu của không gian; tài liệu được dùng sẽ được đánh dấu ở đây.</small></li>
-                  <li><b>Xem trích dẫn</b><small>Đoạn gốc hiện ở cột này, dòng khớp câu hỏi được tô.</small></li>
+            {docs.length === 0 ? <>
+              <div className="cx-card cx-empty-docs">
+                <div className="cx-art" aria-hidden="true"><span className="is-l"><i>DOC</i></span><span className="is-r"><i>XLS</i></span><span className="is-m"><i>PDF</i></span><b><Plus size={16} strokeWidth={2.6} /></b></div>
+                <h3>Chưa có tài liệu nào</h3>
+                <p>Tải tài liệu lên để C27 trả lời dựa trên nội dung của bạn, kèm trích dẫn từng đoạn.</p>
+                {onUpload && <button type="button" className="cx-cta" onClick={onUpload}><Upload size={15} />Tải tài liệu lên</button>}
+                <div className="cx-fmt" aria-label="Định dạng hỗ trợ"><span>PDF</span><span>WORD</span><span>EXCEL</span><span>ẢNH</span></div>
+              </div>
+              <Sect title="Bắt đầu trong 3 bước">
+                <ol className="cx-guide cx-card">
+                  <li><b>Tải tài liệu lên</b><small>PDF, Word, Excel hoặc ảnh chụp</small></li>
+                  <li><b>Đặt câu hỏi</b><small>C27 tìm trong mọi tài liệu của không gian</small></li>
+                  <li><b>Xem trích dẫn</b><small>Đoạn gốc hiện ở cột này, dòng khớp được tô</small></li>
                 </ol>
-                : <div className="cx-card">{live && <p className="cx-kb-live"><span className="spin is-dark" />Đang tìm trong {docs.length} tài liệu…</p>}{docList}</div>}
-            </Sect>
+              </Sect>
+            </> : <Sect title="Tài liệu trong không gian" open={sources.length === 0 || docs.length <= 6}
+              right={<small className="cx-sect-r">{used.length ? `Dùng ${used.length}/${docs.length}` : `${docs.length} tài liệu`}</small>}>
+              <div className="cx-card">{live && <p className="cx-kb-live"><span className="spin is-dark" />Đang tìm trong {docs.length} tài liệu…</p>}{docList}</div>
+            </Sect>}
 
             {manage && <Sect title="Kho tài liệu" icon={<FolderCog size={15} className="cx-sect-ico" />} open={false}>{manage}</Sect>}
           </> : <>
-            {(live || trace) && <dl className="cx-metrics">
-              <div><dt><Clock size={13} />Thời gian</dt><dd>{live ? `${live.elapsed} giây` : trace!.ms == null ? 'Chưa đo' : `${(trace!.ms / 1000).toLocaleString('vi-VN', { maximumFractionDigits: 1 })} giây`}</dd></div>
-              <div><dt><Cpu size={13} />Token</dt><dd>{live || trace!.tokens == null ? 'Chưa đo' : trace!.tokens.toLocaleString('vi-VN')}</dd></div>
-              <div><dt><Users size={13} />Nhiệm vụ</dt><dd>{live ? '…' : trace!.tasks}</dd></div>
-            </dl>}
-            {!live && run && ((run as any).mode_requested || (run as any).route_effective) && (
-              <div className="cx-mode-meta" style={{ fontSize: 12, color: 'var(--muted)', display: 'flex', flexWrap: 'wrap', gap: '6px 12px', padding: '0 2px 6px' }}>
-                {(run as any).mode_requested && <span>Chế độ: <b>{(run as any).mode_requested === 'quick' ? 'Hỏi nhanh' : 'Điều phối'}</b></span>}
+            {(live || trace) && <Sect title={live ? 'Đang xử lý' : 'Lượt trả lời gần nhất'}
+              right={live ? <small className="cx-sect-r is-live"><i />Trực tiếp</small>
+                : (run as any)?.mode_requested ? <small className="cx-sect-r">{(run as any).mode_requested === 'quick' ? 'Hỏi nhanh' : 'Điều phối'}</small> : undefined}>
+              <dl className="cx-metrics cx-card">
+                <div><dt><Clock size={13} />Thời gian</dt><dd>{live ? <>{live.elapsed}<small>giây</small></> : trace!.ms == null ? <span className="is-na">Chưa đo</span> : <>{(trace!.ms / 1000).toLocaleString('vi-VN', { maximumFractionDigits: 1 })}<small>giây</small></>}</dd></div>
+                <div><dt><Cpu size={13} />Token</dt><dd>{live || trace!.tokens == null ? <span className="is-na">Chưa đo</span> : trace!.tokens.toLocaleString('vi-VN')}</dd></div>
+                <div><dt><Users size={13} />Nhiệm vụ</dt><dd>{live ? <span className="is-na">…</span> : trace!.tasks}</dd></div>
+              </dl>
+              {!live && run && ((run as any).route_effective || (run as any).effective_config?.effective_num_ctx) && <div className="cx-mode-meta">
                 {(run as any).route_effective && <span>Đường chạy: <code>{(run as any).route_effective}</code></span>}
                 {(run as any).effective_config?.effective_num_ctx && <span>num_ctx: <code>{(run as any).effective_config.effective_num_ctx}</code></span>}
-              </div>
-            )}
-
-            {(live ? livePhases : phases).length > 0 && <Sect title={live ? 'Đang xử lý' : 'Lượt trả lời gần nhất'}>
-              <div className="cx-card cx-pad" aria-live={live ? 'polite' : undefined}>
-                <ol className="cx-time">{(live ? livePhases : phases).map((p, i, arr) => {
-                  const now = !!live && i === arr.length - 1;
-                  return <li key={p.key} className={now ? 'is-now' : 'is-done'}>
-                    <span className="cx-dot" aria-hidden="true">{now ? <i /> : <Check size={12} strokeWidth={3} />}</span>
-                    <div><b>{p.title}</b><small>{phaseNote(p)}</small>
-                      {p.key === 'agents' && !live && trace!.agents.length > 0 && <span className="cx-agents">{trace!.agents.map(a => <em key={a}>{agentName(a)}</em>)}</span>}</div>
-                  </li>;
-                })}</ol>
-                {!live && trace!.steps.length > 0 && <>
-                  <button type="button" className="cx-raw-t" onClick={() => setRawOpen(o => !o)} aria-expanded={rawOpen}><ChevronDown size={14} className={`cx-chev${rawOpen ? ' is-up' : ''}`} />{rawOpen ? 'Ẩn' : 'Xem'} {trace!.steps.length} bước chi tiết</button>
-                  {rawOpen && <ol className="cx-raw">{trace!.steps.map((s, i) => <li key={i}>{s}</li>)}</ol>}
-                </>}
-              </div>
+              </div>}
             </Sect>}
+
+            {(live ? livePhases : phases).length > 0 && (() => {
+              const shown = live ? livePhases : phases;
+              // đang chạy: hiện cả các giai đoạn chưa tới (mờ) để thấy còn bao nhiêu bước; chỉ là nhãn, không thêm dữ liệu
+              // lượt dừng giữa chừng: bước cuối đánh dấu dừng, không tick xong
+              const stopped = !live && /^(FAILED|CANCELLED|INTERRUPTED)$/i.test(String((run as any)?.status || ''));
+              const rest = live ? PHASE_ORDER.filter(k => !shown.some(p => p.key === k) && PHASE_ORDER.indexOf(k) > PHASE_ORDER.indexOf(shown[shown.length - 1].key)) : [];
+              return <Sect title={live ? 'Tiến trình' : 'Các bước đã chạy'} right={<small className="cx-sect-r">{live ? `Bước ${shown.length}/${shown.length + rest.length}` : stopped ? `Dừng ở bước ${shown.length}` : `${shown.length}/${shown.length}`}</small>}>
+                <div className="cx-card cx-tl" aria-live={live ? 'polite' : undefined}>
+                  <ol className="cx-time">{shown.map((p, i, arr) => {
+                    const now = !!live && i === arr.length - 1, fail = stopped && i === arr.length - 1;
+                    return <li key={p.key} className={now ? 'is-now' : fail ? 'is-fail' : 'is-done'}>
+                      <span className="cx-dot" aria-hidden="true">{now ? <i /> : fail ? <X size={12} strokeWidth={3} /> : <Check size={12} strokeWidth={3} />}</span>
+                      <div><b>{p.title}</b><small>{live ? phaseNote(p) : cap(phaseNote(p).replace(/, đang viết câu trả lời$/, ' và viết câu trả lời').replace(/^Đang /i, ''))}</small>
+                        {p.key === 'agents' && !live && trace!.agents.length > 0 && <span className="cx-agents">{trace!.agents.map(a => <em key={a}>{agentName(a)}</em>)}</span>}</div>
+                    </li>;
+                  })}
+                  {rest.map(k => <li key={k} className="is-wait"><span className="cx-dot" aria-hidden="true" /><div><b>{PHASE_TITLE[k]}</b></div></li>)}</ol>
+                  {!live && trace!.steps.length > 0 && <>
+                    <button type="button" className="cx-raw-t" onClick={() => setRawOpen(o => !o)} aria-expanded={rawOpen}><ChevronDown size={14} className={`cx-chev${rawOpen ? ' is-up' : ''}`} />{rawOpen ? 'Ẩn' : 'Xem'} {trace!.steps.length} bước chi tiết</button>
+                    {rawOpen && <ol className="cx-raw">{trace!.steps.map((s, i) => <li key={i}>{s}</li>)}</ol>}
+                  </>}
+                </div>
+              </Sect>;
+            })()}
 
             {live && live.steps.length === 0 && <p className="cx-empty"><span className="spin is-dark" />Đã gửi yêu cầu, chờ máy chủ báo bước đầu tiên…</p>}
             {!live && trace && trace.steps.length === 0 && <p className="cx-empty">Lượt này không ghi sự kiện tiến trình (ví dụ thẻ kỹ năng).</p>}
-            {!live && !trace && <div className="cx-blank"><span><ListChecks size={24} /></span><b>Chưa có lượt trả lời</b><p>Gửi câu hỏi để xem hệ thống đã hiểu, lập kế hoạch và đọc tài liệu thế nào.</p></div>}
+            {!live && !trace && <div className="cx-card cx-blank">
+              <div className="cx-art2" aria-hidden="true"><span><i /><u style={{ width: '70%' }} /></span><span><i /><u style={{ width: '85%' }} /></span><span><i /><u style={{ width: '55%' }} /></span><span><i /><u style={{ width: '75%' }} /></span></div>
+              <h3>Chưa có lượt trả lời</h3><p>Gửi một câu hỏi để xem hệ thống hiểu yêu cầu, lập kế hoạch và đọc tài liệu thế nào, từng bước một.</p></div>}
           </>}
         </div>
       </aside>

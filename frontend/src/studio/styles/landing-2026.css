@@ -35,7 +35,7 @@
 .lp-link svg{transition:transform .25s var(--ease)}.lp-link:hover svg{transform:translateX(4px)}
 
 /* Header */
-.lp-smooth-content{padding-top:72px}
+.lp-smooth-content{padding-top:72px;background:var(--bg)}
 .lp-header{position:fixed;top:0;left:0;right:0;z-index:40;height:72px;display:flex;align-items:center;justify-content:space-between;gap:24px;padding-inline:clamp(20px,4vw,48px);background:rgba(245,247,250,.85);backdrop-filter:blur(14px)}
 .lp-nav{display:flex;gap:34px;font-size:15px;font-weight:500;color:var(--text)}
 .lp-nav a{transition:color .2s}.lp-nav a:hover{color:var(--ink)}
@@ -106,6 +106,9 @@
 
 /* Cảnh tối */
 .lp-film{background:var(--bg);overflow:hidden}
+/* Sau câu chuyện (đã chuyển nền tối) khối tối nở ra trên nền tối, không lóe dải sáng giữa hai phần */
+.lp-film.is-to-work{background:var(--night)}
+.lp-film.is-to-work .lp-night::after{content:'';position:absolute;left:0;right:0;bottom:0;height:22vh;z-index:2;pointer-events:none;background:linear-gradient(rgba(7,17,28,0),var(--night))}
 .lp-night{position:relative;overflow:hidden;background:var(--night);color:#fff;min-height:100vh;will-change:transform;display:grid;place-content:center;gap:clamp(4px,1vw,12px);text-align:center;padding:96px 24px}
 .lp-night-line{position:relative;z-index:1;font-size:clamp(44px,8vw,128px);line-height:1.02;font-weight:700;letter-spacing:-.035em;text-transform:uppercase}
 .lp-night-line.is-accent{background:linear-gradient(90deg,#7fd3ff,#2b7de9);-webkit-background-clip:text;background-clip:text;color:transparent}
@@ -260,11 +263,6 @@
 .lp-lab-row.is-a b{background:var(--blue);color:#fff}
 
 /* Nghiên cứu */
-.lp-mission{padding-bottom:clamp(110px,12vw,170px);padding-top:clamp(20px,3vw,40px)}
-.lp-mission-rows{margin-top:clamp(48px,6vw,80px);border-top:1px solid var(--line)}
-.lp-mission-rows>div{display:grid;grid-template-columns:180px 1fr;gap:clamp(20px,4vw,64px);padding-block:clamp(32px,4vw,48px);border-bottom:1px solid var(--line);align-items:start}
-.lp-mission-tag{justify-self:start;font-size:13px;font-weight:700;letter-spacing:.12em;text-transform:uppercase;color:var(--blue);background:var(--blue-soft);padding:7px 14px;border-radius:999px;margin-top:10px}
-.lp-mission-rows .lp-fill{font-size:clamp(24px,2.8vw,40px);line-height:1.3;font-weight:700;letter-spacing:-.025em}
 .lp-status{display:flex;gap:18px;align-items:flex-start;margin-top:40px;background:#fff;border:1px solid var(--line);border-radius:22px;padding:24px 28px}
 .lp-status .lp-dot-live{margin-top:8px}
 .lp[data-motion=on] .lp-status .lp-dot-live{animation:lp-pulse 1.8s ease-in-out infinite}
@@ -521,13 +519,11 @@
   .lp-orbit{display:none}
   .lp-tech-row em{padding:10px 18px}
   .lp-tech-row em b{font-size:17px}
-  .lp-mission-rows>div{grid-template-columns:1fr;gap:14px}
   .lp-road ol{grid-template-columns:1fr 1fr}
   .lp-methods-tabs{grid-template-columns:1fr}
   .lp-methods-tabs button{padding:10px;gap:8px}
   .lp-methods-tabs button b{width:28px;height:28px}
   .lp-methods-tabs button span{font-size:12.5px;line-height:1.35}
-  .lp-mission-tag{margin-top:0}
   .lp-flow{aspect-ratio:600/560}
   .lp-desk{height:44%}
   .lp-flow-q{font-size:11px;padding:7px 12px}

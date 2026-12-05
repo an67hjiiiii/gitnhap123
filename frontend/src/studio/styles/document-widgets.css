@@ -1,0 +1,280 @@
+/* Thành phần UX/UI xóa tài liệu kèm hoàn tác 5 giây (tích hợp từ Lucian #470, MIT License):
+   - Đồng bộ màu nhấn #1d66c9 (tối #4c8fe6), font Be Vietnam Pro, hỗ trợ Sáng/Tối và prefers-reduced-motion.
+   - Không ghi đè :root toàn cục. Phạm vi .st-app (và .dw-undo-pill cổng body). */
+
+/* ==================== #470: XÓA TỆP CÓ HOÀN TÁC 5 GIÂY ==================== */
+.st-app .dw-del-row {
+  display: grid;
+  grid-template-rows: 1fr;
+  transition: grid-template-rows 0.42s cubic-bezier(0.65, 0, 0.35, 1) 0.1s;
+}
+.st-app .dw-del-row > div {
+  min-height: 0;
+  overflow: hidden;
+}
+.st-app .dw-del-inner {
+  transition: transform 0.32s cubic-bezier(0.2, 0.8, 0.2, 1), opacity 0.22s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+.st-app .dw-del-row.is-gone {
+  grid-template-rows: 0fr;
+  pointer-events: none;
+}
+.st-app .dw-del-row.is-gone .dw-del-inner {
+  transform: translateX(-36px) scale(0.97);
+  opacity: 0;
+}
+.st-app .dw-del-row.is-back {
+  transition: grid-template-rows 0.4s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+.st-app .dw-del-row.is-back .dw-del-inner {
+  transition: transform 0.6s cubic-bezier(0.34, 1.56, 0.64, 1) 0.08s, opacity 0.3s cubic-bezier(0.2, 0.8, 0.2, 1) 0.08s;
+}
+
+/* Nút thùng rác nắp bật (#470) */
+.st-app .dw-del-btn {
+  flex: none;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 0;
+  border-radius: 9px;
+  display: grid;
+  place-items: center;
+  background: transparent;
+  color: var(--muted, #64748b);
+  cursor: pointer;
+  transition: background-color 0.2s, color 0.2s, transform 0.32s cubic-bezier(0.34, 1.45, 0.64, 1);
+}
+.st-app .dw-del-btn:hover:not(:disabled) {
+  background: rgba(220, 38, 38, 0.11);
+  color: #dc2626;
+}
+.st-app[data-theme="dark"] .dw-del-btn:hover:not(:disabled) {
+  background: rgba(248, 113, 113, 0.15);
+  color: #f87171;
+}
+.st-app .dw-del-btn:active:not(:disabled) {
+  transform: scale(0.88);
+}
+.st-app .dw-del-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+.st-app .dw-del-btn:focus-visible {
+  outline: 2px solid var(--accent, #1d66c9);
+  outline-offset: 1px;
+}
+.st-app .dw-del-btn svg {
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  overflow: visible;
+}
+.st-app .dw-del-btn .dw-lid {
+  transform-origin: 17px 6.5px;
+  transition: transform 0.35s cubic-bezier(0.34, 1.8, 0.5, 1);
+}
+.st-app .dw-del-btn:hover:not(:disabled) .dw-lid {
+  transform: translateY(-1.5px) rotate(14deg);
+}
+
+/* Override tương thích danh sách tài liệu trong LibraryView (.lx-list) */
+.st-app .lx-list > li.dw-lx-item {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  padding: 0;
+  min-height: 0;
+  border-radius: 12px;
+  background: transparent !important;
+}
+.st-app .lx-list > li.dw-lx-item .lx-row-grid {
+  display: grid;
+  grid-template-columns: 28px minmax(0, 1fr) minmax(0, 178px) 76px 106px;
+  align-items: center;
+  gap: 14px;
+  min-height: 54px;
+  padding: 0 4px 0 12px;
+  border-radius: 12px;
+  transition: background 0.12s;
+}
+.st-app .lx-list > li.dw-lx-item .lx-row-grid:is(:hover, :focus-within) {
+  background: var(--x-on, rgba(29, 102, 201, 0.06));
+}
+.st-app .lx-list > li.dw-lx-item .lx-row-grid:hover .lx-name {
+  color: var(--x-a, #1d66c9);
+}
+.st-app .lx-list > li.dw-lx-item .lx-row-grid:is(:hover, :focus-within) .lx-askr {
+  opacity: 1;
+  color: #fff;
+  background: #1d66c9;
+}
+.st-app .lx-list > li.dw-lx-item .lx-row-grid .lx-askr:hover {
+  background: #1857ab !important;
+}
+.st-app .lx-hd.has-del {
+  grid-template-columns: 28px minmax(0, 1fr) minmax(0, 178px) 76px 106px;
+}
+.st-app .lx-act .dw-del-btn {
+  width: 34px;
+  height: 34px;
+}
+@media (max-width: 1023px) {
+  .st-app .lx-hd.has-del,
+  .st-app .lx-list > li.dw-lx-item .lx-row-grid {
+    grid-template-columns: 28px minmax(0, 1fr) minmax(0, 150px) 76px 106px;
+  }
+}
+@media (min-width: 1024px) and (max-width: 1239px) {
+  .st-app .lx-hd.has-del,
+  .st-app .lx-list > li.dw-lx-item .lx-row-grid {
+    grid-template-columns: 28px minmax(0, 1fr) minmax(0, 132px) 106px;
+    gap: 10px;
+  }
+}
+@media (max-width: 639px) {
+  .st-app .lx-list > li.dw-lx-item .lx-row-grid {
+    grid-template-columns: 26px minmax(0, 1fr) auto;
+    gap: 0 12px;
+    padding: 6px 0 6px 10px;
+    min-height: 62px;
+  }
+  .st-app .lx-list > li.dw-lx-item .lx-row-grid > .lx-fi {
+    grid-row: 1 / 3;
+  }
+  .st-app .lx-act .dw-del-btn {
+    width: 38px;
+    height: 44px;
+  }
+}
+
+/* Pill Hoàn tác cố định dưới đáy màn hình (portal ra body) */
+.dw-undo-pill {
+  position: fixed;
+  left: 50%;
+  bottom: 24px;
+  z-index: 140;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  max-width: calc(100vw - 24px);
+  height: 44px;
+  padding: 0 18px 0 10px;
+  border: 0;
+  border-radius: 22px;
+  background: #0f172a;
+  color: #ffffff;
+  font-family: 'Be Vietnam Pro', system-ui, sans-serif;
+  font-size: 13.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  box-shadow: 0 14px 30px -12px rgba(15, 23, 42, 0.45), 0 2px 8px -2px rgba(15, 23, 42, 0.2);
+  transform: translate(-50%, 24px) scale(0.88);
+  opacity: 0;
+  visibility: hidden;
+  transition: transform 0.45s cubic-bezier(0.2, 0.8, 0.2, 1), opacity 0.25s cubic-bezier(0.2, 0.8, 0.2, 1), visibility 0s 0.45s;
+}
+.dw-undo-pill.is-on {
+  transform: translate(-50%, 0) scale(var(--dw-k, 1));
+  opacity: 1;
+  visibility: visible;
+  transition: transform 0.55s cubic-bezier(0.34, 1.56, 0.64, 1), opacity 0.2s cubic-bezier(0.2, 0.8, 0.2, 1), visibility 0s;
+}
+.dw-undo-pill.is-on:hover {
+  --dw-k: 1.03;
+}
+.dw-undo-pill.is-on:active {
+  --dw-k: 0.95;
+  transition-duration: 0.12s;
+}
+.dw-undo-pill:focus-visible {
+  outline: 2px solid #1d66c9;
+  outline-offset: 3px;
+}
+.dw-undo-name {
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-weight: 500;
+  opacity: 0.78;
+}
+.dw-undo-rg {
+  position: relative;
+  width: 24px;
+  height: 24px;
+  flex: none;
+  display: grid;
+  place-items: center;
+}
+.dw-undo-rg svg {
+  position: absolute;
+  inset: 0;
+  width: 24px;
+  height: 24px;
+  transform: rotate(-90deg);
+}
+.dw-undo-rg circle {
+  fill: none;
+  stroke-width: 2.4;
+}
+.dw-undo-rg .bg {
+  stroke: currentColor;
+  opacity: 0.22;
+}
+.dw-undo-rg .fg {
+  stroke: #60a5fa;
+  stroke-linecap: round;
+}
+.dw-undo-rg b {
+  font-size: 10.5px;
+  font-weight: 750;
+  font-variant-numeric: tabular-nums;
+}
+.dw-undo-ar {
+  width: 15px;
+  height: 15px;
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  transition: transform 0.45s cubic-bezier(0.34, 1.45, 0.64, 1);
+}
+.dw-undo-pill:hover .dw-undo-ar {
+  transform: rotate(-40deg);
+}
+.dw-sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+[data-theme="dark"] .dw-undo-pill,
+.st-app[data-theme="dark"] ~ .dw-undo-pill {
+  background: #f1f5f9;
+  color: #0f172a;
+}
+[data-theme="dark"] .dw-undo-rg .fg {
+  stroke: #1d66c9;
+}
+
+/* Tôn trọng giảm chuyển động */
+@media (prefers-reduced-motion: reduce) {
+  .st-app .dw-del-row,
+  .st-app .dw-del-inner,
+  .st-app .dw-del-btn,
+  .st-app .dw-del-btn .dw-lid,
+  .dw-undo-pill,
+  .dw-undo-ar {
+    transition-duration: 0.001ms !important;
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+  }
+}

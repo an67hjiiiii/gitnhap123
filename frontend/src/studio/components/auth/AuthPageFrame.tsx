@@ -1,13 +1,14 @@
+import { PublicThemeToggle, usePublicTheme } from '../PublicThemeToggle';
 import { useEffect, useRef, useState, type ReactNode, type MouseEvent } from 'react';
 import { flushSync } from 'react-dom';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { ArrowLeft } from 'lucide-react';
-import { BrandLogo } from '../BrandLogo';
 import { useRobotAssistant } from '../robot/RobotContext';
 import '@fontsource-variable/inter-tight';
 import '../../styles/auth-studio.css';
 
 export function AuthPageFrame({mode,children}:{mode:'login'|'register'|'recovery';children:ReactNode}) {
+  const publicTheme = usePublicTheme();
   const root = useRef<HTMLDivElement>(null);
   const pending = useRef(false);
   const mounted = useRef(true);
@@ -64,12 +65,11 @@ export function AuthPageFrame({mode,children}:{mode:'login'|'register'|'recovery
     } catch { /* Hủy hoạt ảnh khi điều hướng bằng trình duyệt. */ }
     if (mounted.current) navigate(target.pathname,{state:{authTransition:true}});
   };
-  return <div ref={root} className="auth-redesign" data-mode={mode} data-static={internal ? '' : undefined} data-caps={caps ? '' : undefined}
+  return <div ref={root} className="auth-redesign" data-theme={publicTheme} data-mode={mode} data-static={internal ? '' : undefined} data-caps={caps ? '' : undefined}
     onKeyUpCapture={event => { if (event.target instanceof HTMLInputElement && event.target.type === 'password') setCaps(event.getModifierState('CapsLock')); }}
     onClickCapture={transition} onFocusCapture={event=>{if(!(event.target instanceof HTMLInputElement))return;const pw=event.target.type==='password';window.dispatchEvent(new CustomEvent('auth-password-focus',{detail:pw}));if(!pw)setRobotState('listening');}} onBlurCapture={event=>{if(event.target instanceof HTMLInputElement&&event.target.type==='password'){window.dispatchEvent(new CustomEvent('auth-password-focus',{detail:false}));setCaps(false);}}} onSubmitCapture={()=>setRobotState('thinking')}>
-    <header className="auth-topbar"><Link to="/" aria-label="OrchestrIQ Studio — trang chủ"><BrandLogo showSubtitle={false}/></Link><Link to="/" className="auth-home"><ArrowLeft size={15}/> Về trang giới thiệu</Link></header>
+    <div className="auth-theme-control"><PublicThemeToggle/></div>
     <main className="auth-card">{children}</main>
-    <footer className="auth-bottom"><span>© 2026 OrchestrIQ Studio</span><span>Nền tảng tri thức Multi-Agent RAG</span></footer>
   </div>;
 }
 // Slime: mép trước vươn dài về phía đích (đầu mép phình tròn), mép sau bị kéo theo, tới nơi nảy nhẹ rồi đứng yên.
@@ -96,6 +96,10 @@ function slime(a: DOMRect, b: DOMRect) {
       borderRadius: `${l[0]} ${r[0]} ${r[0]} ${l[0]} / ${l[1]} ${r[1]} ${r[1]} ${l[1]}` };
   }), { duration: 900, fill: 'both', pseudoElement: '::view-transition-group(auth-brand)' });
 }
-export function AuthTabs({active}:{active:'login'|'register'|'recovery'}) {
-  return <nav className="auth-tabs" aria-label="Tài khoản"><span className="auth-tab-indicator" data-register={active==='register'} aria-hidden="true"/><Link to="/login" aria-current={active==='login'?'page':undefined}>Đăng nhập</Link><Link to="/register" aria-current={active==='register'?'page':undefined}>Đăng ký</Link></nav>;
+// Góc trên và chân của khung form (thay thanh logo phía trên thẻ): nút về trang giới thiệu, bản quyền và lời nhắc hỗ trợ.
+export function AuthBack() {
+  return <Link to="/" className="auth-back"><span aria-hidden="true"><ArrowLeft size={15}/></span>Trang giới thiệu</Link>;
+}
+export function AuthFoot() {
+  return <footer className="auth-foot"><span>© 2026 OrchestrIQ Studio</span><span>Cần hỗ trợ? <b>Liên hệ quản trị viên</b></span></footer>;
 }

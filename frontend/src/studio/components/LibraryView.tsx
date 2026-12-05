@@ -6,7 +6,7 @@ import { createPortal } from 'react-dom';
 import { lengthLabel } from '../utils/pages';
 import { DocumentReader } from './DocumentReader';
 import { PageViewer } from './library/PageViewer';
-import { AlertTriangle, BookOpen, CheckCircle2, Download, ChevronRight, FileDiff, FileSearch, Globe, GitCompareArrows, LayoutGrid, List, MessageSquare, MoreVertical, Search, Upload } from 'lucide-react';
+import { AlertTriangle, BookOpen, CheckCircle2, Download, ChevronRight, FileDiff, FileSearch, Globe, GitCompareArrows, LayoutGrid, List, MessageSquare, MoreVertical, Search, Trash2, Upload } from 'lucide-react';
 import { Conflict, libraryHealth, savedConflicts, Trouble, TroubleAct, troubles } from '../utils/libraryHealth';
 import { Classification, DOC_TYPES, OrgTerms, setDocType, libraryQuality, LibraryQuality, listWorkItems, documentValidity, DocValidity, getReport, listReports, sourceFileUrl, WorkspaceId } from '../services/api';
 import type { DocumentInfo } from '../types';
@@ -15,6 +15,8 @@ import { Cover, DriveLogo, Gauge, hueOf, titleOf, typeLabel } from './library/Li
 import { Menu } from './library/Menu';
 import { GoogleDriveModal } from './GoogleDriveModal';
 import { RemoteImportModal } from './RemoteImportModal';
+import { DeleteIconButton, useUndoDelete } from './DocumentDeleteUndo';
+import { useGridListFlip } from './ux/useGridListFlip';
 import '../styles/pages-2b.css';
 import '../styles/composer.css';
 import '../styles/library-2026.css';
@@ -37,6 +39,7 @@ type Props = {
   onOpenCompare: (pair?: { old: string; new: string }) => void;
   onAsk: (sourceId: string, name: string, question?: string) => void;
   onUploadFile: (file: File) => Promise<void>;
+  onDeleteDocument?: (docId: number) => Promise<void>;
   onImportRemote?: (payload: { url: string; title?: string; classification?: Classification; department_id?: string | null }) => Promise<void>;
   onRefreshDocs?: () => Promise<void> | void;
   remoteImportEnabled?: boolean;
@@ -45,19 +48,21 @@ type Props = {
   terms?: OrgTerms;
 };
 
-export const LibraryView: React.FC<Props> = ({ initialFind, docs, loading = false, workspaceId, onOpenProfile, onOpenConsistency, onOpenCompare, onAsk, onUploadFile, onImportRemote, onRefreshDocs, remoteImportEnabled = true, inOrg = false, orgLevel, terms }) => {
+export const LibraryView: React.FC<Props> = ({ initialFind, docs, loading = false, workspaceId, onOpenProfile, onOpenConsistency, onOpenCompare, onAsk, onUploadFile, onDeleteDocument, onImportRemote, onRefreshDocs, remoteImportEnabled = true, inOrg = false, orgLevel, terms }) => {
   const fileRef = useRef<HTMLInputElement>(null);
   const [uploading, setUploading] = useState(false);
+  const { restoredId, isPending, requestDelete, undoPill } = useUndoDelete<number>(onDeleteDocument);
   const [driveOpen, setDriveOpen] = useState(false);
   const [remoteOpen, setRemoteOpen] = useState(false);
   const [q, setQ] = useState(initialFind ?? '');
   const [type, setType] = useState('');
   const [kind, setKind] = useState('');
   const [grid, setGrid] = useState(() => { try { return localStorage.getItem('oq-lib-view') === 'grid'; } catch { return false; } });
+  const { containerRef: flipRef, captureBeforeFlip } = useGridListFlip(grid);
   const [limit, setLimit] = useState(PAGE);
   const [issuesOpen, setIssuesOpen] = useState(false);
   const [opened, setOpened] = useState<DocumentInfo | null>(null);
-  const view = (g: boolean) => { setGrid(g); try { localStorage.setItem('oq-lib-view', g ? 'grid' : 'list'); } catch { /* trình duyệt chặn lưu: dùng mặc định */ } };
+  const view = (g: boolean) => { captureBeforeFlip(); setGrid(g); try { localStorage.setItem('oq-lib-view', g ? 'grid' : 'list'); } catch { /* trình duyệt chặn lưu: dùng mặc định */ } };
   React.useEffect(() => { setType(''); setKind(''); setQ(initialFind ?? ''); }, [workspaceId]);
   // Word, Excel vừa tải đang được chuyển thành trang ở máy chủ: hỏi lại vài lần tới khi xong
   const waits = useRef(0);
@@ -171,7 +176,13 @@ export const LibraryView: React.FC<Props> = ({ initialFind, docs, loading = fals
   ];
 
   const viewable = (d: DocumentInfo) => d.file_kind === 'pdf' || d.file_kind === 'image';
-  const more = (d: DocumentInfo) => <Menu label={`Thao tác với ${d.source_file}`} className="lx-ic" align="end" items={[{ label: viewable(d) ? 'Xem trang' : 'Đọc', icon: <BookOpen size={17} />, onSelect: () => setOpened(d) }, { label: 'Hồ sơ', icon: <FileSearch size={17} />, onSelect: () => onOpenProfile(String(d.id)) }, { label: 'Hỏi', icon: <MessageSquare size={17} />, onSelect: () => ask(d) }, ...(d.file_kind && d.classification !== 'SECRET' ? [{ label: 'Tải tệp gốc', icon: <Download size={17} />, onSelect: () => { Object.assign(document.createElement('a'), { href: sourceFileUrl(String(d.id)), download: d.source_file }).click(); } }] : [])]}><MoreVertical size={18} /></Menu>;
+  const more = (d: DocumentInfo) => <Menu label={`Thao tác với ${d.source_file}`} className="lx-ic" align="end" items={[
+    { label: viewable(d) ? 'Xem trang' : 'Đọc', icon: <BookOpen size={17} />, onSelect: () => setOpened(d) },
+    { label: 'Hồ sơ', icon: <FileSearch size={17} />, onSelect: () => onOpenProfile(String(d.id)) },
+    { label: 'Hỏi', icon: <MessageSquare size={17} />, onSelect: () => ask(d) },
+    ...(d.file_kind && d.classification !== 'SECRET' ? [{ label: 'Tải tệp gốc', icon: <Download size={17} />, onSelect: () => { Object.assign(document.createElement('a'), { href: sourceFileUrl(String(d.id)), download: d.source_file }).click(); } }] : []),
+    ...(onDeleteDocument && d.id != null && d.can_delete !== false ? [{ label: 'Xóa tài liệu', icon: <Trash2 size={17} />, danger: true, onSelect: () => requestDelete({ id: d.id!, name: d.source_file }) }] : []),
+  ]}><MoreVertical size={18} /></Menu>;
 
   return (
     <main className="pg tl tone-overview lib">
@@ -208,27 +219,48 @@ export const LibraryView: React.FC<Props> = ({ initialFind, docs, loading = fals
                 <button type="button" aria-pressed={grid} aria-label="Lưới" title="Lưới" onClick={() => view(true)}><LayoutGrid size={16} /></button></span>
             </div>
             {error && <p className="note is-error" role="alert">{error}</p>}
-            <div className={`lx-card lx-docs${drag ? ' is-drag' : ''}${grid && shown.length ? ' is-grid' : ''}`}>
+            <div ref={flipRef} className={`lx-card lx-docs${drag ? ' is-drag' : ''}${grid && shown.length ? ' is-grid' : ''}`}>
             {loading && docs.length === 0 ? <p className="lx-none" role="status"><span className="spin is-dark" /> Đang tải danh sách tài liệu…</p> : docs.length === 0 ? <button type="button" className="lx-drop" onClick={() => fileRef.current?.click()} disabled={uploading}>
                 <span aria-hidden="true"><FileIcon name="a.docx" size={42} /><FileIcon name="a.pdf" size={54} /><FileIcon name="a.xlsx" size={42} /></span>
                 <b>{uploading ? 'Đang nạp tài liệu…' : 'Kéo thả tài liệu vào đây hoặc bấm để chọn tệp'}</b>
               </button>
               : shown.length === 0 ? <div className="lx-none"><span>Không có tài liệu khớp bộ lọc.</span><button type="button" className="lx-pill is-all" onClick={() => { setQ(''); setKind(''); setType(''); }}>Xóa lọc</button></div>
-              : grid ? <ul className="lx-grid">{page.map(d => <li key={String(d.id)} className="lx-it">
+              : grid ? <ul className="lx-grid">{page.filter(d => !isPending(d.id)).map(d => <li key={String(d.id)} data-flip-doc={String(d.id)} className="lx-it">
                   <header>{fileIco(d, 21)}<b title={d.source_file}>{titleOf(d.source_file)}</b>{more(d)}</header>
                   <div className="lx-view"><button type="button" className="lx-open" aria-label={`Mở ${d.source_file}`} onClick={() => setOpened(d)}><Cover doc={d} type={typeOf(d)} /></button>
                     <button type="button" className="lx-ask" aria-label={`Hỏi về ${d.source_file}`} onClick={() => ask(d)}><MessageSquare size={16} />Hỏi</button></div>
                   <div className="lx-ft">{typeBox(d)}<span title={facts(d)}>{lengthLabel(d)}</span></div>
                   <div className="lx-fl">{flags(d)}</div>
                 </li>)}</ul>
-              : <><div className="lx-hd" aria-hidden="true"><span /><span>Tên</span><span>Loại</span><span className="lx-n">Độ dài</span><span /></div>
-                <ul className="lx-list">{page.map(d => <li key={String(d.id)}>
-                  {fileIco(d, 25)}
-                  <div className="lx-nm"><button type="button" className="lx-name" title={d.source_file} onClick={() => setOpened(d)}>{titleOf(d.source_file)}</button>{flags(d)}<small>{d.owner && !d.mine ? `của ${d.owner}` : ''}</small></div>
-                  <span className="lx-type-w">{typeBox(d)}</span>
-                  <span className="lx-n" title={facts(d)}>{lengthLabel(d)}</span>
-                  <span className="lx-act"><button type="button" className="lx-ic lx-askr" aria-label={`Hỏi về ${d.source_file}`} title="Hỏi" onClick={() => ask(d)}><MessageSquare size={17} /></button>{more(d)}</span>
-                </li>)}</ul></>}
+              : <><div className={`lx-hd${onDeleteDocument ? ' has-del' : ''}`} aria-hidden="true"><span /><span>Tên</span><span>Loại</span><span className="lx-n">Độ dài</span><span /></div>
+                <ul className="lx-list">{page.map(d => {
+                  const gone = isPending(d.id);
+                  const back = d.id != null && restoredId === d.id;
+                  return (
+                    <li key={String(d.id)} data-flip-doc={String(d.id)} className={`dw-del-row dw-lx-item${gone ? ' is-gone' : ''}${back ? ' is-back' : ''}`}>
+                      <div>
+                        <div className="lx-row-grid dw-del-inner">
+                          {fileIco(d, 25)}
+                          <div className="lx-nm"><button type="button" className="lx-name" title={d.source_file} onClick={() => setOpened(d)}>{titleOf(d.source_file)}</button>{flags(d)}<small>{d.owner && !d.mine ? `của ${d.owner}` : ''}</small></div>
+                          <span className="lx-type-w">{typeBox(d)}</span>
+                          <span className="lx-n" title={facts(d)}>{lengthLabel(d)}</span>
+                          <span className="lx-act">
+                            <button type="button" className="lx-ic lx-askr" aria-label={`Hỏi về ${d.source_file}`} title="Hỏi" onClick={() => ask(d)}><MessageSquare size={17} /></button>
+                            {onDeleteDocument && d.id != null && d.can_delete !== false && (
+                              <DeleteIconButton
+                                label={`Xóa ${d.source_file}`}
+                                title="Xóa tài liệu (hoàn tác trong 5 giây)"
+                                disabled={gone}
+                                onClick={e => requestDelete({ id: d.id!, name: d.source_file }, e.detail === 0)}
+                              />
+                            )}
+                            {more(d)}
+                          </span>
+                        </div>
+                      </div>
+                    </li>
+                  );
+                })}</ul></>}
             {shown.length > limit && <button type="button" className="lx-more" onClick={() => setLimit(n => n + PAGE)}>Hiện thêm {Math.min(PAGE, shown.length - limit)} tài liệu</button>}
             </div>
           </section>
@@ -287,6 +319,7 @@ export const LibraryView: React.FC<Props> = ({ initialFind, docs, loading = fals
           terms={terms}
         />
       )}
+      {undoPill}
     </main>
   );
 };

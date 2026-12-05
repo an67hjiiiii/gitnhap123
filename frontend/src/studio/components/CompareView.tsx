@@ -9,6 +9,8 @@ import { ToolHeader } from './analysis/shared';
 import { saveBlob } from './analysis/exporters';
 import { DocumentReader } from './DocumentReader';
 import { CHANGE_LABEL, Change, changeTone, compareCsv, compareMarkdown, wordDiff } from '../utils/compareText';
+import { DiffDecision, DiffHunkReview } from './ux/DiffHunkReview';
+import { studioToast } from './ux/StudioToast';
 import '../styles/pages-2b.css';
 import '../styles/compare.css';
 
@@ -30,6 +32,8 @@ export const CompareView: React.FC<{ docs: Doc[]; workspaceId?: number | string;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [show, setShow] = useState<Set<Change>>(new Set(ORDER.filter(c => c !== 'UNCHANGED')));
+  const [reviewMode, setReviewMode] = useState<'table' | 'hunk'>('table');
+  const [decisions, setDecisions] = useState<Record<string, DiffDecision>>({});
   const [reader, setReader] = useState<{ id: string; name: string } | null>(null);
   const [saved, setSaved] = useState('');
 
@@ -44,7 +48,7 @@ export const CompareView: React.FC<{ docs: Doc[]; workspaceId?: number | string;
 
   const run = async (o = oldId, n = newId) => {
     if (!o || !n || o === n) { setError('Chọn hai tài liệu khác nhau: bản cũ và bản mới.'); return; }
-    setBusy(true); setError(null); setSaved('');
+    setBusy(true); setError(null); setSaved(''); setDecisions({});
     try { setResult(await compareVersions(o, n)); } catch (e: any) { setResult(null); setError(e.message); } finally { setBusy(false); }
   };
   useEffect(() => { if (initial?.old && initial?.new) { setOldId(initial.old); setNewId(initial.new); void run(initial.old, initial.new); } }, [initial?.old, initial?.new]);
@@ -52,13 +56,19 @@ export const CompareView: React.FC<{ docs: Doc[]; workspaceId?: number | string;
   const items = (result?.items ?? []).filter(it => show.has(it.change));
   const toggle = (c: Change) => setShow(s => { const n = new Set(s); n.has(c) ? n.delete(c) : n.add(c); return n; });
   const base = result ? `so-sanh_${result.old.source_name.replace(/\.\w+$/, '')}_${result.new.source_name.replace(/\.\w+$/, '')}`.slice(0, 80) : 'so-sanh';
-  const word = async () => { if (!result) return; try { saveBlob(`${base}.docx`, await exportDocx(compareMarkdown(result.old.source_name, result.new.source_name, result.items))); } catch (e: any) { setError(e.message); } };
-  const csv = () => { if (result) saveBlob(`${base}.csv`, new Blob([compareCsv(result.items)], { type: 'text/csv;charset=utf-8' })); };
+  const word = async () => { if (!result) return; try { saveBlob(`${base}.docx`, await exportDocx(compareMarkdown(result.old.source_name, result.new.source_name, result.items))); studioToast.success('Đã tải tệp Word', `${base}.docx`); } catch (e: any) { setError(e.message); } };
+  const csv = () => { if (result) { saveBlob(`${base}.csv`, new Blob([compareCsv(result.items)], { type: 'text/csv;charset=utf-8' })); studioToast.success('Đã tải bảng Excel (.csv)', `${base}.csv`); } };
   const auto = useRun({ tool: 'legal_admin:compare', kind: 'compare', ready: !!result && !busy, title: result ? `${result.old.source_name} → ${result.new.source_name}` : '', workspaceId, state: {}, payload: { ...result } });
   const save = async () => {
     if (!result) return;
-    try { await auto.saveNow(); setSaved('Đã lưu vào Kết quả'); }
-    catch (e: any) { setError(e.message); }
+    try {
+      await auto.saveNow();
+      setSaved('Đã lưu vào Kết quả');
+      studioToast.success('Đã lưu vào Kết quả', `${result.old.source_name} → ${result.new.source_name}`);
+    } catch (e: any) {
+      setError(e.message);
+      studioToast.error('Không lưu được kết quả', e.message);
+    }
   };
 
   const unit = (it: VersionItem, side: 'old' | 'new') => {
@@ -106,23 +116,54 @@ export const CompareView: React.FC<{ docs: Doc[]; workspaceId?: number | string;
             {ORDER.map(c => <button key={c} type="button" className={`cv-stat is-${changeTone(c)}${show.has(c) ? ' is-on' : ''}`} aria-pressed={show.has(c)} onClick={() => toggle(c)}>
               <b>{result.counts[c] ?? 0}</b><span>{CHANGE_LABEL[c]}</span></button>)}
             <div className="cv-acts">
+              <div className="set-seg" role="group" aria-label="Chế độ xem đối chiếu" style={{ marginRight: 6 }}>
+                <button type="button" aria-pressed={reviewMode === 'table'} onClick={() => setReviewMode('table')}>Song song</button>
+                <button type="button" aria-pressed={reviewMode === 'hunk'} onClick={() => setReviewMode('hunk')}>Rà soát từng mục</button>
+              </div>
               <button className="btn btn-ghost is-sm" onClick={word}><FileDown size={14} />Word</button>
               <button className="btn btn-ghost is-sm" onClick={csv}><FileSpreadsheet size={14} />Excel (.csv)</button>
               {canSaveReports() && <button className="btn btn-dark is-sm" onClick={save} disabled={!!saved}><Archive size={14} />{saved || 'Lưu vào Kết quả'}</button>}
             </div>
           </section>
-          <section className="dz-card cv-table" aria-label="Bảng đối chiếu">
-            <div className="cv-head"><span>Thay đổi</span>
-              <button type="button" onClick={() => setReader({ id: result.old.source_id, name: result.old.source_name })}><BookOpen size={14} />{result.old.source_name}</button>
-              <button type="button" onClick={() => setReader({ id: result.new.source_id, name: result.new.source_name })}><BookOpen size={14} />{result.new.source_name}</button></div>
-            {items.length === 0 ? <p className="cv-empty">Không có mục nào ở các loại đang chọn. Bấm các ô số phía trên để lọc.</p> : items.map((it, i) => (
-              <article key={i} className={`cv-row is-${changeTone(it.change)}`}>
-                <div className="cv-kind"><span className={`skc-badge is-${changeTone(it.change)}`}>{CHANGE_LABEL[it.change]}</span>
-                  {it.clauses && it.clauses.length > 0 && <ul>{it.clauses.map(c => <li key={c.clause}>Khoản {c.clause}: {c.change === 'ADDED' ? 'thêm' : c.change === 'REMOVED' ? 'bỏ' : 'sửa'}</li>)}</ul>}
-                  {it.numbers_changed && it.numbers_changed.length > 0 && <small>Số thay đổi: {it.numbers_changed.join(', ')}</small>}</div>
-                {unit(it, 'old')}{unit(it, 'new')}
-              </article>))}
-          </section>
+          {reviewMode === 'hunk' ? (
+            <section style={{ display: 'flex', flexDirection: 'column', gap: 10 }} aria-label="Rà soát từng thay đổi">
+              {items.length === 0 ? (
+                <section className="dz-card cv-table"><p className="cv-empty">Không có mục nào ở các loại đang chọn. Bấm các ô số phía trên để lọc.</p></section>
+              ) : (
+                items.map((it, i) => {
+                  const key = `${it.change}_${it.old?.key ?? it.new?.key ?? i}`;
+                  const heading = it.new?.key || it.old?.key || `Mục ${i + 1}`;
+                  const sub = CHANGE_LABEL[it.change];
+                  const oldStr = it.old ? `${it.old.title ? `${it.old.title}: ` : ''}${it.old.body}` : '';
+                  const newStr = it.new ? `${it.new.title ? `${it.new.title}: ` : ''}${it.new.body}` : '';
+                  return (
+                    <DiffHunkReview
+                      key={key}
+                      title={heading}
+                      subtitle={sub}
+                      oldText={oldStr}
+                      newText={newStr}
+                      decision={decisions[key] ?? 'pending'}
+                      onDecisionChange={next => setDecisions(prev => ({ ...prev, [key]: next }))}
+                    />
+                  );
+                })
+              )}
+            </section>
+          ) : (
+            <section className="dz-card cv-table" aria-label="Bảng đối chiếu">
+              <div className="cv-head"><span>Thay đổi</span>
+                <button type="button" onClick={() => setReader({ id: result.old.source_id, name: result.old.source_name })}><BookOpen size={14} />{result.old.source_name}</button>
+                <button type="button" onClick={() => setReader({ id: result.new.source_id, name: result.new.source_name })}><BookOpen size={14} />{result.new.source_name}</button></div>
+              {items.length === 0 ? <p className="cv-empty">Không có mục nào ở các loại đang chọn. Bấm các ô số phía trên để lọc.</p> : items.map((it, i) => (
+                <article key={i} className={`cv-row is-${changeTone(it.change)}`}>
+                  <div className="cv-kind"><span className={`skc-badge is-${changeTone(it.change)}`}>{CHANGE_LABEL[it.change]}</span>
+                    {it.clauses && it.clauses.length > 0 && <ul>{it.clauses.map(c => <li key={c.clause}>Khoản {c.clause}: {c.change === 'ADDED' ? 'thêm' : c.change === 'REMOVED' ? 'bỏ' : 'sửa'}</li>)}</ul>}
+                    {it.numbers_changed && it.numbers_changed.length > 0 && <small>Số thay đổi: {it.numbers_changed.join(', ')}</small>}</div>
+                  {unit(it, 'old')}{unit(it, 'new')}
+                </article>))}
+            </section>
+          )}
         </>}
         {!result && !busy && <section className="dz-card cv-intro">
           <h3>Cách dùng</h3>

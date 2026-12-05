@@ -74,7 +74,8 @@ export interface LiveEffects {
 const NO_EFFECTS: LiveEffects = {
   requestArrived: false, cabinetOpen: false, whiteboardCards: 0, analystChartActive: false, qcApproved: false, finalReportReady: false,
 };
-const IDLE_FRAME_MS = 1000 / 12;   // đứng yên: 12 khung/giây đủ cho nhịp thở, zzz
+const IDLE_FRAME_MS = 1000 / 12;
+const SHADER_WARM_MAX_MS = 5000;  // chờ GPU biên dịch shader nền tối đa chừng này rồi vẽ khung đầu dù chưa xong   // đứng yên: 12 khung/giây đủ cho nhịp thở, zzz
 const LOW_ACTIVE_FRAME_MS = 1000 / 24; // máy GPU mềm / mức thấp: giữ nhịp mượt 24 FPS không nghẽn CPU
 const AUTO_DOWNGRADE_FPS = 24;     // chỉ hạ Cao -> Vừa khi thực sự tụt sâu < 24 FPS liên tục 2 chu kỳ
 const AUTO_LOW_FPS = 16;           // chỉ hạ Vừa -> Thấp khi thực sự giật nặng < 16 FPS liên tục 2 chu kỳ
@@ -108,6 +109,8 @@ export interface StudioEngineCallbacks {
   onFlowBadgesMoved?: (badges: ProjectedFlowBadge[]) => void;
   /** nhật ký trao đổi gần nhất giữa các Agent (Ai ➔ Ai · nội dung) */
   onFlowLogsUpdated?: (logs: FlowLogItem[]) => void;
+  /** landing: không tải khuôn viên DTU (nặng, không cần cho cảnh trong phòng) */
+  noCampus?: boolean;
 }
 
 interface AgentMover {
@@ -302,6 +305,7 @@ export class Office3DEngine implements Studio3DController {
   private onScreen = true;
   private intersection: IntersectionObserver | null = null;
   private frameIndex = 0;
+  private warmStart = 0;
   private lastAnchorSig = '';
   private lastAnchorPosSig = '';
   private wallSteps: { label: string; state: WallStepState }[] = [];
@@ -562,6 +566,81 @@ export class Office3DEngine implements Studio3DController {
     this.scheduleNextFrame();
   }
 
+  /** Shader của cảnh đã biên dịch xong chưa. Không dùng compileAsync (xem ghi chú cuối hàm khởi tạo): ở đây chỉ hỏi
+   *  COMPLETION_STATUS của chương trình còn sống (isProgram), nên không chạm chương trình đã bị xóa giữa chừng. */
+  private shadersWarm(now: number): boolean {
+    const gl = this.gl;
+    if (!this.warmStart) {
+      this.warmStart = now;
+      this.renderer.compile(this.scene, this.camera);
+      if (this.renderer.shadowMap.enabled && !this.isSoftwareGl) this.compileShadowPrograms();
+    }
+    if (this.isSoftwareGl || now - this.warmStart > SHADER_WARM_MAX_MS) return true;
+    const ext = gl.getExtension('KHR_parallel_shader_compile');
+    if (!ext) return now - this.warmStart > 600;
+    if (!this.warmQueue) {
+      const programs = (this.renderer.info.programs ?? []) as unknown as { program: WebGLProgram; getUniforms: () => unknown }[];
+      if (!programs.every((p) => !gl.isProgram(p.program) || gl.getProgramParameter(p.program, ext.COMPLETION_STATUS_KHR) === true)) return false;
+      // Biên dịch xong nhưng lần dùng đầu mỗi chương trình (đọc uniform, ANGLE hoàn tất liên kết) và lần tải texture lên GPU
+      // vẫn chặn luồng chính ~600 ms nếu dồn vào khung đầu: chia ra nhiều khung trong lúc canvas còn ẩn.
+      const textures = new Set<THREE.Texture>();
+      this.scene.traverse((o) => {
+        const mat = (o as THREE.Mesh).material;
+        if (!mat) return;
+        for (const m of Array.isArray(mat) ? mat : [mat]) {
+          for (const v of Object.values(m)) if ((v as THREE.Texture)?.isTexture && !(v as THREE.VideoTexture).isVideoTexture) textures.add(v as THREE.Texture);
+        }
+      });
+      this.warmQueue = [
+        ...programs.map((p) => () => { if (gl.isProgram(p.program)) p.getUniforms(); }),
+        ...[...textures].map((t) => () => this.renderer.initTexture(t)),
+      ];
+      this.perf.build.warmMs = Math.round(now - this.warmStart);
+    }
+    const t0 = performance.now();
+    while (this.warmQueue.length && performance.now() - t0 < 8) this.warmQueue.shift()!();
+    return this.warmQueue.length === 0;
+  }
+  private warmQueue: (() => void)[] | null = null;
+  private shadowWarmMats: THREE.Material[] = [];
+
+  /** Shader vẽ bóng chỉ sinh ra trong lượt vẽ bóng nên compile() bỏ sót, và lượt bóng đầu biên dịch nó đồng bộ (~300 ms).
+   *  Vẽ "khô" một lượt (canvas còn ẩn, không lệnh vẽ nào tới GPU) chỉ để ghi lại vật liệu bóng từng vật, rồi compile() các
+   *  vật với bản sao vật liệu đó để GPU biên dịch nền cùng shader khác. Bản sao giữ tới sau khung đầu để chương trình không bị xóa. */
+  private compileShadowPrograms(): void {
+    const r = this.renderer;
+    const orig = r.renderBufferDirect;
+    const picks = new Map<string, [THREE.Mesh, THREE.Material]>();
+    r.renderBufferDirect = (_c, _s, _g, material, object) => {
+      const m = material as THREE.MeshDepthMaterial;
+      if (!m.isMeshDepthMaterial && !(material as THREE.MeshDistanceMaterial).isMeshDistanceMaterial) return;
+      const o = object as THREE.Mesh & { isInstancedMesh?: boolean; isSkinnedMesh?: boolean };
+      const k = [m.type, m.side, !!m.map, !!m.alphaMap, m.alphaTest > 0, !!o.isInstancedMesh, !!o.isSkinnedMesh, !!o.morphTargetInfluences?.length].join();
+      if (!picks.has(k)) picks.set(k, [o, m.clone()]);
+    };
+    try {
+      r.shadowMap.needsUpdate = true;
+      r.render(this.scene, this.camera);
+    } finally {
+      r.renderBufferDirect = orig;
+      r.shadowMap.needsUpdate = true;
+      this.shadowDirty = true;
+    }
+    // Lượt bóng vẽ vào render target (không tone mapping, màu tuyến tính): khóa shader phải khớp điều đó.
+    const rt = new THREE.WebGLRenderTarget(1, 1);
+    const prevRt = r.getRenderTarget();
+    r.setRenderTarget(rt);
+    for (const [o, m] of picks.values()) {
+      const own = o.material;
+      o.material = m;
+      r.compile(o, this.camera, this.scene);
+      o.material = own;
+      this.shadowWarmMats.push(m);
+    }
+    r.setRenderTarget(prevRt);
+    rt.dispose();
+  }
+
   private handleVisibilityChange = (): void => {
     if (this.disposed) return;
     if (!document.hidden && this.onScreen && this.rafId === null) {
@@ -573,6 +652,7 @@ export class Office3DEngine implements Studio3DController {
 
   /** Tải & dựng khuôn viên ĐH Duy Tân chia lát thời gian (chỉ 1 lần): không chặn main thread lúc mở trang, nhưng hoàn tất tức thì nếu người dùng lăn/bấm ra ngoài. */
   private ensureCampusLoaded(urgent = false): void {
+    if (this.callbacks.noCampus) return;
     if (urgent) this.campusUrgent = true;
     if (this.cityEnv || this.campusLoadPromise || this.disposed) return;
     this.campusLoadPromise = import('./dtuCampusEnvironment')
@@ -1307,6 +1387,7 @@ export class Office3DEngine implements Studio3DController {
     this.disposed = true;
     this.intersection?.disconnect();
     document.removeEventListener('visibilitychange', this.handleVisibilityChange);
+    this.shadowWarmMats.forEach((m) => m.dispose());
     if (this.campusIdleHandle !== null) {
       const w = window as unknown as { cancelIdleCallback?: (id: number) => void };
       if (typeof w.cancelIdleCallback === 'function') w.cancelIdleCallback(this.campusIdleHandle);
@@ -2123,8 +2204,10 @@ export class Office3DEngine implements Studio3DController {
     pos.copy(target).addScaledVector(dir, len * this.viewFit);
   }
 
+  /** Chỉ giữ một vòng vẽ: markActive() đã tự lên lịch rồi nơi gọi lại lên lịch thêm lần nữa thì trước đây sinh hai vòng
+   *  chạy song song (vẽ 120 khung/s trên màn 60 Hz, tốn gấp đôi CPU/GPU). tick() và poll() xóa rafId trước khi lên lịch tiếp. */
   private scheduleNextFrame(): void {
-    if (this.disposed) return;
+    if (this.disposed || this.rafId !== null) return;
     this.rafId = requestAnimationFrame(this.tick);
   }
 
@@ -2137,6 +2220,7 @@ export class Office3DEngine implements Studio3DController {
         gl2.flush();
         const started = performance.now();
         const poll = () => {
+          this.rafId = null;
           if (this.disposed) {
             gl2.deleteSync(sync);
             return;
@@ -2166,11 +2250,17 @@ export class Office3DEngine implements Studio3DController {
   };
 
   private tick = (now: number): void => {
+    this.rafId = null;
     if (this.disposed) return;
-    if (!this.onScreen || document.hidden || this.container.offsetParent === null) {
+    // Khung đầu: ra lệnh biên dịch shader rồi để GPU biên dịch nền (ảnh tĩnh vẫn hiện bên dưới canvas), thay vì luồng chính
+    // đứng chờ ~2 s ở lần vẽ đầu ngay lúc người xem đang cuộn tới. Việc này và khung đầu chạy cả khi cảnh còn khuất
+    // (landing dựng sẵn lúc người xem dừng cuộn), để lúc cuộn tới không còn phải biên dịch hay vẽ bóng lần đầu.
+    const firstFrame = this.perf.frames === 0;
+    if (document.hidden || this.container.offsetParent === null || (!this.onScreen && !firstFrame)) {
       this.rafId = null;
       return; // khuất màn hình hoặc chuyển sang tab khác: dừng hẳn WebGL, không tốn CPU/GPU
     }
+    if (firstFrame && !this.shadersWarm(now)) { this.scheduleNextFrame(); return; }
     const active = this.isActive(now);
     const minFrameMs = !active ? IDLE_FRAME_MS : (this.isSoftwareGl && this.quality === 'low' ? LOW_ACTIVE_FRAME_MS : 0);
     if (minFrameMs > 0 && now - this.lastRenderAt < minFrameMs) { this.scheduleNextFrame(); return; }
@@ -2310,7 +2400,7 @@ export class Office3DEngine implements Studio3DController {
     }
     this.emitProjectedAnchors();
     const work = performance.now() - workStart;
-    this.perf.frames++; this.perf.workMs += work; this.perf.maxWorkMs = Math.max(this.perf.maxWorkMs, work);
+    this.perf.frames++; this.perf.workMs += work; this.perf.maxWorkMs = Math.max(this.perf.maxWorkMs, work); if (this.perf.frames === 1) { this.perf.build.firstWork = Math.round(work); }
 
     if (this.telemetryDirty && !interacting) {
       this.telemetryDirty = false;

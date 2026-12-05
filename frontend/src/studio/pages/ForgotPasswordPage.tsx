@@ -1,9 +1,10 @@
 import React, { useState } from 'react';
 import { Link } from 'react-router-dom';
-import { AlertCircle, ArrowRight, Check, Database, Eye, EyeOff, KeyRound, Lock, Mail } from 'lucide-react';
+import { AlertCircle, ArrowRight, Check, Database, KeyRound, Lock, Mail } from 'lucide-react';
 import { AuthBrandSide } from '../components/auth/AuthBrandSide';
-import { AuthPageFrame, AuthTabs } from '../components/auth/AuthPageFrame';
+import { AuthPageFrame, AuthBack, AuthFoot } from '../components/auth/AuthPageFrame';
 import { completePasswordReset, requestPasswordReset } from '../services/api';
+import { PasswordStrengthField } from '../components/ux/PasswordStrengthField';
 
 type Step = 'request' | 'confirm' | 'done';
 
@@ -68,15 +69,15 @@ export const ForgotPasswordPage: React.FC = () => {
       <AuthBrandSide quote="Khôi phục quyền truy cập vào không gian làm việc của bạn." />
 
       <div className="auth-form-panel">
-        <AuthTabs active="recovery" />
+        <AuthBack/>
 
         <div className="max-w-md w-full mx-auto my-auto py-8 space-y-6">
           <div className="space-y-1.5">
             <h1 tabIndex={-1} className="text-2xl font-bold tracking-tight text-slate-900">
-              Khôi phục quyền truy cập
+              Quên mật khẩu
             </h1>
             <p className="text-xs sm:text-sm text-slate-500">
-              Gửi yêu cầu khôi phục và nhập mã xác nhận một lần để đặt lại mật khẩu mới.
+              Nhớ ra mật khẩu? <Link to="/login">Đăng nhập</Link>
             </p>
           </div>
 
@@ -193,29 +194,17 @@ export const ForgotPasswordPage: React.FC = () => {
                 <label htmlFor="recovery-new-pw" className="text-xs font-semibold text-slate-700">
                   Mật khẩu mới (tối thiểu 8 ký tự)
                 </label>
-                <div className="relative rounded-xl border border-slate-300 focus-within:border-indigo-600 focus-within:ring-2 focus-within:ring-indigo-100 bg-white transition-all shadow-2xs">
-                  <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-slate-400">
-                    <Lock className="w-4 h-4" />
-                  </div>
-                  <input
-                    id="recovery-new-pw"
-                    type={showPassword ? 'text' : 'password'}
-                    value={newPassword}
-                    onChange={(e) => setNewPassword(e.target.value)}
-                    minLength={8}
-                    required
-                    autoComplete="new-password"
-                    className="w-full pl-10 pr-10 py-2.5 text-sm text-slate-900 outline-none rounded-xl"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowPassword((v) => !v)}
-                    aria-label={showPassword ? 'Ẩn mật khẩu' : 'Hiện mật khẩu'}
-                    className="absolute inset-y-0 right-0 pr-3 flex items-center text-slate-400 hover:text-slate-600 cursor-pointer"
-                  >
-                    {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                  </button>
-                </div>
+                <PasswordStrengthField
+                  id="recovery-new-pw"
+                  value={newPassword}
+                  onChange={setNewPassword}
+                  showPassword={showPassword}
+                  onToggleShow={() => setShowPassword(v => !v)}
+                  minLength={8}
+                  required
+                  autoComplete="new-password"
+                  leadingIcon={<Lock className="w-4 h-4" />}
+                />
               </div>
 
               <div className="space-y-1.5">
@@ -273,10 +262,7 @@ export const ForgotPasswordPage: React.FC = () => {
           </div>
         </div>
 
-        <div className="pt-4 border-t border-slate-100 flex items-center justify-between text-[11px] text-slate-400 font-mono">
-          <span>Hỗ trợ: quản trị viên hệ thống của bạn</span>
-          <span>OrchestrIQ Studio</span>
-        </div>
+        <AuthFoot/>
       </div>
     </AuthPageFrame>
   );

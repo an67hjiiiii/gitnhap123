@@ -35,6 +35,9 @@ import { researchMode, setResearchMode } from '../utils/researchMode';
 import { Avatar } from './Avatar';
 import { ToolHeader } from './analysis/shared';
 import { serverDate } from '../utils/time';
+import { DirtySaveBar } from './ux/DirtySaveBar';
+import { PasswordStrengthField } from './ux/PasswordStrengthField';
+import { studioToast } from './ux/StudioToast';
 import '../styles/pages-2b.css';
 
 type Props = {
@@ -78,29 +81,46 @@ export const SettingsView: React.FC<Props> = ({
   // ---- Cập nhật họ tên hiển thị ----
   const [displayName, setDisplayName] = useState(user.full_name || '');
   const [savingName, setSavingName] = useState(false);
+  const [flashName, setFlashName] = useState(false);
   const [nameMsg, setNameMsg] = useState<{ tone: 'ok' | 'err'; text: string } | null>(null);
   useEffect(() => { setDisplayName(user.full_name || ''); }, [user.full_name]);
 
-  const handleSaveName = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const nameDirtyCount = displayName.trim() !== (user.full_name || '').trim() ? 1 : 0;
+
+  const saveDisplayName = async (): Promise<boolean> => {
     const trimmed = displayName.trim();
-    if (!trimmed) { setNameMsg({ tone: 'err', text: 'Vui lòng nhập họ và tên hiển thị.' }); return; }
+    if (!trimmed) {
+      setNameMsg({ tone: 'err', text: 'Vui lòng nhập họ và tên hiển thị.' });
+      studioToast.error('Chưa nhập họ tên', 'Vui lòng nhập họ và tên hiển thị.');
+      return false;
+    }
     setSavingName(true); setNameMsg(null);
     try {
       const updated = await updateProfile(trimmed);
       onUserChange?.(updated);
       setNameMsg({ tone: 'ok', text: 'Đã cập nhật họ tên hiển thị.' });
+      studioToast.success('Đã lưu hồ sơ', `Tên hiển thị mới: ${trimmed}`);
+      return true;
     } catch (err: any) {
-      setNameMsg({ tone: 'err', text: err.message || 'Không cập nhật được họ tên.' });
+      const msg = err.message || 'Không cập nhật được họ tên.';
+      setNameMsg({ tone: 'err', text: msg });
+      studioToast.error('Không cập nhật được họ tên', msg);
+      return false;
     } finally {
       setSavingName(false);
     }
+  };
+
+  const handleSaveName = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await saveDisplayName();
   };
 
   // ---- Đổi mật khẩu ----
   const [curPw, setCurPw] = useState('');
   const [newPw, setNewPw] = useState('');
   const [confirmPw, setConfirmPw] = useState('');
+  const [showNewPw, setShowNewPw] = useState(false);
   const [savingPw, setSavingPw] = useState(false);
   const [pwMsg, setPwMsg] = useState<{ tone: 'ok' | 'err'; text: string } | null>(null);
 
@@ -114,15 +134,16 @@ export const SettingsView: React.FC<Props> = ({
     try {
       const r = await changePassword(curPw, newPw);
       setCurPw(''); setNewPw(''); setConfirmPw('');
-      setPwMsg({
-        tone: 'ok',
-        text: r.revoked_sessions > 0
-          ? `Đã đổi mật khẩu và tự động đăng xuất ${r.revoked_sessions} phiên trên thiết bị khác.`
-          : 'Đã đổi mật khẩu thành công.',
-      });
+      const okText = r.revoked_sessions > 0
+        ? `Đã đổi mật khẩu và tự động đăng xuất ${r.revoked_sessions} phiên trên thiết bị khác.`
+        : 'Đã đổi mật khẩu thành công.';
+      setPwMsg({ tone: 'ok', text: okText });
+      studioToast.success('Đã đổi mật khẩu', okText);
       void refreshSessions();
     } catch (err: any) {
-      setPwMsg({ tone: 'err', text: err.message || 'Không thể đổi mật khẩu.' });
+      const msg = err.message || 'Không thể đổi mật khẩu.';
+      setPwMsg({ tone: 'err', text: msg });
+      studioToast.error('Không thể đổi mật khẩu', msg);
     } finally {
       setSavingPw(false);
     }
@@ -142,10 +163,14 @@ export const SettingsView: React.FC<Props> = ({
     setRevoking(true); setSessMsg('');
     try {
       const r = await revokeOtherSessions();
-      setSessMsg(r.revoked_sessions > 0 ? `Đã đăng xuất ${r.revoked_sessions} phiên khác.` : 'Không có phiên nào khác để đăng xuất.');
+      const text = r.revoked_sessions > 0 ? `Đã đăng xuất ${r.revoked_sessions} phiên khác.` : 'Không có phiên nào khác để đăng xuất.';
+      setSessMsg(text);
+      studioToast.success('Quản lý phiên đăng nhập', text);
       await refreshSessions();
     } catch (err: any) {
-      setSessMsg(err.message || 'Không thể đăng xuất các thiết bị khác.');
+      const msg = err.message || 'Không thể đăng xuất các thiết bị khác.';
+      setSessMsg(msg);
+      studioToast.error('Không thể đăng xuất thiết bị khác', msg);
     } finally {
       setRevoking(false);
     }
@@ -155,6 +180,18 @@ export const SettingsView: React.FC<Props> = ({
     <main className="pg tl tone-overview set">
       <div className="pg-col">
         <ToolHeader Icon={Settings} title="Cài đặt" desc="Hồ sơ cá nhân, bảo mật tài khoản, giao diện, chế độ nhà nghiên cứu và nguồn tài liệu." />
+        <DirtySaveBar
+          dirtyCount={nameDirtyCount}
+          saving={savingName}
+          onSave={saveDisplayName}
+          onDiscard={() => {
+            setDisplayName(user.full_name || '');
+            setNameMsg(null);
+            setFlashName(false);
+            window.requestAnimationFrame(() => setFlashName(true));
+            window.setTimeout(() => setFlashName(false), 850);
+          }}
+        />
 
         <section className="dz-card set-profile">
           <Avatar value={user.avatar ?? undefined} className="sb-avatar is-xl">{user.full_name.charAt(0)}</Avatar>
@@ -172,7 +209,7 @@ export const SettingsView: React.FC<Props> = ({
             <form className="set-form" onSubmit={handleSaveName}>
               <label htmlFor="set-display-name">Họ và tên hiển thị</label>
               <div className="set-inline">
-                <input id="set-display-name" type="text" maxLength={128} value={displayName} onChange={e => setDisplayName(e.target.value)} placeholder="Nhập họ và tên…" />
+                <input id="set-display-name" className={flashName ? 'ux-flash-field' : undefined} type="text" maxLength={128} value={displayName} onChange={e => setDisplayName(e.target.value)} placeholder="Nhập họ và tên…" />
                 <button type="submit" className="btn btn-dark is-sm" disabled={savingName || displayName.trim() === user.full_name}>
                   <Save size={14} />{savingName ? 'Đang lưu…' : 'Lưu tên'}
                 </button>
@@ -189,9 +226,17 @@ export const SettingsView: React.FC<Props> = ({
               <label htmlFor="set-pw-cur">Mật khẩu hiện tại</label>
               <input id="set-pw-cur" type="password" autoComplete="current-password" value={curPw} onChange={e => setCurPw(e.target.value)} placeholder="Nhập mật khẩu đang dùng" />
               <label htmlFor="set-pw-new">Mật khẩu mới <small>(tối thiểu 8 ký tự)</small></label>
-              <input id="set-pw-new" type="password" autoComplete="new-password" value={newPw} onChange={e => setNewPw(e.target.value)} placeholder="Nhập mật khẩu mới" />
+              <PasswordStrengthField
+                id="set-pw-new"
+                value={newPw}
+                onChange={setNewPw}
+                showPassword={showNewPw}
+                onToggleShow={() => setShowNewPw(v => !v)}
+                placeholder="Nhập mật khẩu mới"
+                compact
+              />
               <label htmlFor="set-pw-cf">Nhập lại mật khẩu mới</label>
-              <input id="set-pw-cf" type="password" autoComplete="new-password" value={confirmPw} onChange={e => setConfirmPw(e.target.value)} placeholder="Xác nhận mật khẩu mới" />
+              <input id="set-pw-cf" type={showNewPw ? 'text' : 'password'} autoComplete="new-password" value={confirmPw} onChange={e => setConfirmPw(e.target.value)} placeholder="Xác nhận mật khẩu mới" />
               <button type="submit" className="btn btn-dark is-sm" disabled={savingPw || !curPw || !newPw || !confirmPw}>
                 <KeyRound size={14} />{savingPw ? 'Đang cập nhật…' : 'Cập nhật mật khẩu'}
               </button>
@@ -253,8 +298,16 @@ export const SettingsView: React.FC<Props> = ({
                   setMemEnabled(next);
                   setMemMsg('');
                   void setMemoryEnabled(next)
-                    .then(() => { setMemMsg(next ? 'Đã bật bộ nhớ dài hạn.' : 'Đã tạm tắt bộ nhớ dài hạn.'); })
-                    .catch((err: Error) => { setMemEnabled(!next); setMemMsg(err.message); });
+                    .then(() => {
+                      const msg = next ? 'Đã bật bộ nhớ dài hạn.' : 'Đã tạm tắt bộ nhớ dài hạn.';
+                      setMemMsg(msg);
+                      studioToast.success('Bộ nhớ dài hạn', msg);
+                    })
+                    .catch((err: Error) => {
+                      setMemEnabled(!next);
+                      setMemMsg(err.message);
+                      studioToast.error('Không cập nhật được bộ nhớ', err.message);
+                    });
                 }}
               />
               <span>{memEnabled ? 'Đang bật bộ nhớ dài hạn' : 'Đang tạm tắt bộ nhớ dài hạn'}</span>

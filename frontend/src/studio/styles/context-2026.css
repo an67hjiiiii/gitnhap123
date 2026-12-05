@@ -183,7 +183,7 @@
 .st-app .cx-kb li:not(.is-used){opacity:.78}
 .st-app .cx-tag.is-use{display:inline-flex;align-items:center;gap:3px;background:var(--accent);color:#fff}
 .st-app .cx-kb-live{display:flex;align-items:center;gap:8px;margin:0;padding:8px 12px 2px;font-size:12.5px;color:var(--muted)}
-.st-app .file-ico{flex:none;filter:drop-shadow(0 2px 3px rgba(15,27,43,.12))}
+.st-app .file-ico{flex:none}
 /* biểu tượng tệp dùng chung trong Kho tài liệu và Thư viện: bỏ ô nền màu cũ */
 .st-app .kb-ic.is-file,.st-app .lib-ext.is-file{background:transparent!important;box-shadow:none!important;width:auto;height:auto;color:inherit}
 .st-app[data-theme="dark"] .cx-kb li.is-used{background:rgba(76,143,230,.1)}

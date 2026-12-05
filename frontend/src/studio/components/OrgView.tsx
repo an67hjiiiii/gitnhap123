@@ -16,6 +16,10 @@ import { SecretAccessPanel } from './SecretAccessPanel';
 import { useDismiss } from './Header';
 import { StudioModal } from './StudioModal';
 import { LABEL_FIELDS, OrgWizard, PRESET_ICON, coverOf } from './OrgWizard';
+import { DirtySaveBar } from './ux/DirtySaveBar';
+import { InlineTitleEdit } from './ux/InlineTitleEdit';
+import { OrgInviteCard } from './ux/OrgInviteCard';
+import { studioToast } from './ux/StudioToast';
 import './profile/tools.css';
 import '../styles/org.css';
 
@@ -233,6 +237,8 @@ function SpaceManager({ spaceId, docs, onOpenSpace, onChanged, onAsk, onShowAll 
   const [secret, setSecret] = useState<{ label: string; value: string } | null>(null);
   const [tab, setTab] = useState<SpaceTab>('overview');
   const [inviting, setInviting] = useState(false);
+  const [namingDirty, setNamingDirty] = useState(false);
+  const [namingShake, setNamingShake] = useState(0);
   const [q, setQ] = useState('');
   const [fLevel, setFLevel] = useState('');
   const [fUnit, setFUnit] = useState('');
@@ -245,9 +251,24 @@ function SpaceManager({ spaceId, docs, onOpenSpace, onChanged, onAsk, onShowAll 
   };
   useEffect(() => { void load(); }, [spaceId]);
   useEffect(() => { if (!notice) return; const t = window.setTimeout(() => setNotice(''), 6000); return () => window.clearTimeout(t); }, [notice]);
-  const run = async (fn: () => Promise<string | void>, refreshDocs = false) => {
+  const run = async (fn: () => Promise<string | void>, refreshDocs = false): Promise<boolean> => {
     setBusy(true); setError(''); setNotice('');
-    try { const m = await fn(); if (m) setNotice(m); await load(); if (refreshDocs) await onChanged(); } catch (e: any) { setError(e.message); } finally { setBusy(false); }
+    try {
+      const m = await fn();
+      if (m) {
+        setNotice(m);
+        studioToast.success(m);
+      }
+      await load();
+      if (refreshDocs) await onChanged();
+      return true;
+    } catch (e: any) {
+      setError(e.message);
+      studioToast.error('Không thực hiện được', e.message);
+      return false;
+    } finally {
+      setBusy(false);
+    }
   };
 
   const depName = useMemo(() => Object.fromEntries((space?.departments || []).map(d => [d.department_id, d.name])), [space]);
@@ -286,7 +307,12 @@ function SpaceManager({ spaceId, docs, onOpenSpace, onChanged, onAsk, onShowAll 
   ];
   // một đơn vị thì không có tab đơn vị: phần đơn vị nằm trong Cài đặt để vẫn thêm được đơn vị khi cần chia nhỏ
   const units = <DepartmentPanel space={space} docs={docs} exec={exec} busy={busy}
-    onRename={(id, name) => run(async () => { await renameDepartment(spaceId, id, name); return `Đã đổi tên thành ${name}.`; }, true)}
+    onRename={async (id, name) => {
+      await renameDepartment(spaceId, id, name);
+      studioToast.success(`Đã đổi tên thành ${name}.`);
+      await load();
+      await onChanged();
+    }}
     onAdd={name => run(async () => { await createDepartment(spaceId, name); return `Đã thêm ${t.unit} ${name}.`; }, true)}
     onDelete={(id, name) => run(async () => { await deleteDepartment(spaceId, id); return `Đã xóa ${t.unit} ${name}.`; }, true)} />;
   const pendingPanel = pending.length > 0 && canInvite && <section className="dz-card og-pending">
@@ -303,7 +329,13 @@ function SpaceManager({ spaceId, docs, onOpenSpace, onChanged, onAsk, onShowAll 
           <p className="og-crumb"><button type="button" onClick={onShowAll}>Tổ chức</button><span aria-hidden="true">/</span><b>{space.name}</b></p>
           <nav className="og-seg" role="tablist" aria-label={`Quản lý ${t.org}`}>
             {tabs.map(x => <button key={x.id} role="tab" id={`og-tab-${x.id}`} aria-selected={tab === x.id} aria-controls="og-tabpanel"
-              className={tab === x.id ? 'is-on' : ''} onClick={() => setTab(x.id)}>
+              className={tab === x.id ? 'is-on' : ''} onClick={() => {
+                if (tab === 'settings' && x.id !== 'settings' && namingDirty) {
+                  setNamingShake(k => k + 1);
+                  return;
+                }
+                setTab(x.id);
+              }}>
               {x.label}{x.count !== undefined && <em>{x.count}</em>}{x.alert && <i className="og-dot" aria-label="Có yêu cầu chờ duyệt" />}
             </button>)}
           </nav>
@@ -315,13 +347,16 @@ function SpaceManager({ spaceId, docs, onOpenSpace, onChanged, onAsk, onShowAll 
             ]} />
           </div>
         </section>
-        {/* kết quả thao tác hiện nổi ở góc màn hình: nút bấm có thể nằm cuối trang, xa phần đầu */}
-        {(error || notice) && <div className={`st-toast is-${error ? 'error' : 'ok'}`} role={error ? 'alert' : 'status'}>
-          <span>{error || notice}</span><button onClick={() => { setError(''); setNotice(''); }} aria-label="Đóng thông báo">×</button></div>}
 
         <div className="og-tabpanel" id="og-tabpanel" role="tabpanel" aria-labelledby={`og-tab-${tab}`} key={tab}>
           {tab === 'overview' && <Overview space={space} docs={docs} invites={invites} terms={t} preset={preset} depName={depName} busy={busy}
             canInvite={canInvite} onTab={setTab} onInvite={() => setInviting(true)} onAsk={onAsk}
+            onRenameSpace={async name => {
+              await updateSpace(spaceId, { name });
+              studioToast.success(`Đã đổi tên thành “${name}”.`);
+              await load();
+              await onChanged();
+            }}
             onApprove={(m, dep) => run(async () => { await approveMember(spaceId, m.user_id, 'STAFF', dep); return `Đã duyệt ${m.display_name}.`; })}
             onReject={m => run(async () => { await removeMember(spaceId, m.user_id); return `Đã từ chối ${m.display_name}.`; })} />}
 
@@ -360,7 +395,7 @@ function SpaceManager({ spaceId, docs, onOpenSpace, onChanged, onAsk, onShowAll 
           {tab === 'docs' && (exec || me.is_owner) && <SecretAccessPanel spaceId={spaceId} secretLabel={t.cls.SECRET} />}
 
           {tab === 'settings' && <>
-            {exec && <NamingPanel space={space} busy={busy}
+            {exec && <NamingPanel space={space} busy={busy} shakeKey={namingShake} onDirtyChange={setNamingDirty}
               onSave={body => run(async () => { await updateSpace(spaceId, body); await onChanged(); return 'Đã lưu cách gọi mới.'; })} />}
             {t.single && exec && units}
             <section className="dz-card og-row-card">
@@ -383,7 +418,11 @@ function SpaceManager({ spaceId, docs, onOpenSpace, onChanged, onAsk, onShowAll 
           <div className="ua-row"><code className="ua-pw og-secret">{secret.value}</code><CopyButton text={secret.value} /></div>
         </section>}
         <InvitePanel space={space} invites={invites} busy={busy} depName={depName}
-          onEmail={(email, level, dep) => run(async () => { await inviteByEmail(spaceId, email, level, dep); return `Đã gửi lời mời tới ${email}. Họ sẽ thấy trong chuông thông báo.`; })}
+          onEmail={async (email, level, dep) => {
+            await inviteByEmail(spaceId, email, level, dep);
+            studioToast.success(`Đã gửi lời mời tới ${email}`, 'Người nhận sẽ thấy trong chuông thông báo.');
+            await load();
+          }}
           onToken={kind => run(async () => {
             const r = await createJoinToken(spaceId, kind);
             setSecret(kind === 'CODE' ? { label: 'Mã mời', value: r.token } : { label: 'Link mời', value: `${window.location.origin}/studio?join=${encodeURIComponent(r.token)}` });
@@ -397,10 +436,11 @@ function SpaceManager({ spaceId, docs, onOpenSpace, onChanged, onAsk, onShowAll 
 // ---------------- Tab Tổng quan (mẫu E): thẻ tên có hình 3D, phạm vi tài liệu, tài liệu mới trong tuần, tài liệu gần đây, thành viên, việc cần làm.
 // Mọi số đều đếm từ dữ liệu thật đang có trên trang (tài liệu bạn xem được, thành viên, lời mời); không có số ước tính.
 type Member = OrgDetail['members'][number];
-function Overview({ space, docs, invites, terms: t, preset, depName, busy, canInvite, onTab, onInvite, onAsk, onApprove, onReject }: {
+function Overview({ space, docs, invites, terms: t, preset, depName, busy, canInvite, onTab, onInvite, onAsk, onApprove, onReject, onRenameSpace }: {
   space: OrgDetail; docs: DocumentInfo[]; invites: OrgInvite[]; terms: OrgTerms; preset: OrgPreset; depName: Record<string, string>; busy: boolean;
   canInvite: boolean; onTab: (t: SpaceTab) => void; onInvite: () => void; onAsk?: () => void;
   onApprove: (m: Member, dep: string | null) => void; onReject: (m: Member) => void;
+  onRenameSpace?: (name: string) => Promise<void> | void;
 }) {
   const me = space.me;
   const active = space.members.filter(m => m.status === 'ACTIVE');
@@ -426,7 +466,11 @@ function Overview({ space, docs, invites, terms: t, preset, depName, busy, canIn
     <article className="og-hero">
       <img className="og-hero-art" src={coverOf(preset)} alt="" />
       <span className="og-hero-tag"><KindIcon size={13} aria-hidden="true" />{ORG_PRESETS[preset].name} · {t.level[me.level]}{me.is_owner ? ', chủ tổ chức' : ''}</span>
-      <h2>{space.name}</h2>
+      <h2>
+        {me.level === 'EXECUTIVE' && onRenameSpace
+          ? <InlineTitleEdit value={space.name} ariaLabel={`Đổi tên ${t.org}`} onSave={onRenameSpace} />
+          : space.name}
+      </h2>
       <p>Mỗi người chỉ thấy và hỏi AI trên tài liệu mình được phép xem.</p>
       <div className="og-hero-kpis">
         <button type="button" onClick={() => onTab('members')}><b>{active.length}</b><span>thành viên</span></button>
@@ -580,39 +624,13 @@ function MemberRow({ m, space, depName, busy, ownerCount, onSave, onRemove }: {
 
 function InvitePanel({ space, invites, busy, depName, onEmail, onToken, onRevoke }: {
   space: OrgDetail; invites: OrgInvite[]; busy: boolean; depName: Record<string, string>;
-  onEmail: (email: string, level: MemberLevel, dep: string | null) => void; onToken: (kind: 'LINK' | 'CODE') => void; onRevoke: (id: string) => void;
+  onEmail: (email: string, level: MemberLevel, dep: string | null) => Promise<void> | void; onToken: (kind: 'LINK' | 'CODE') => void; onRevoke: (id: string) => void;
 }) {
-  const exec = space.me.level === 'EXECUTIVE';
-  const [email, setEmail] = useState('');
-  const [level, setLevel] = useState<MemberLevel>('STAFF');
-  const [dep, setDep] = useState<string | null>(exec ? space.departments[0]?.department_id ?? null : space.me.department_id);
-  const unit = onlyUnit(space) ?? dep;
-  const noUnit = level !== 'EXECUTIVE' && !space.departments.length;
-  const live = invites.filter(i => !i.revoked);
-  return <section className="dz-card">
-    <header><h3><UserPlus size={16} />Mời bằng email</h3>
-      <span className="og-inline"><button className="btn btn-ghost is-sm" disabled={busy} onClick={() => onToken('CODE')}><KeyRound size={14} />Tạo mã</button>
-        <button className="btn btn-ghost is-sm" disabled={busy} onClick={() => onToken('LINK')}><Link2 size={14} />Tạo link</button></span></header>
-    <form className="ua-grid og-invite" onSubmit={e => { e.preventDefault(); onEmail(email.trim(), level, level === 'EXECUTIVE' ? null : unit); setEmail(''); }}>
-      <label className="tv-field"><span>Email tài khoản đã đăng ký</span><input type="email" required value={email} onChange={e => setEmail(e.target.value)} placeholder="dongnghiep@congty.vn" autoComplete="off" /></label>
-      <label className="tv-field"><span>Cấp bậc</span><select value={level} disabled={!exec} onChange={e => setLevel(e.target.value as MemberLevel)}>
-        {(exec ? LEVELS : ['STAFF' as MemberLevel]).map(l => <option key={l} value={l}>{orgTerms(space).level[l]}</option>)}</select></label>
-      {level !== 'EXECUTIVE' && !onlyUnit(space) && <label className="tv-field"><span>{orgTerms(space).Unit}</span><DepartmentSelect space={space} value={dep} onChange={setDep} disabled={!exec} /></label>}
-      {noUnit && <p className="is-muted og-small">Thêm ít nhất một {orgTerms(space).unit} ở phần bên dưới trước khi mời thành viên.</p>}
-      <div className="ua-row"><button className="btn btn-dark" disabled={busy || !email.trim() || (level !== 'EXECUTIVE' && !unit)}><UserPlus size={15} />Gửi lời mời</button></div>
-    </form>
-    {live.length > 0 && <p className="og-sub">Lời mời đang hiệu lực ({live.length})</p>}
-    {live.length > 0 && <ul className="og-list og-compact">{live.map(i => <li key={i.invite_id}>
-      <span className="og-li-main"><b>{i.kind === 'USER' ? i.invitee : i.kind === 'CODE' ? 'Mã mời' : 'Link mời'}</b>
-        <small>{i.kind === 'USER' ? `${orgTerms(space).level[i.level]}${i.department_id ? ` · ${depName[i.department_id] ?? ''}` : ''}` : `Đã dùng ${i.use_count}/${i.max_uses ?? '∞'}`}
-          {i.expires_at ? ` · hết hạn ${new Date(i.expires_at).toLocaleDateString('vi-VN')}` : ''}</small></span>
-      <span className="og-li-acts"><button className="btn btn-ghost is-sm" disabled={busy} onClick={() => onRevoke(i.invite_id)}>Thu hồi</button></span>
-    </li>)}</ul>}
-  </section>;
+  return <OrgInviteCard space={space} invites={invites} busy={busy} depName={depName} onEmail={onEmail} onToken={onToken} onRevoke={onRevoke} />;
 }
 
 function DepartmentPanel({ space, docs, exec, busy, onAdd, onRename, onDelete }: {
-  space: OrgDetail; docs: DocumentInfo[]; exec: boolean; busy: boolean; onAdd: (name: string) => void; onRename: (id: string, name: string) => void; onDelete: (id: string, name: string) => void;
+  space: OrgDetail; docs: DocumentInfo[]; exec: boolean; busy: boolean; onAdd: (name: string) => void; onRename: (id: string, name: string) => Promise<void> | void; onDelete: (id: string, name: string) => void;
 }) {
   const [name, setName] = useState('');
   const t = orgTerms(space);
@@ -625,9 +643,9 @@ function DepartmentPanel({ space, docs, exec, busy, onAdd, onRename, onDelete }:
         // chỉ đếm tài liệu thuộc riêng đơn vị (Nội bộ, Hạn chế); tài liệu toàn tổ chức có thể còn ghi đơn vị cũ
         const nDocs = docs.filter(x => x.department_id === d.department_id && (x.classification === 'DEPARTMENT' || x.classification === 'RESTRICTED')).length;
         return <article key={d.department_id} className="og-unit">
-          <header><span className="og-unit-ico"><Building2 size={16} /></span><b>{d.name}</b>
+          <header><span className="og-unit-ico"><Building2 size={16} /></span>
+            <b><InlineTitleEdit value={d.name} disabled={!exec || busy} ariaLabel={`Đổi tên ${t.unit}`} onSave={next => onRename(d.department_id, next)} /></b>
             {exec && <MoreMenu small label={`Thao tác với ${d.name}`} items={[
-              { label: 'Đổi tên', Icon: Pencil, onClick: () => { const v = prompt(`Tên mới cho ${t.unit} "${d.name}"`, d.name)?.trim(); if (v && v !== d.name) onRename(d.department_id, v); } },
               { label: `Xóa ${t.unit}`, Icon: Trash2, danger: true, onClick: () => {
                 if (ps.length || nDocs) { alert(`${t.Unit} ${d.name} còn ${ps.length} người và ${nDocs} tài liệu riêng. Chuyển sang ${t.unit} khác trước khi xóa.`); return; }
                 if (confirm(`Xóa ${t.unit} ${d.name}?`)) onDelete(d.department_id, d.name);
@@ -720,14 +738,38 @@ function SharePanel({ spaceId, sourceId, space, depName, busy, onShare }: {
 }
 
 // Cấp cao nhất đổi loại hình / cách gọi sau khi đã tạo; không gian cũ mặc định là Doanh nghiệp.
-function NamingPanel({ space, busy, onSave }: { space: OrgDetail; busy: boolean; onSave: (body: { preset: OrgPreset; labels: OrgLabels | null }) => void }) {
+function NamingPanel({ space, busy, shakeKey, onDirtyChange, onSave }: {
+  space: OrgDetail;
+  busy: boolean;
+  shakeKey?: number;
+  onDirtyChange?: (dirty: boolean) => void;
+  onSave: (body: { preset: OrgPreset; labels: OrgLabels | null }) => Promise<boolean> | void;
+}) {
   const start = (space.preset ?? '') in ORG_PRESETS ? space.preset as OrgPreset : 'business';
   const [preset, setPreset] = useState<OrgPreset>(start);
   const [labels, setLabels] = useState<OrgLabels>(space.labels ?? {});
   const t = orgTerms({ preset, labels: preset === 'custom' ? labels : null, departments: space.departments });
+  const initialLabels = space.labels ?? {};
+  const labelChanges = preset === 'custom'
+    ? LABEL_FIELDS.filter(([k]) => (labels[k] ?? '').trim() !== (initialLabels[k] ?? '').trim()).length
+    : 0;
+  const dirtyCount = (preset !== start ? 1 : 0) + labelChanges;
+
+  useEffect(() => {
+    onDirtyChange?.(dirtyCount > 0);
+  }, [dirtyCount, onDirtyChange]);
+
   return <section className="dz-card">
     <header><h3><LayoutGrid size={16} />Loại hình và cách gọi</h3></header>
-    <form onSubmit={e => { e.preventDefault(); onSave({ preset, labels: preset === 'custom' ? labels : null }); }}>
+    <DirtySaveBar
+      dirtyCount={dirtyCount}
+      saving={busy}
+      shakeKey={shakeKey}
+      saveLabel="Lưu cách gọi"
+      onSave={() => onSave({ preset, labels: preset === 'custom' ? labels : null })}
+      onDiscard={() => { setPreset(start); setLabels(space.labels ?? {}); }}
+    />
+    <form onSubmit={e => { e.preventDefault(); void onSave({ preset, labels: preset === 'custom' ? labels : null }); }}>
       <NamingFields preset={preset} labels={labels} onPreset={setPreset} onLabels={setLabels} disabled={busy} />
       <p className="is-muted og-small">Các cấp: {t.EXECUTIVE} · {t.MANAGER} · {t.STAFF}. Phạm vi tài liệu: "{t.cls.COMPANY}"{t.single ? '' : `, "${t.cls.DEPARTMENT}"`}. Đổi cách gọi không làm thay đổi quyền xem tài liệu của ai.</p>
       <div className="ua-row"><button className="btn btn-dark is-sm" disabled={busy}><Check size={14} />Lưu</button></div>

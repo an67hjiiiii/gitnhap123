@@ -862,7 +862,7 @@ export default function OfficeView({
                     <button
                       type="button"
                       onClick={handleToggleScope}
-                      className={`is-wide o3d-top-scope${viewScope === 'campus' ? ' is-on' : ''}`}
+                      className={`is-wide o3d-sec o3d-top-scope${viewScope === 'campus' ? ' is-on' : ''}`}
                       aria-pressed={viewScope === 'campus'}
                       title={viewScope === 'inside' ? 'Bấm để ra ngoài xem toàn cảnh Đại học Duy Tân' : 'Bấm để quay lại bên trong Văn phòng Agent'}
                     >
@@ -872,7 +872,7 @@ export default function OfficeView({
                     <button
                       type="button"
                       onClick={handleCycleWeather}
-                      className="is-wide o3d-top-weather"
+                      className="is-wide o3d-sec o3d-top-weather"
                       title={`Thời tiết hiện tại: ${curWeather.label}. Bấm để đổi thời tiết`}
                       aria-label={`Đổi thời tiết (hiện tại: ${curWeather.label})`}
                     >
@@ -908,14 +908,15 @@ export default function OfficeView({
                   type="button"
                   onClick={toggleFeedOpen}
                   aria-pressed={feedOpen}
-                  className="is-wide"
+                  className="is-wide o3d-sec"
                   title="Mở khung trò chuyện đầy đủ của đội Agent"
+                  aria-label="Hội thoại"
                 >
                   <MessageSquareText size={15} />
                   <span>Hội thoại{chatMessages.length > 0 ? ` (${chatMessages.length})` : ''}</span>
                 </button>
               )}
-              <button type="button" onClick={() => { setRosterOpen((v) => !v); setSelectedAgentId(null); }} aria-pressed={rosterOpen} className={`is-wide${rosterOpen ? ' is-on' : ''}`} title="Giới thiệu các Agent">
+              <button type="button" onClick={() => { setRosterOpen((v) => !v); setSelectedAgentId(null); }} aria-pressed={rosterOpen} className={`is-wide o3d-sec${rosterOpen ? ' is-on' : ''}`} title="Giới thiệu các Agent" aria-label="Đội Agent">
                 <Users size={15} /><span>Đội Agent</span>
               </button>
             </div>

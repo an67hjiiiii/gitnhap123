@@ -1601,11 +1601,25 @@ button.o3d-chat-mention.is-clickable:hover {
   .o3d-status-pill { max-width: 100%; }
   .o3d-toolbar { margin-left: auto; max-width: 100%; }
 }
+/* 05/12: thanh nút luôn một hàng, không xuống dòng che cảnh; tiêu đề trạng thái bên trái co lại và cắt chữ */
+.o3d-top { flex-wrap: nowrap; }
+.o3d-status-pill { flex: 0 1 auto; min-width: 0; }
+.o3d-toolbar { flex: none; flex-wrap: nowrap; }
+@container (max-width: 1100px) {
+  .o3d-top { flex-wrap: nowrap; }
+  /* hẹp: nút phụ chỉ còn biểu tượng; chữ vẫn đọc được bằng trình đọc màn hình và hiện khi rê chuột (title) */
+  .o3d-toolbar .o3d-sec span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+  .o3d-toolbar .o3d-sec { padding-inline: 9px; }
+}
 @container (max-width: 767px) {
-  .o3d-toolbar { align-self: stretch; margin-left: 0; justify-content: flex-start; }
+  .o3d-toolbar { align-self: flex-start; flex-wrap: wrap; max-width: 100%; margin-left: 0; justify-content: flex-start; }
   .o3d-toolbar button { min-height: 40px; }
   .o3d-toolbar .o3d-sep { display: none; }
 }
 @media (prefers-reduced-motion: reduce) {
   .o3d-toolbar button, .o3d-toolbar select { transition: none; }
 }
+/* Mở khung chat bên phải: vùng 3D hẹp lại, nút phụ chỉ còn biểu tượng để vẫn một hàng */
+.office3d-page.has-side-chat .o3d-toolbar { flex-wrap: nowrap; }
+.office3d-page.has-side-chat .o3d-toolbar .o3d-sec span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.office3d-page.has-side-chat .o3d-toolbar .o3d-sec { padding-inline: 9px; }

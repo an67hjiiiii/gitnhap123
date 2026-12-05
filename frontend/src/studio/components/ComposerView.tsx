@@ -25,6 +25,9 @@ import { GoogleDriveModal } from './GoogleDriveModal';
 import { hue } from './library/LibraryParts';
 import { RemoteImportModal } from './RemoteImportModal';
 import { StudioModal } from './StudioModal';
+import { DiffHunkReview } from './ux/DiffHunkReview';
+import { InlineTitleEdit } from './ux/InlineTitleEdit';
+import { studioToast } from './ux/StudioToast';
 import '../styles/library-2026.css';
 import '../styles/composer.css';
 import '../styles/composer-studio.css';
@@ -90,6 +93,7 @@ export const ComposerView: React.FC<Props> = ({ docs, workspaceId, initialReport
   const [drafts, setDrafts] = useState<(SavedReport & { body?: string })[] | null>(null);
   const [draftQ, setDraftQ] = useState('');
   const [saved, setSaved] = useState<'idle' | 'dirty' | 'saving' | 'ok' | 'error'>('idle');
+  const [pendingDiffs, setPendingDiffs] = useState<Record<string, { label: string; oldText: string; newText: string; updatedSec?: Sec; oldSel?: string; newSel?: string }>>({});
   const [err, setErr] = useState('');
   const [note, setNote] = useState('');
   const [drive, setDrive] = useState(false);
@@ -106,8 +110,8 @@ export const ComposerView: React.FC<Props> = ({ docs, workspaceId, initialReport
 
   const cur = byId(templates, tpl);
   const layout = cur?.layout ?? 'numbered';
-  const say = (m: string) => { setNote(m); setErr(''); };
-  const fail = (e: any, m: string) => { setErr(e?.message || m); setNote(''); };
+  const say = (m: string) => { setNote(m); setErr(''); studioToast.success(m); };
+  const fail = (e: any, m: string) => { const msg = e?.message || m; setErr(msg); setNote(''); studioToast.error('Thao tác chưa hoàn tất', msg); };
   useEffect(() => { if (!note) return; const t = window.setTimeout(() => setNote(''), 5000); return () => window.clearTimeout(t); }, [note]);
 
   useEffect(() => { let on = true; getComposerTemplates().then(d => { if (!on) return; setOld(!d.templates[0]?.fields); setTemplates(d.templates.map(t => ({ ...t, group: t.group ?? 'work', layout: t.layout ?? 'numbered', fields: t.fields ?? [] }))); }).catch(e => on && fail(e, 'Không tải được các loại văn bản.')); return () => { on = false; }; }, []);
@@ -259,7 +263,15 @@ export const ComposerView: React.FC<Props> = ({ docs, workspaceId, initialReport
     try {
       const r = await rewriteComposerSection({ ...common(), section_id: s.section_id, section_title: s.title, current_content: s.content.slice(0, 20000), mode, custom_instruction: mode === 'fix' ? [...s.warnings, ...s.missing_info].join(' ').slice(0, 1400) : custom, agent_id: s.agent_id });
       if (mine !== session.current) return;
-      keep(`${label}: ${cleanTitle(s.title)}`); touch(p => p.map(x => x.section_id === s.section_id ? { ...r, guidance: s.guidance } : x));
+      setPendingDiffs(prev => ({
+        ...prev,
+        [s.section_id]: {
+          label: `${label}: ${cleanTitle(s.title)}`,
+          oldText: s.content,
+          newText: r.content,
+          updatedSec: { ...r, guidance: s.guidance },
+        },
+      }));
     } catch (e: any) { if (mine === session.current) fail(e, 'Không viết lại được mục này.'); } finally { setBusy(null); }
   };
   const writeOne = async (s: Pick<Sec, 'section_id' | 'title' | 'guidance' | 'agent_id'>, fresh = false) => {
@@ -298,9 +310,22 @@ export const ComposerView: React.FC<Props> = ({ docs, workspaceId, initialReport
     // chữ bôi đen phải khớp đúng một chỗ trong bản gốc (chữ đậm, bảng, gạch đầu dòng nhiều dòng thì không khớp)
     const at = s.content.indexOf(sel.text);
     if (at < 0 || s.content.indexOf(sel.text, at + 1) >= 0) { setErr('Hãy bôi đen trọn trong một câu hoặc một đoạn chữ thường, hoặc dùng nút “Viết lại” của cả mục.'); setSel(null); return; }
+    const oldSelText = sel.text;
     const mine = session.current; setSel(null); setBusy(s.section_id); setErr('');
-    try { const r = await rewriteComposerText({ text: sel.text, context: s.content.slice(0, 20000), mode, source_ids: picked }); if (mine !== session.current) return; keep(`Sửa một đoạn: ${cleanTitle(s.title)}`); touch(p => p.map(x => x.section_id === s.section_id ? { ...x, content: x.content.replace(sel.text, () => r.text), edited: true, status: 'EDITED', warnings: [], missing_info: [] } : x)); }
-    catch (e: any) { if (mine === session.current) fail(e, 'Không viết lại được đoạn này.'); } finally { setBusy(null); }
+    try {
+      const r = await rewriteComposerText({ text: oldSelText, context: s.content.slice(0, 20000), mode, source_ids: picked });
+      if (mine !== session.current) return;
+      setPendingDiffs(prev => ({
+        ...prev,
+        [s.section_id]: {
+          label: `Sửa một đoạn: ${cleanTitle(s.title)}`,
+          oldText: oldSelText,
+          newText: r.text,
+          oldSel: oldSelText,
+          newSel: r.text,
+        },
+      }));
+    } catch (e: any) { if (mine === session.current) fail(e, 'Không viết lại được đoạn này.'); } finally { setBusy(null); }
   };
 
   // ---- xuất
@@ -383,15 +408,54 @@ export const ComposerView: React.FC<Props> = ({ docs, workspaceId, initialReport
 
         <div className="cz-desk" ref={paperRef}><article className={`cz-pp is-doc is-${layout} is-${cur?.group ?? ''}`}>
           <PaperHead cur={cur} org={meta.org} place={meta.place} />
-          <textarea className="cz-tt" rows={Math.max(1, Math.ceil(title.length / 42))} maxLength={220} value={title} onChange={e => { dirty.current = true; setTitle(e.target.value.replace(/\n/g, ' ')); }} placeholder="Tiêu đề văn bản" aria-label="Tiêu đề văn bản" />
+          <div className="cz-tt" style={{ minHeight: 42 }}>
+            <InlineTitleEdit
+              value={title || name}
+              maxLength={220}
+              ariaLabel="Tiêu đề văn bản"
+              placeholder="Tiêu đề văn bản"
+              onSave={next => {
+                dirty.current = true;
+                setTitle(next);
+                studioToast.success('Đã đổi tiêu đề văn bản', next);
+              }}
+            />
+          </div>
           {layout === 'letter' ? details.recipient?.trim() && <p className="cz-fl">Kính gửi: {details.recipient}</p> : cur?.fields.filter(f => details[f.key]?.trim()).map(f => <p key={f.key} className="cz-fl"><span>{f.label}:</span> {details[f.key]}</p>)}
-          {secs.map((s, i) => { const ed = edit?.id === s.section_id, wait = busy === s.section_id, [st, sl] = STATUS[s.status];
+          {secs.map((s, i) => { const ed = edit?.id === s.section_id, wait = busy === s.section_id, [st, sl] = STATUS[s.status], diff = pendingDiffs[s.section_id];
             return <section key={s.section_id} id={`cz-${s.section_id}`} className={`cz-b is-${st}${ed ? ' is-ed' : ''}${menu === s.section_id ? ' is-op' : ''}`}>
               <header><h2>{layout === 'letter' ? <span>{cleanTitle(s.title)}</span> : `${i + 1}. ${cleanTitle(s.title)}`}</h2>
                 {!gen && <div className="cz-mn">{ed ? <><button type="button" className="is-p" onClick={finishEdit}><Check size={15} />Xong</button><button type="button" onClick={() => setEdit(null)}>Bỏ</button></> : s.status !== 'FAILED' && <><button type="button" onClick={() => setEdit({ id: s.section_id, text: s.content })} disabled={!!busy}><Pencil size={15} />Sửa</button><button type="button" onClick={() => setMenu(menu === s.section_id ? null : s.section_id)} disabled={!!busy} aria-expanded={menu === s.section_id}><Sparkles size={15} />Viết lại</button></>}
                   <button type="button" onClick={() => { keep(`Xóa mục: ${cleanTitle(s.title)}`); touch(p => p.filter(x => x.section_id !== s.section_id)); }} disabled={!!busy} aria-label={`Xóa mục ${s.title}`}><Trash2 size={15} /></button>
                   {menu === s.section_id && <div className="cz-pop">{([['shorten', 'Rút gọn', Minimize2], ['expand', 'Chi tiết hơn', Maximize2], ['formal', 'Trang trọng hơn', Type], ['simple', 'Dễ hiểu hơn', Type], ['table', 'Đổi thành bảng', Table2]] as const).map(([m, n, I]) => <button key={m} type="button" onClick={() => void rewrite(s, m)}><I size={16} />{n}</button>)}<button type="button" onClick={() => { setMenu(null); setAsk({ id: s.section_id, text: '' }); }}><Pencil size={16} />Theo yêu cầu riêng</button></div>}</div>}</header>
               {ask?.id === s.section_id && <form className="cz-askb" onSubmit={e => { e.preventDefault(); if (ask.text.trim()) void rewrite(s, 'custom', ask.text); }}><input autoFocus value={ask.text} maxLength={1500} onChange={e => setAsk({ ...ask, text: e.target.value })} placeholder="Ví dụ: nhấn mạnh thời hạn nộp hồ sơ" aria-label="Yêu cầu viết lại" /><button type="submit" disabled={!ask.text.trim()}><ArrowRight size={17} /></button></form>}
+              {diff && !wait && !ed && (
+                <div style={{ marginBottom: 10 }}>
+                  <DiffHunkReview
+                    title="Đề xuất viết lại"
+                    subtitle={diff.label}
+                    oldText={diff.oldText}
+                    newText={diff.newText}
+                    onAccept={() => {
+                      keep(diff.label);
+                      touch(p => p.map(x => {
+                        if (x.section_id !== s.section_id) return x;
+                        if (diff.updatedSec) return diff.updatedSec;
+                        if (diff.oldSel !== undefined && diff.newSel !== undefined) {
+                          return { ...x, content: x.content.replace(diff.oldSel, () => diff.newSel!), edited: true, status: 'EDITED', warnings: [], missing_info: [] };
+                        }
+                        return x;
+                      }));
+                      setPendingDiffs(prev => { const next = { ...prev }; delete next[s.section_id]; return next; });
+                      studioToast.success('Đã áp dụng bản viết lại', cleanTitle(s.title));
+                    }}
+                    onReject={() => {
+                      setPendingDiffs(prev => { const next = { ...prev }; delete next[s.section_id]; return next; });
+                      studioToast.info('Đã giữ nguyên bản cũ', cleanTitle(s.title));
+                    }}
+                  />
+                </div>
+              )}
               <div className="cz-body" onMouseUp={() => onSelect(s)}>{wait ? <div className="cz-wr" role="status"><i /><i /><i /><span className="sr">Đang xử lý mục này</span></div> : ed ? <textarea value={edit!.text} maxLength={20000} onChange={e => setEdit({ ...edit!, text: e.target.value })} onKeyDown={e => { if (e.key === 'Escape') setEdit(null); if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) finishEdit(); }} autoFocus aria-label={`Sửa mục ${s.title}`} /> : s.status === 'FAILED' ? <div className="cz-fail"><p>{s.error || 'Mục này chưa được viết.'}</p><button type="button" className="cz-sky" onClick={() => void writeOne(s)} disabled={!!busy || gen}><RotateCcw size={15} />Viết mục này</button></div> : <div className="md"><Markdown text={s.content} enableCharts /></div>}</div>
               {s.status !== 'FAILED' && !ed && <footer><button type="button" className={`cz-st is-${st}`} onClick={() => setTab('check')}>{sl}</button>{s.sources?.map(r => <button key={r.chunk_id} type="button" className="cz-no" onClick={() => void openRef(r)} title={`${r.source_name}, ${partLabel(r.chunk_id)}`}>{refs.no(r.chunk_id)}</button>)}</footer>}
             </section>; })}

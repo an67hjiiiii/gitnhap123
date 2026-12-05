@@ -1,10 +1,14 @@
 import { FileIcon } from './FileIcon';
-import React, { useRef, useState, useMemo } from 'react';
-import { Plus, MoreHorizontal, Search, Zap, Trash2, Eye, FileText, Database, FileSpreadsheet, FileCode, Lock, UploadCloud, Globe, UsersRound, ShieldCheck, ShieldAlert, FilePen, ChevronDown, Check } from 'lucide-react';
+import React, { useRef, useState, useMemo, useEffect } from 'react';
+import { Plus, MoreHorizontal, Search, Zap, Trash2, Eye, Database, Lock, UploadCloud, Globe, UsersRound, ShieldCheck, ShieldAlert, FilePen, ChevronDown, Check } from 'lucide-react';
 import { DocumentInfo, User } from '../types';
 import { useDismiss } from './Header';
 import { ClassBadge } from './OrgView';
+import { DeleteIconButton, useUndoDelete } from './DocumentDeleteUndo';
+import { SidebarKnowledgeDropzone, SidebarUploadAnim } from './ux/SidebarKnowledgeDropzone';
 import { Classification, MemberLevel, OrgAudience, OrgTerms, SCOPE_ORDER, SETTABLE, classChoices, getAudience, orgTerms, scopeTitle } from '../services/api';
+
+const MAX_UPLOAD_BYTES = 20 * 1024 * 1024;
 
 const SCOPE_ICON: Record<Classification, React.ElementType> = { COMPANY: Globe, DEPARTMENT: UsersRound, RESTRICTED: ShieldCheck, SECRET: ShieldAlert, PRIVATE: FilePen };
 
@@ -56,10 +60,18 @@ export const LeftPanel: React.FC<LeftPanelProps> = ({
   const canDelete = !!user;
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [dragActive, setDragActive] = useState(false);
+  const dragDepthRef = useRef(0);
+  const [uploadAnim, setUploadAnim] = useState<SidebarUploadAnim | null>(null);
+  const animIdRef = useRef(0);
+  const rafRef = useRef(0);
+  const timersRef = useRef<number[]>([]);
+  const mountedRef = useRef(true);
+  const uploadBusyRef = useRef(false);
+  const wasEmptyUploadRef = useRef(false);
   const [status, setStatus] = useState<{ text: string; tone: 'info' | 'ok' | 'error' } | null>(null);
   const [searchTerm, setSearchTerm] = useState('');
   const [domain, setDomain] = useState<Domain>('all');
-  const [deletingId, setDeletingId] = useState<number | null>(null);
+  const { restoredId, isPending, requestDelete, undoPill } = useUndoDelete<number>(onDeleteDocument);
   const [menuOpen, setMenuOpen] = useState(false);
   const closeMenu = React.useCallback(() => setMenuOpen(false), []);
   const menuRef = useDismiss(menuOpen, closeMenu);
@@ -80,32 +92,187 @@ export const LeftPanel: React.FC<LeftPanelProps> = ({
   React.useEffect(() => { if (orgLevel) setLevel(safeDefault); }, [orgLevel, safeDefault]);
   React.useEffect(() => { if (blocked(level)) setLevel(levels.find(c => !blocked(c)) ?? 'PRIVATE'); }, [aud]);
 
-  // nhiều tệp: nạp lần lượt (Ollama nhúng từng tệp), tệp lỗi không chặn tệp sau
-  const processFiles = async (list: FileList | File[]) => {
-    const files = Array.from(list); const errors: string[] = [];
-    for (const [i, file] of files.entries()) {
-      setStatus({ text: files.length > 1 ? `Đang nạp ${i + 1}/${files.length}: ${file.name}…` : `Đang phân đoạn ${file.name}…`, tone: 'info' });
-      try { await onUpload(file, orgLevel ? { classification: level } : undefined); }
-      catch (err: any) { errors.push(`${file.name}: ${err.message}`); }
-    }
-    const ok = files.length - errors.length;
-    setStatus(errors.length ? { text: `${ok ? `Đã thêm ${ok}/${files.length} tệp. ` : ''}Lỗi: ${errors.join('; ')}`, tone: 'error' }
-      : { text: files.length > 1 ? `Đã thêm ${files.length} tệp` : `Đã thêm ${files[0]?.name}`, tone: 'ok' });
-    setTimeout(() => setStatus(null), errors.length ? 6000 : 3000);
-  };
-  const onDrag = (e: React.DragEvent) => {
-    e.preventDefault(); e.stopPropagation();
-    if (e.type === 'dragenter' || e.type === 'dragover') setDragActive(true);
-    else if (e.type === 'dragleave' && !e.currentTarget.contains(e.relatedTarget as Node)) setDragActive(false);
-  };
-  const onDrop = async (e: React.DragEvent) => {
-    e.preventDefault(); e.stopPropagation(); setDragActive(false);
-    if (e.dataTransfer.files?.length) await processFiles(e.dataTransfer.files);
-  };
-
   // mở/thu kho trong thanh bên; nhớ theo trình duyệt (chỉ là tiện ích, lỗi bộ nhớ thì mặc định thu gọn)
   const [open, setOpen] = useState(() => { try { return localStorage.getItem('studio-kb-open') === '1'; } catch { return false; } });
   const toggle = (v: boolean) => { setOpen(v); try { localStorage.setItem('studio-kb-open', v ? '1' : '0'); } catch { /* bỏ qua */ } };
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      cancelAnimationFrame(rafRef.current);
+      timersRef.current.forEach(t => clearTimeout(t));
+      timersRef.current = [];
+    };
+  }, []);
+
+  const sleep = (ms: number) =>
+    new Promise<void>(resolve => {
+      const id = window.setTimeout(() => {
+        timersRef.current = timersRef.current.filter(x => x !== id);
+        resolve();
+      }, ms);
+      timersRef.current.push(id);
+    });
+
+  const isReducedMotion = () =>
+    window.matchMedia('(prefers-reduced-motion: reduce)').matches ||
+    Boolean(document.querySelector('.st-app[data-motion="reduced"]'));
+
+  const animateProgress = (
+    id: number,
+    from: number,
+    to: number,
+    durationMs: number,
+    delayMs: number,
+    easing: (t: number) => number,
+    onSample: (val: number) => void,
+  ) => {
+    cancelAnimationFrame(rafRef.current);
+    const startAt = performance.now() + delayMs;
+    const step = (now: number) => {
+      if (!mountedRef.current) return;
+      const t = durationMs <= 0 ? 1 : Math.max(0, Math.min(1, (now - startAt) / durationMs));
+      const val = from + (to - from) * easing(t);
+      onSample(val);
+      setUploadAnim(prev => (prev && prev.id === id ? { ...prev, progress: val } : prev));
+      if (t < 1) rafRef.current = requestAnimationFrame(step);
+    };
+    rafRef.current = requestAnimationFrame(step);
+  };
+
+  // nhiều tệp: nạp lần lượt (Ollama nhúng từng tệp), tệp lỗi không chặn tệp sau
+  const processFiles = async (list: FileList | File[]) => {
+    const files = Array.from(list);
+    if (!files.length || uploadBusyRef.current) return;
+    uploadBusyRef.current = true;
+    if (!open) toggle(true);
+    wasEmptyUploadRef.current = documents.length === 0;
+    setStatus(null);
+    const rm = isReducedMotion();
+    const errors: string[] = [];
+
+    try {
+      for (const [i, file] of files.entries()) {
+        if (!mountedRef.current) break;
+        const id = ++animIdRef.current;
+        const isLast = i === files.length - 1;
+        const batchLabel = files.length > 1 ? `${i + 1}/${files.length}` : undefined;
+        let currentPct = 0;
+
+        setUploadAnim({
+          id,
+          fileName: file.name,
+          fileSize: file.size,
+          phase: 'uploading',
+          progress: 0,
+          batchLabel,
+        });
+
+        if (file.size > MAX_UPLOAD_BYTES) {
+          animateProgress(id, 0, 18, rm ? 120 : 420, 0, t => 1 - Math.pow(1 - t, 2), v => { currentPct = v; });
+          await sleep(rm ? 140 : 460);
+          cancelAnimationFrame(rafRef.current);
+          if (!mountedRef.current) break;
+          setUploadAnim(prev => (prev && prev.id === id ? { ...prev, phase: 'error', progress: 18, errorText: 'Vượt quá 20 MB' } : prev));
+          errors.push(`${file.name}: Tệp vượt quá 20 MB.`);
+          await sleep(isLast ? (rm ? 700 : 1500) : (rm ? 400 : 950));
+          if (isLast && mountedRef.current) {
+            setUploadAnim(prev => (prev && prev.id === id ? { ...prev, phase: 'exiting' } : prev));
+            await sleep(rm ? 80 : 320);
+          }
+          continue;
+        }
+
+        const startedAt = performance.now();
+        animateProgress(
+          id,
+          0,
+          88,
+          rm ? 250 : 1200,
+          rm ? 0 : 380,
+          t => 1 - Math.pow(1 - t, 2.2),
+          v => { currentPct = v; },
+        );
+
+        let uploadErr: string | null = null;
+        try {
+          await onUpload(file, orgLevel ? { classification: level } : undefined);
+        } catch (err: any) {
+          uploadErr = err?.message || 'Lỗi tải tệp';
+        }
+
+        const minMs = rm ? 180 : 750;
+        const waitMore = Math.max(0, minMs - (performance.now() - startedAt));
+        if (waitMore > 0) await sleep(waitMore);
+        cancelAnimationFrame(rafRef.current);
+        if (!mountedRef.current) break;
+
+        if (uploadErr) {
+          const shortErr = uploadErr.length > 44 ? 'Không thể nạp tệp' : uploadErr;
+          errors.push(`${file.name}: ${uploadErr}`);
+          setUploadAnim(prev => (prev && prev.id === id ? { ...prev, phase: 'error', errorText: shortErr } : prev));
+          await sleep(isLast ? (rm ? 700 : 1500) : (rm ? 400 : 950));
+        } else {
+          const finishMs = rm ? 80 : 240;
+          animateProgress(id, currentPct, 100, finishMs, 0, t => 1 - Math.pow(1 - t, 3), v => { currentPct = v; });
+          await sleep(finishMs + 20);
+          cancelAnimationFrame(rafRef.current);
+          if (!mountedRef.current) break;
+          setUploadAnim(prev => (prev && prev.id === id ? { ...prev, phase: 'done', progress: 100 } : prev));
+          await sleep(isLast ? (rm ? 650 : 1250) : (rm ? 320 : 650));
+        }
+
+        if (isLast && mountedRef.current) {
+          setUploadAnim(prev => (prev && prev.id === id ? { ...prev, phase: 'exiting' } : prev));
+          await sleep(rm ? 80 : 320);
+        }
+      }
+    } finally {
+      cancelAnimationFrame(rafRef.current);
+      uploadBusyRef.current = false;
+      wasEmptyUploadRef.current = false;
+      if (mountedRef.current) {
+        setUploadAnim(null);
+        if (errors.length) {
+          const ok = files.length - errors.length;
+          setStatus({
+            text: `${ok ? `Đã thêm ${ok}/${files.length} tệp. ` : ''}Lỗi: ${errors.join('; ')}`,
+            tone: 'error',
+          });
+          const tid = window.setTimeout(() => {
+            if (mountedRef.current) setStatus(null);
+          }, 6000);
+          timersRef.current.push(tid);
+        }
+      }
+    }
+  };
+
+  const onDrag = (e: React.DragEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (e.type === 'dragenter') {
+      dragDepthRef.current += 1;
+      if (!uploadBusyRef.current) setDragActive(true);
+    } else if (e.type === 'dragover') {
+      if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
+      if (!uploadBusyRef.current && !dragActive) setDragActive(true);
+    } else if (e.type === 'dragleave') {
+      dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+      if (dragDepthRef.current === 0 || !e.currentTarget.contains(e.relatedTarget as Node)) {
+        dragDepthRef.current = 0;
+        setDragActive(false);
+      }
+    }
+  };
+  const onDrop = async (e: React.DragEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    dragDepthRef.current = 0;
+    setDragActive(false);
+    if (e.dataTransfer.files?.length) await processFiles(e.dataTransfer.files);
+  };
   const failed = documents.filter(d => d.status === 'failed').length;
   const busy = documents.filter(d => d.status === 'processing').length;
   const ready = documents.length - failed - busy;
@@ -113,7 +280,7 @@ export const LeftPanel: React.FC<LeftPanelProps> = ({
     : failed ? { tone: 'bad', text: `${failed} tệp lỗi xử lý` }
     : busy ? { tone: 'warn', text: `Đang xử lý ${busy} tệp` }
     : documents.length ? { tone: 'ok', text: 'Sẵn sàng truy xuất' } : { tone: 'idle', text: 'Chưa có tài liệu' };
-  const upload = <button id="knowledge-upload-dropzone" className="icon-btn is-sm" onClick={() => fileInputRef.current?.click()} aria-label="Tải lên tài liệu" title="Thêm tài liệu (PDF, Word, Excel, CSV, Markdown, TXT, SQL)"><Plus size={16} /></button>;
+  const upload = <button id="knowledge-upload-dropzone" className="icon-btn is-sm" disabled={isUploading || uploadAnim !== null} onClick={() => fileInputRef.current?.click()} aria-label="Tải lên tài liệu" title="Thêm tài liệu (PDF, Word, Excel, CSV, Markdown, TXT, SQL)"><Plus size={16} /></button>;
   const fileInput = <input ref={fileInputRef} type="file" accept=".pdf,.docx,.xlsx,.csv,.md,.markdown,.sql,.txt,.png,.jpg,.jpeg,.tif,.tiff" multiple hidden onChange={async e => { const fs = Array.from(e.target.files ?? []); e.target.value = ''; if (fs.length) await processFiles(fs); }} />;
 
   const docs = useMemo(() => documents.filter(doc =>
@@ -122,24 +289,29 @@ export const LeftPanel: React.FC<LeftPanelProps> = ({
   ), [documents, domain, searchTerm]);
 
   if (!open) return (
-    <div className={`kb is-folded${dragActive ? ' is-drag' : ''}`} onDragEnter={onDrag} onDragOver={onDrag} onDragLeave={onDrag} onDrop={onDrop}>
-      {fileInput}
-      <div className="kb-sum">
-        <button type="button" className="kb-sum-main" onClick={() => toggle(true)} aria-expanded="false" title="Mở danh sách tài liệu">
-          <span className="sb-ico" data-tone="kb" aria-hidden="true"><Database size={16} strokeWidth={2} /></span>
-          <span className="kb-sum-t"><b>Kho tri thức</b><small>{documents.length} tài liệu · {totalChunks} đoạn</small></span>
-          <span className="kb-bar" role="progressbar" aria-label="Tài liệu đã lập chỉ mục" aria-valuemin={0} aria-valuemax={documents.length} aria-valuenow={ready}>
-            <i style={{ width: documents.length ? `${(ready / documents.length) * 100}%` : '0%' }} /></span>
-          <span className={`kb-state is-${state.tone}`} role="status"><i aria-hidden="true" />{state.text}
-            {documents.length > 0 && <em title="Đã lập chỉ mục / tổng số">{ready}/{documents.length}</em>}
-            <ChevronDown size={15} className="kb-caret" aria-hidden="true" /></span>
-        </button>
-        {upload}
+    <>
+      <div className={`kb is-folded${dragActive ? ' is-drag' : ''}`} onDragEnter={onDrag} onDragOver={onDrag} onDragLeave={onDrag} onDrop={onDrop}>
+        {fileInput}
+        <div className="kb-sum">
+          <button type="button" className="kb-sum-main" onClick={() => toggle(true)} aria-expanded="false" title="Mở danh sách tài liệu">
+            <span className="sb-ico" data-tone="kb" aria-hidden="true"><Database size={16} strokeWidth={2} /></span>
+            <span className="kb-sum-t"><b>Kho tri thức</b><small>{documents.length} tài liệu · {totalChunks} đoạn</small></span>
+            <span className="kb-bar" role="progressbar" aria-label="Tài liệu đã lập chỉ mục" aria-valuemin={0} aria-valuemax={documents.length} aria-valuenow={ready}>
+              <i style={{ width: documents.length ? `${(ready / documents.length) * 100}%` : '0%' }} /></span>
+            <span className={`kb-state is-${state.tone}`} role="status"><i aria-hidden="true" />{state.text}
+              {documents.length > 0 && <em title="Đã lập chỉ mục / tổng số">{ready}/{documents.length}</em>}
+              <ChevronDown size={15} className="kb-caret" aria-hidden="true" /></span>
+          </button>
+          {upload}
+        </div>
+        {status?.tone === 'error' && <p className="kb-status is-error" role="status">{status.text}</p>}
+        {dragActive && <div className="kb-drop" aria-hidden="true"><UploadCloud size={22} />Thả tệp để thêm vào kho</div>}
       </div>
-      {status?.tone === 'error' && <p className="kb-status is-error" role="status">{status.text}</p>}
-      {dragActive && <div className="kb-drop" aria-hidden="true"><UploadCloud size={22} />Thả tệp để thêm vào kho</div>}
-    </div>
+      {undoPill}
+    </>
   );
+
+  const showEmptyDropzone = documents.length === 0 || (wasEmptyUploadRef.current && uploadAnim !== null);
 
   return (
     <div className={`kb${dragActive ? ' is-drag' : ''}`} onDragEnter={onDrag} onDragOver={onDrag} onDragLeave={onDrag} onDrop={onDrop}>
@@ -192,7 +364,7 @@ export const LeftPanel: React.FC<LeftPanelProps> = ({
           </div>}
         </div>; })()}
 
-      {documents.length > 0 && <>
+      {!showEmptyDropzone && documents.length > 0 && <>
         <label className="kb-search"><Search size={14} /><span className="sr">Tìm trong tài liệu</span>
           <input id="knowledge-search" type="search" value={searchTerm} onChange={e => setSearchTerm(e.target.value)} placeholder="Tìm tài liệu" />
         </label>
@@ -201,42 +373,55 @@ export const LeftPanel: React.FC<LeftPanelProps> = ({
         </div>}
       </>}
 
-      {(status || isUploading) && <p className={`kb-status is-${status?.tone ?? 'info'}`} role="status">{status?.text ?? 'Đang trích xuất vector…'}</p>}
+      {(status || (isUploading && !uploadAnim)) && !uploadAnim && <p className={`kb-status is-${status?.tone ?? 'info'}`} role="status">{status?.text ?? 'Đang trích xuất vector…'}</p>}
 
       <div className="kb-list">
-        {documents.length === 0 ? (
-          <div className="kb-empty-c">
-            <span className="kb-empty-ico" aria-hidden="true"><UploadCloud size={20} /></span>
-            <div className="kb-empty-t">
-              <b>Thêm tài liệu đầu tiên</b>
-              <span>Để AI trả lời từ nguồn của bạn</span>
-            </div>
-            <button type="button" className="kb-empty-upload" disabled={isUploading} onClick={() => fileInputRef.current?.click()}>
-              <Plus size={15} aria-hidden="true" />{isUploading ? 'Đang tải lên…' : 'Tải tài liệu lên'}
-            </button>
-            <span className="kb-empty-hint">Hoặc kéo thả tệp vào đây</span>
-          </div>
+        {showEmptyDropzone ? (
+          <SidebarKnowledgeDropzone
+            mode="empty"
+            isDrag={dragActive}
+            upload={uploadAnim}
+            onPickFiles={() => fileInputRef.current?.click()}
+            disabled={isUploading || uploadAnim !== null}
+          />
         ) : docs.length === 0 ? <p className="kb-none">Không có tài liệu khớp.</p> : docs.map((doc, idx) => {
-          const d = domainOf(doc);
+          const gone = isPending(doc.id);
+          const back = doc.id != null && restoredId === doc.id;
           return (
-            <div key={doc.id || idx} className="kb-row" title={doc.owner ? `${doc.source_file}\nTải lên bởi: ${doc.mine ? 'bạn' : doc.owner}` : doc.source_file}>
-              <span className="kb-ic is-file"><FileIcon name={doc.source_file} size={24} /></span>
-              <span className="kb-name">{doc.source_file}</span>
-              {doc.classification && <ClassBadge value={doc.classification} terms={t} />}
-              <span className="kb-meta">{doc.status === 'processing' ? <i className="dot is-warn" title="Đang xử lý" /> : doc.status === 'failed' ? <i className="dot is-bad" title="Lỗi xử lý" /> : doc.chunks_count}</span>
-              <span className="kb-acts">
-                {onInspectDocument && <button onClick={() => onInspectDocument(doc)} aria-label={`Xem phân đoạn của ${doc.source_file}`} title="Xem phân đoạn"><Eye size={14} /></button>}
-                {onDeleteDocument && doc.id && canDelete && doc.can_delete !== false && (
-                  <button className="is-danger" disabled={deletingId === doc.id} aria-label={`Xóa ${doc.source_file}`} title="Xóa tài liệu" onClick={async () => {
-                    if (window.confirm(`Bạn có chắc muốn xóa tài liệu "${doc.source_file}" khỏi kho tri thức?`)) { setDeletingId(doc.id!); await onDeleteDocument(doc.id!); setDeletingId(null); }
-                  }}><Trash2 size={14} /></button>
-                )}
-              </span>
+            <div key={doc.id || idx} className={`dw-del-row${gone ? ' is-gone' : ''}${back ? ' is-back' : ''}`}>
+              <div>
+                <div className="kb-row dw-del-inner" title={doc.owner ? `${doc.source_file}\nTải lên bởi: ${doc.mine ? 'bạn' : doc.owner}` : doc.source_file}>
+                  <span className="kb-ic is-file"><FileIcon name={doc.source_file} size={24} /></span>
+                  <span className="kb-name">{doc.source_file}</span>
+                  {doc.classification && <ClassBadge value={doc.classification} terms={t} />}
+                  <span className="kb-meta">{doc.status === 'processing' ? <i className="dot is-warn" title="Đang xử lý" /> : doc.status === 'failed' ? <i className="dot is-bad" title="Lỗi xử lý" /> : doc.chunks_count}</span>
+                  <span className="kb-acts">
+                    {onInspectDocument && <button onClick={() => onInspectDocument(doc)} aria-label={`Xem phân đoạn của ${doc.source_file}`} title="Xem phân đoạn"><Eye size={14} /></button>}
+                    {onDeleteDocument && doc.id != null && canDelete && doc.can_delete !== false && (
+                      <DeleteIconButton
+                        label={`Xóa ${doc.source_file}`}
+                        title="Xóa tài liệu (hoàn tác trong 5 giây)"
+                        disabled={gone}
+                        onClick={e => requestDelete({ id: doc.id!, name: doc.source_file }, e.detail === 0)}
+                      />
+                    )}
+                  </span>
+                </div>
+              </div>
             </div>
           );
         })}
       </div>
-      {dragActive && <div className="kb-drop" aria-hidden="true"><UploadCloud size={22} />Thả tệp để thêm vào kho</div>}
+      {!showEmptyDropzone && (dragActive || uploadAnim !== null) && (
+        <SidebarKnowledgeDropzone
+          mode="overlay"
+          isDrag={dragActive}
+          upload={uploadAnim}
+          onPickFiles={() => fileInputRef.current?.click()}
+          disabled={isUploading || uploadAnim !== null}
+        />
+      )}
+      {undoPill}
     </div>
   );
 };

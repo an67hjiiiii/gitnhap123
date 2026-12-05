@@ -2,20 +2,18 @@ import React, { useEffect, useState } from 'react';
 import { useRobotAssistant } from '../components/robot/RobotContext';
 import { safeNext } from '../utils/tabUrl';
 import { useNavigate, Link } from 'react-router-dom';
-import { AuthPageFrame, AuthTabs } from '../components/auth/AuthPageFrame';
+import { AuthPageFrame, AuthBack, AuthFoot } from '../components/auth/AuthPageFrame';
 import { AuthBrandSide } from '../components/auth/AuthBrandSide';
 import { login } from '../services/api';
 import { User } from '../types';
-import { 
-  User as UserIcon, 
-  Lock, 
-  Eye, 
-  EyeOff, 
-  ArrowRight, 
-   
-  AlertCircle, 
+import {
+  User as UserIcon,
+  Lock,
+  ArrowRight,
+  AlertCircle,
   Check
 } from 'lucide-react';
+import { PasswordEyeButton } from '../components/ux/PasswordStrengthField';
 
 interface LoginPageProps {
   onLoginSuccess: (user: User) => void;
@@ -70,22 +68,22 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
   return (
     <AuthPageFrame mode="login">
       {/* 1. Left Visual Brand Side (42-45%) */}
-      <AuthBrandSide quote="Tài liệu, tác tử và kết quả. Kết nối các góc nhìn chuyên môn trong một không gian làm việc." />
+      <AuthBrandSide quote="Hợp đồng, tài chính, nhân sự, đào tạo. Hỏi một lần, các chuyên gia AI cùng trả lời, kèm nguồn đối chiếu." />
 
       {/* 2. Right Form Authentication Area (55-58%) */}
       <div 
         className="auth-form-panel"
       >
-        <AuthTabs active="login"/>
+        <AuthBack/>
 
         {/* Central Authentication Form */}
         <div className="max-w-md w-full mx-auto my-auto py-8 space-y-6">
           <div className="space-y-1.5">
             <h1 tabIndex={-1} className="text-2xl font-bold tracking-tight text-slate-900">
-              Chào mừng trở lại.
+              Đăng nhập
             </h1>
             <p className="text-xs sm:text-sm text-slate-500">
-              Tiếp tục công việc của bạn trong OrchestrIQ Studio.
+              Chưa có tài khoản? <Link to="/register">Tạo tài khoản</Link>
             </p>
           </div>
 
@@ -127,20 +125,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
 
             {/* Password Field */}
             <div className="space-y-1.5">
-              <div className="flex items-center justify-between">
-                <label 
-                  htmlFor="login-password" 
-                  className="text-xs font-semibold text-slate-700"
-                >
-                  Mật khẩu
-                </label>
-                <Link 
-                  to="/forgot-password" 
-                  className="text-[11px] text-indigo-600 hover:text-indigo-700 font-medium"
-                >
-                  Quên mật khẩu?
-                </Link>
-              </div>
+              <label htmlFor="login-password" className="text-xs font-semibold text-slate-700">Mật khẩu</label>
 
               <div className="relative rounded-xl border border-slate-300 focus-within:border-indigo-600 focus-within:ring-2 focus-within:ring-indigo-100 bg-white transition-colors shadow-2xs">
                 <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-slate-400">
@@ -154,17 +139,13 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
                   placeholder="••••••••"
                   autoComplete="current-password"
                   required
-                  className="w-full pl-10 pr-10 py-2.5 text-sm text-slate-900 placeholder-slate-400 outline-none rounded-xl"
+                  className="w-full pl-10 pr-12 py-2.5 text-sm text-slate-900 placeholder-slate-400 outline-none rounded-xl"
                 />
-                <button
-                  type="button"
-                  onClick={() => setShowPassword(!showPassword)}
-                  className="absolute inset-y-0 right-0 pr-3.5 flex items-center text-slate-400 hover:text-slate-600 transition-colors"
-                  title={showPassword ? 'Ẩn mật khẩu' : 'Hiển thị mật khẩu'}
-                >
-                  {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                </button>
+                <div className="absolute inset-y-0 right-0 flex items-center">
+                  <PasswordEyeButton show={showPassword} onToggle={() => setShowPassword(v => !v)} />
+                </div>
               </div>
+              <div className="auth-forgot"><Link to="/forgot-password">Quên mật khẩu?</Link></div>
             </div>
 
             {/* Submit Button */}
@@ -197,12 +178,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
           </div>}
 
         </div>
-
-        {/* Thông tin bổ trợ */}
-        <div className="pt-4 border-t border-slate-100 flex items-center justify-between text-[11px] text-slate-400 font-mono">
-          <span>OrchestrIQ Studio · Multi-Agent RAG</span>
-          <span>Tri thức · Phối hợp · Kiểm chứng</span>
-        </div>
+        <AuthFoot/>
       </div>
     </AuthPageFrame>
   );

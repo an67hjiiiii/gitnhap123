@@ -1,18 +1,17 @@
 import React, { useState } from 'react';
 import { safeNext } from '../utils/tabUrl';
-import { useNavigate } from 'react-router-dom';
-import { AuthPageFrame, AuthTabs } from '../components/auth/AuthPageFrame';
+import { useNavigate, Link } from 'react-router-dom';
+import { AuthPageFrame, AuthBack, AuthFoot } from '../components/auth/AuthPageFrame';
 import { AuthBrandSide } from '../components/auth/AuthBrandSide';
 import { useRobotAssistant } from '../components/robot/RobotContext';
 import { register } from '../services/api';
 import { User } from '../types';
-import { Eye, EyeOff, ArrowRight, AlertCircle, Check } from 'lucide-react';
+import { ArrowRight, AlertCircle, Check } from 'lucide-react';
+import { PasswordStrengthField } from '../components/ux/PasswordStrengthField';
 
 interface RegisterPageProps {
   onRegisterSuccess: (user: User) => void;
 }
-
-const PW_LABEL = ['Quá ngắn', 'Yếu', 'Trung bình', 'Khá', 'Mạnh'];
 
 export const RegisterPage: React.FC<RegisterPageProps> = ({ onRegisterSuccess }) => {
   const navigate = useNavigate();
@@ -24,8 +23,6 @@ export const RegisterPage: React.FC<RegisterPageProps> = ({ onRegisterSuccess })
   const [confirmation,setConfirmation]=useState('');
   const {setState:setRobotState}=useRobotAssistant();
   const [showPassword, setShowPassword] = useState(false);
-  // Gợi ý độ mạnh: độ dài, chữ hoa/thường, số, ký tự đặc biệt. Dưới 8 ký tự luôn ở mức thấp nhất.
-  const pwLevel = !password ? 0 : password.length < 8 ? 0 : Math.min(4, 1 + [password.length >= 12, /[a-z]/.test(password) && /[A-Z]/.test(password), /\d/.test(password), /[^A-Za-z0-9]/.test(password)].filter(Boolean).length);
 
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -85,16 +82,16 @@ export const RegisterPage: React.FC<RegisterPageProps> = ({ onRegisterSuccess })
       <div 
         className="auth-form-panel"
       >
-        <AuthTabs active="register"/>
+        <AuthBack/>
 
         {/* Central Registration Form */}
         <div className="max-w-md w-full mx-auto my-auto py-6 space-y-5">
           <div className="space-y-1">
             <h1 tabIndex={-1} className="text-2xl font-bold tracking-tight text-slate-900">
-              Bắt đầu cùng Studio.
+              Tạo tài khoản
             </h1>
             <p className="text-xs sm:text-sm text-slate-500">
-              Tạo tài khoản để tổ chức tri thức và khám phá các cơ chế điều phối.
+              Đã có tài khoản? <Link to="/login">Đăng nhập</Link>
             </p>
           </div>
 
@@ -184,27 +181,16 @@ export const RegisterPage: React.FC<RegisterPageProps> = ({ onRegisterSuccess })
                 <span>Mật khẩu</span>
                 <span className="text-[10px] text-slate-400">Tối thiểu 8 ký tự</span>
               </label>
-              <div className="relative rounded-xl border border-slate-300 focus-within:border-indigo-600 focus-within:ring-2 focus-within:ring-indigo-100 bg-white transition-colors shadow-2xs">
-                <input
-                  id="reg-password"
-                  autoComplete="new-password"
-                  type={showPassword ? 'text' : 'password'}
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  placeholder="••••••••"
-                  required
-                  className="w-full pl-3.5 pr-10 py-2 text-sm text-slate-900 placeholder-slate-400 outline-none rounded-xl"
-                />
-                <button
-                  type="button"
-                  onClick={() => setShowPassword(!showPassword)}
-                  aria-label={showPassword ? 'Ẩn mật khẩu' : 'Hiển thị mật khẩu'}
-                  className="absolute inset-y-0 right-0 pr-3.5 flex items-center text-slate-400 hover:text-slate-600 transition-colors"
-                >
-                  {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                </button>
-              </div>
-              {password && <div className="auth-strength" data-level={pwLevel} aria-live="polite"><span><i/><i/><i/><i/></span><em>{PW_LABEL[pwLevel]}</em></div>}
+              <PasswordStrengthField
+                id="reg-password"
+                value={password}
+                onChange={setPassword}
+                showPassword={showPassword}
+                onToggleShow={() => setShowPassword(v => !v)}
+                placeholder="••••••••"
+                autoComplete="new-password"
+                required
+              />
             </div>
 
             {/* Nhập lại mật khẩu */}
@@ -234,12 +220,7 @@ export const RegisterPage: React.FC<RegisterPageProps> = ({ onRegisterSuccess })
             </button>
           </form>
         </div>
-
-        {/* Thông tin bổ trợ */}
-        <div className="pt-4 border-t border-slate-100 flex items-center justify-between text-[11px] text-slate-400 font-mono">
-          <span>Một tài khoản cho toàn bộ không gian làm việc</span>
-          <span>OrchestrIQ Studio</span>
-        </div>
+        <AuthFoot/>
       </div>
     </AuthPageFrame>
   );

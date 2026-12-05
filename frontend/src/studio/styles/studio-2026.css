@@ -1348,5 +1348,3 @@
 .ws-tl button.is-now{border-color:#2563eb;color:#1d4ed8}
 .ws-tl button.is-fail{border-color:#fecaca;color:#b91c1c}
 .st-app[data-theme="dark"] .ws-tl button:hover{background:rgba(255,255,255,.06)}
-.ws-proc-head .ws-proc-office{margin-left:auto;display:inline-flex;align-items:center;gap:5px;padding:4px 10px;border-radius:999px;border:1px solid var(--line-2,#dfe3e8);background:#fff;font-size:12px;font-weight:600;color:inherit;cursor:pointer}
-.ws-proc-head .ws-proc-office:hover{background:#f3f6fa}

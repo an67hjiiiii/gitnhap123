@@ -1,3 +1,4 @@
+import { PublicThemeToggle, usePublicTheme } from '../components/PublicThemeToggle';
 import { Children, cloneElement, isValidElement, useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { ReactNode } from 'react';
 import { Link } from 'react-router-dom';
@@ -15,9 +16,22 @@ import '@fontsource/be-vietnam-pro/900.css';
 import '@fontsource-variable/inter-tight';
 import '../styles/landing-2026.css';
 import '../styles/landing-paper.css';
-import { PaperStage, StorySky, storyFx, PAPER_CHAPTERS, PAPERS } from '../components/landing/PaperStory';
+import { FilmStage, FILM_STILLS, STORY_CUTS, StorySky, storyFx, storyFilm, PAPER_CHAPTERS } from '../components/landing/PaperStory';
 import { sfx, setSound, soundPref } from '../components/landing/sound';
 import { armIntro } from '../components/StudioIntro';
+import { HeroC27 } from '../components/landing/HeroC27';
+import { HeroShowcase } from '../components/landing/HeroShowcase';
+import { FilmExpand, setupFilm } from '../components/landing/FilmExpand';
+import { WorkSections, setupWork } from '../components/landing/WorkSections';
+import { OfficeDemo } from '../components/landing/OfficeDemo';
+import { DocFlip, setupFeatures } from '../components/landing/Features';
+import '../styles/landing-new.css';
+import '../styles/landing-hero.css';
+import '../styles/landing-hero-showcase.css';
+import { CHAPTERS_NOW, StageNow, setupStory } from '../components/landing/StoryNow';
+import '../styles/landing-story.css';
+import { AskBox, CapsPage, FaqPage, FooterBot, KeysPage, OfficePage, PaperPage, ResearchPage, RoomsPage, TechPage, setupPages } from '../components/landing/PagesNow';
+import '../styles/landing-pages.css';
 gsap.registerPlugin(useGSAP, ScrollTrigger, ScrollSmoother, SplitText);
 // Thanh địa chỉ trên điện thoại co giãn không làm ScrollTrigger đo lại toàn trang (gây giật).
 ScrollTrigger.config({ ignoreMobileResize: true, limitCallbacks: true });
@@ -25,7 +39,8 @@ ScrollTrigger.config({ ignoreMobileResize: true, limitCallbacks: true });
 ScrollTrigger.defaults({ fastScrollEnd: true });
 
 // Nội dung bám theo chức năng đã có trong mã; không có số đo kết quả vì thực nghiệm chưa xong.
-const NAV = [['#cau-chuyen', 'Câu chuyện'], ['#chuyen-gia', 'Tác tử'], ['#kich-ban', 'Kịch bản'], ['#phuong-phap', 'Phương pháp'], ['#nghien-cuu', 'Nghiên cứu']];
+const NAV = [['#cau-chuyen', 'Câu chuyện'], ['#van-phong', 'Văn phòng'], ['#theo-viec', 'Lĩnh vực'], ['#hoi-dap', 'Hỏi đáp']];
+const NAV_NEXT: typeof NAV = [['#cau-chuyen', 'Câu chuyện'], ['#kha-nang', 'Khả năng'], ['#hoi-dap', 'Hỏi đáp']];
 const AGENTS = [
   { Icon: Layers, label: 'Lõi điều phối (5 Agent)', name: 'Orchestrator · RAG · Analyst · Reviewer · Integrator', task: 'Phân rã · Truy xuất · Kiểm định', tone: 'db', role: 'Tự động phân rã yêu cầu, lọc đoạn tài liệu không trùng lặp, tính toán số liệu, kiểm định bằng chứng và tổng hợp bàn giao.', reads: ['Kế hoạch & nghĩa vụ', 'Ngân sách ngữ cảnh RAG', 'Kiểm định bằng chứng'], gives: 'Điều phối đúng chuyên gia, giữ nguồn trích dẫn chặt chẽ và chống suy diễn.', files: ['ke-hoach-t1-t2.json', 'trich-dan-rag.md', 'kiem-dinh-qc.json'] },
   { Icon: Code2, label: 'Kỹ thuật & Kinh doanh', name: 'Software & IT · Business · Marketing', task: 'Hệ thống · Chiến lược · Thị trường', tone: 'api', role: 'Phân tích kiến trúc phần mềm, API, CSDL, bảo mật cùng mô hình kinh doanh, hợp đồng và chiến dịch tăng trưởng.', reads: ['Đặc tả & mã nguồn', 'Hợp đồng & quy trình', 'Số liệu chiến dịch'], gives: 'Đánh giá kỹ thuật, lộ trình triển khai và khuyến nghị tăng trưởng bám tài liệu.', files: ['dac-ta-he-thong.md', 'hop-dong-dich-vu.docx', 'bao-cao-chien-dich.xlsx'] },
@@ -55,13 +70,12 @@ const CASES = [
 ];
 const STACK = [['Ollama', 'chạy mô hình cục bộ'], ['Qwen3:4b', 'mô hình sinh'], ['nomic-embed-text', 'embedding'], ['Qdrant', 'kho vector'], ['FastAPI', 'điều phối 11 Agent'], ['SQLAlchemy', 'lưu lượt chạy'], ['PostgreSQL', 'cơ sở dữ liệu'], ['React + Three.js', 'giao diện & 3D']];
 const FAQS = [
-  ['OrchestrIQ Studio dành cho ai?', 'Tổ chức, doanh nghiệp, trường đại học, kỹ sư và nhóm nghiên cứu cần phân tích tài liệu nội bộ liên phòng ban, và muốn đối chiếu rõ từng nguồn trích dẫn đứng sau câu trả lời.'],
-  ['Dữ liệu của tôi có bị gửi ra ngoài không?', 'Luồng phân tích dùng Ollama, Qdrant và PostgreSQL chạy hoàn toàn trên máy chủ cục bộ của bạn, đi kèm cơ chế phân quyền tổ chức theo 5 mức mật tài liệu.'],
-  ['11 Agent có phải 11 mô hình LLM riêng biệt không?', 'Không. Toàn bộ đội 11 Agent (5 lõi điều phối và 6 chuyên gia ngành) dùng chung mô hình cục bộ qwen3:4b; chỉ các chuyên gia liên quan tới câu hỏi mới được đánh thức với vai trò và ngữ cảnh tài liệu riêng.'],
-  ['Phương pháp mới đã được chứng minh tốt hơn chưa?', 'Chưa. Mức tiết kiệm token và thời gian đã được đo trên lượt chạy thật; còn chất lượng câu trả lời mới chỉ được chấm tự động và đang chờ người chấm độc lập qua Chấm mù. Phòng đánh giá và Thực nghiệm trong Studio ghi lại mọi lượt chạy, kể cả lượt lỗi.'],
-  ['Tôi cần gì để chạy Studio?', 'Một máy tính có Ollama với mô hình qwen3:4b và nomic-embed-text, PostgreSQL, cùng backend FastAPI và giao diện React của dự án. Có bộ cài bằng Docker và hướng dẫn vận hành, sao lưu đi kèm.'],
+  ['OrchestrIQ Studio dành cho ai?', 'Doanh nghiệp, trường học và mọi tổ chức có kho tài liệu nội bộ lớn, cần câu trả lời nhanh, đúng chuyên môn và kiểm chứng được tới từng nguồn.'],
+  ['Dữ liệu của tôi có bị gửi ra ngoài không?', 'Không. Mô hình ngôn ngữ, kho tìm kiếm và cơ sở dữ liệu đều chạy trên hạ tầng của đơn vị. Tài liệu được phân quyền theo phòng ban và cấp bậc, mỗi người chỉ thấy đúng phần của mình.'],
+  ['11 Agent có phải 11 mô hình AI riêng biệt không?', 'Không. Cả đội dùng chung một mô hình chạy cục bộ; mỗi Agent có vai trò, chỉ dẫn và phần tài liệu riêng. Mỗi câu hỏi chỉ huy động đúng những chuyên gia cần thiết.'],
+  ['Làm sao biết câu trả lời đáng tin?', 'Mỗi ý trong câu trả lời đi kèm nguồn trích dẫn tới tận trang tài liệu. Toàn bộ quá trình xử lý được lưu lại, và bạn có thể bật Agent Kiểm định để rà soát trước khi nhận kết quả.'],
+  ['Tôi cần gì để bắt đầu?', 'Một máy chủ hoặc máy tính của đơn vị. Studio được đóng gói sẵn bằng Docker, kèm hướng dẫn cài đặt, vận hành và sao lưu.'],
 ];
-const MARQUEE = ['Phân rã', 'Truy xuất', 'Phân bổ', 'Kiểm chứng', 'Tổng hợp'];
 
 type Variant = 'overload' | 'split' | 'alloc' | 'final' | 'V' | 'M' | 'F' | 'A';
 // Mỗi biến thể là một trạng thái minh họa, không phải số đo: vòng tròn chỉ mức đầy ngữ cảnh tương đối.
@@ -175,7 +189,7 @@ function RunArtBody({ k }: { k: number }) {
 
 // Tiêu đề phần kêu gọi cuối trang, tách từng ký tự để làm sóng chữ khi rê chuột.
 // Dòng 2 tô chuyển sắc theo vị trí ký tự (thay cho background-clip, vốn hỏng khi từng ký tự có transform).
-const CTA_LINES = ['Thử với bài toán', 'của chính bạn.'];
+const CTA_LINES = ['Thử với bài toán', 'của chính bạn'];
 const ctaMix = (t: number) => `rgb(${Math.round(127 - 84 * t)},${Math.round(211 - 86 * t)},${Math.round(255 - 22 * t)})`;
 function CtaTitle({ onRipple }: { onRipple: (e: React.MouseEvent<HTMLElement>) => void }) {
   return <h2 className="lp-cta-title" aria-label={CTA_LINES.join(' ')} onClick={onRipple}>{CTA_LINES.map((line, li) => {
@@ -282,12 +296,17 @@ function riseWords(node: ReactNode): ReactNode {
 }
 
 // Tách chữ tiêu đề chương một lần; đổi chương chỉ đổi class, React bỏ qua phần chữ không đổi.
-const CHAPTER_TITLES = PAPER_CHAPTERS.map(c => <h2>{riseWords(c.title)}</h2>);
-function ChapterCopy({ store }: { store: ScrollValue }) {
+const CHAPTER_TITLES = PAPER_CHAPTERS.map(c => <h2>{riseWords(c.title)}</h2>), CHAPTER_TITLES_NOW = CHAPTERS_NOW.map(c => <h2>{riseWords(c.title)}</h2>);
+function ChapterCopy({ store, next }: { store: ScrollValue; next?: boolean }) {
   const pch = useValue(store);
-  return <>{PAPER_CHAPTERS.map((c, i) => <div key={c.tag} className={`v4-chapter${i === pch ? ' is-on' : ''}${i >= 2 ? ' is-dark' : ''}`} aria-hidden={i !== pch}>
-    <p className="v4-kicker">0{i + 1} — {c.tag}</p>{CHAPTER_TITLES[i]}<p>{c.body}</p>
+  return <>{(next ? CHAPTERS_NOW : PAPER_CHAPTERS).map((c, i) => <div key={c.tag} className={`v4-chapter${i === pch ? ' is-on' : ''}${i >= 2 ? ' is-dark' : ''}`} aria-hidden={i !== pch}>
+    <p className="v4-kicker"><b className="v4-num" aria-hidden="true">0{i + 1}</b><span>{c.tag}</span></p>{(next ? CHAPTER_TITLES_NOW : CHAPTER_TITLES)[i]}<p>{c.body}</p>
   </div>)}</>;
+}
+
+/** Robot C27 trong màn hình Studio của Câu chuyện, đổi trạng thái theo chương. */
+function StoryBot({ store }: { store: ScrollValue }) {
+  return <AssistantRobot size={180} interactive={false} state={(['speaking', 'error', 'assigning', 'happy'] as const)[useValue(store)]} colorConfig={{ shell: '#14263a', trim: '#c9d7ee', screen: '#7fd3ff' }}/>;
 }
 
 function ChapterTabs({ store }: { store: ScrollValue }) {
@@ -328,7 +347,9 @@ function MethodsBox({ motionOn }: { motionOn: boolean }) {
   </div>;
 }
 
-export function LandingPage() {
+/** next: bản đang thiết kế lại ba trang đầu (/landing-moi); không có next là landing gốc. */
+export function LandingPage({ next = false }: { next?: boolean }) {
+  const publicTheme = usePublicTheme();
   const root = useRef<HTMLDivElement>(null);
   const [fullMotion, setFullMotion] = useState(() => {
     if (new URLSearchParams(window.location.search).get('motion') === 'full') return true;
@@ -353,6 +374,7 @@ export function LandingPage() {
       window.history.replaceState(window.history.state, '', url);
     }
   }, [fullMotion]);
+  const nav = next ? NAV_NEXT : NAV;
   const motionOn = fullMotion || !systemReduced;
   const pinned = motionOn && wide;
   const [menuOpen, setMenuOpen] = useState(false);
@@ -372,10 +394,9 @@ export function LandingPage() {
       // Thuộc tính data-ch điều khiển nền sáng/tối của cảnh; cập nhật thẳng vào DOM, không render lại trang.
       document.getElementById('cau-chuyen')?.setAttribute('data-ch', String(pch));
       if (from === pch) return;
-      if (pch < from) sfx.paper(2);
-      else if (pch === 1) sfx.overload();
-      else if (pch === 2) { sfx.scan(); window.setTimeout(() => sfx.paper(4), 420); }
-      else if (pch === 3) sfx.done();
+      // Âm của tài liệu, quá tải, giao việc do FilmStage/StoryDevice phát đúng lúc hình xảy ra; ở đây chỉ còn âm chuyển cảnh.
+      if (pch > from && pch === 2) sfx.scan();
+      else if (pch > from && pch === 3) sfx.done();
       from = pch;
     };
     pchStore.subs.add(onChange);
@@ -386,7 +407,7 @@ export function LandingPage() {
     const cues: [string, () => void][] = [
       ['.lp-sc', () => sfx.connect()], ['.lp-stack-card', () => sfx.whoosh()], ['.lp-cases-grid', () => sfx.pops(5)],
       ['.lp-methods-box', () => sfx.sparkle(4)], ['.lp-caps-grid', () => sfx.keys(8)], ['.lp-tech', () => sfx.whoosh()],
-      ['.lp-mission-rows', () => sfx.sparkle(3)], ['.lp-cta', () => sfx.finale()],
+      ['.lp-cta', () => sfx.finale()], ['.nx-cap', () => sfx.pops(5)], ['.nx-ky', () => sfx.whoosh()], ['.nx-tc', () => sfx.whoosh()],
       // Màn hình hẹp không ghim cảnh, nên phát âm khi các khối xuất hiện.
       ...(wide ? [] : [['.v4-paper-flow', () => sfx.paper(4)], ['.lp-night', () => sfx.swell()]] as [string, () => void][]),
     ];
@@ -396,7 +417,7 @@ export function LandingPage() {
   const lastHover = useRef<Element | null>(null);
   const hoverSound = (e: React.PointerEvent<HTMLElement>) => {
     if (e.pointerType !== 'mouse') return;
-    const el = (e.target as HTMLElement).closest('a.lp-btn, .lp-nav a, .lp-link, .lp-login, .lp-sound, .lp-teaser, .lp-methods-tabs button, .lp-faq summary');
+    const el = (e.target as HTMLElement).closest('a.lp-btn, .lp-nav a, .lp-link, .lp-login, .lp-sound, .lp-teaser, .lp-methods-tabs button, .lp-faq summary, .hs-cta-primary, .hs-cta-secondary, .hs-xray-toggle');
     if (el && el !== lastHover.current) sfx.hover();
     lastHover.current = el;
   };
@@ -416,7 +437,7 @@ export function LandingPage() {
 
   // Tạm dừng mọi animation CSS lặp vô hạn của phần đã cuộn khuất (nét đứt chạy, băng chữ, vầng sáng...): đỡ vẽ lại vô ích.
   useEffect(() => {
-    const els = root.current?.querySelectorAll<HTMLElement>('section, .lp-marquee, footer');
+    const els = root.current?.querySelectorAll<HTMLElement>('section, .lp-marquee, .hs-sequence, footer');
     if (!els?.length) return;
     const io = new IntersectionObserver(entries => entries.forEach(e => e.target.classList.toggle('lp-off', !e.isIntersecting)), { rootMargin: '200px 0px' });
     els.forEach(el => io.observe(el));
@@ -433,14 +454,6 @@ export function LandingPage() {
     if (!target || !smoother) return;
     e.preventDefault();
     smoother.scrollTo(target, true, 'top 72px');
-  };
-
-  // Thẻ trong hero nghiêng nhẹ theo chuột (chỉ chuột, không cảm ứng).
-  const parallax = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (e.pointerType !== 'mouse' || !motionOn) return;
-    const r = e.currentTarget.getBoundingClientRect();
-    e.currentTarget.style.setProperty('--px', ((e.clientX - r.left) / r.width - 0.5).toFixed(3));
-    e.currentTarget.style.setProperty('--py', ((e.clientY - r.top) / r.height - 0.5).toFixed(3));
   };
 
   // Phần kêu gọi cuối trang: đèn theo con trỏ, sóng chữ nảy quanh con trỏ, biểu tượng lệch theo chiều sâu.
@@ -505,14 +518,13 @@ export function LandingPage() {
         ? ScrollSmoother.create({ wrapper: '.lp-smooth', content: '.lp-smooth-content', smooth: 1.1, smoothTouch: false, normalizeScroll: false })
         : null;
 
-      gsap.timeline({ defaults: { ease: 'expo.out' } })
-        .from('.lp-hero h1 .lp-line > span', { yPercent: 110, duration: 1.1, stagger: 0.09 })
-        .fromTo('.lp-brush path', { strokeDashoffset: 620 }, { strokeDashoffset: 0, duration: 1, ease: 'power2.inOut' }, '-=0.5')
-        .from('.lp-hero-sub, .lp-hero-actions', { y: 20, opacity: 0, duration: 0.8, stagger: 0.08 }, '-=0.8')
-        .from('.lp-float', { y: 50, opacity: 0, duration: 1.1, stagger: 0.12 }, '-=1.1');
-      const floats = gsap.utils.toArray<HTMLElement>('.lp-float').map((el, i) => gsap.to(el, { y: i % 2 ? 10 : -10, duration: 3 + i * 0.4, repeat: -1, yoyo: true, ease: 'sine.inOut', delay: 1.6 }));
-      // Chuyển động lặp ở hero chỉ chạy khi hero còn trên màn hình.
-      ScrollTrigger.create({ trigger: '.lp-hero', start: 'top bottom', end: 'bottom top', onToggle: self => floats.forEach(t => t.paused(!self.isActive)) });
+      const endFilm = root.current ? setupFilm(root.current, wide) : null;
+      let endWork: (() => void) | null = null;
+      if (root.current?.querySelector('.hx-root')) {
+        gsap.timeline({ defaults: { ease: 'expo.out' } })
+          .from('.hx-root h1 .lp-line > span', { yPercent: 110, duration: 1.1, stagger: 0.09 })
+          .fromTo('.lp-brush path', { strokeDashoffset: 620 }, { strokeDashoffset: 0, duration: 1, ease: 'power2.inOut' }, '-=0.5');
+      }
 
       const splits = gsap.utils.toArray<HTMLElement>('.lp-split').map(el => {
         const split = SplitText.create(el, { type: 'words', mask: 'words', wordsClass: 'lp-w' });
@@ -531,28 +543,10 @@ export function LandingPage() {
       gsap.utils.toArray<HTMLElement>('.lp-fill').forEach(el => {
         gsap.fromTo(el.querySelectorAll(':scope > span'), { color: '#c4ccd6' }, { color: '#0f1d2b', stagger: 0.1, ease: 'none', scrollTrigger: { trigger: el, start: 'top 80%', end: 'bottom 55%', scrub: true } });
       });
-      // Sơ đồ tự vẽ nét theo cuộn.
-      // Lượt chạy thu nhỏ: tin nhắn vào → Robot nhận → ba thẻ bay ra từ Robot → thanh đọc chạy → bản trả lời ghép từng dòng.
-      // Vị trí bay tính từ khung bọc (không có transform) nên chính xác; đo lại khi đổi cỡ.
-      const sc = root.current?.querySelector<HTMLElement>('.lp-sc[data-live]');
-      if (sc) {
-        const bot = sc.querySelector<HTMLElement>('.is-bot')!;
-        const from = (axis: 'x' | 'y') => (_: number, el: HTMLElement) => { const a = bot.getBoundingClientRect(), b = el.parentElement!.getBoundingClientRect(); return axis === 'x' ? a.left + a.width / 2 - (b.left + b.width / 2) : a.top + a.height / 2 - (b.top + b.height / 2); };
-        const stage = [0.06, 0.2, 0.5, 0.66, 0.93];
-        gsap.timeline({ defaults: { ease: 'power2.out' }, // Ghim cảnh giữa màn hình trong ~2 màn hình cuộn để từng bước hiện ra chậm, thấy rõ thay đổi.
-          scrollTrigger: { trigger: sc, start: 'center 52%', end: () => `+=${Math.round(window.innerHeight * 2)}`, pin: true, anticipatePin: 1, scrub: 0.8, invalidateOnRefresh: true,
-          onUpdate: self => setValue(sceneStore, stage.filter(t => self.progress >= t).length) } })
-          .fromTo('.lp-sc-msg', { x: -70, opacity: 0 }, { x: 0, opacity: 1, duration: 0.6 }, 0)
-          .fromTo('.lp-sc-agent', { x: from('x'), y: from('y'), scale: 0.35, opacity: 0 }, { x: 0, y: 0, scale: 1, opacity: 1, duration: 1, stagger: 0.18, ease: 'back.out(1.2)' }, 0.75)
-          .fromTo('.lp-sc-read i', { width: '0%' }, { width: '100%', duration: 0.9, stagger: 0.12, ease: 'none' }, 2.1)
-          .fromTo('.lp-sc-ans', { x: 60, opacity: 0 }, { x: 0, opacity: 1, duration: 0.6 }, 2.9)
-          .fromTo('.lp-sc-line', { opacity: 0, x: -14 }, { opacity: 1, x: 0, duration: 0.35, stagger: 0.25 }, 3.3)
-          .fromTo('.lp-sc-done', { opacity: 0, y: 8 }, { opacity: 1, y: 0, duration: 0.3 }, 4.2);
-      }
-      gsap.from('.lp-case', { y: 90, rotationX: 14, opacity: 0, transformPerspective: 1200, duration: 1.1, ease: 'power3.out', stagger: 0.1, clearProps: 'transform,opacity', scrollTrigger: { trigger: '.lp-cases-grid', start: 'top 82%', once: true } });
 
       if (wide) {
         // Khung tối nở từ thẻ bo góc ra toàn màn hình, rồi hiện từng dòng.
+        const night = () => {
         const film = gsap.timeline({ scrollTrigger: { trigger: '.lp-film', start: 'top top', end: '+=1800', pin: true, scrub: 0.6, anticipatePin: 1, onEnter: () => sfx.swell() } });
         // Chỉ dùng transform/opacity (GPU); clip-path bo góc và blur chữ lớn buộc vẽ lại cả màn hình mỗi khung hình nên giật.
         film.fromTo('.lp-night', { scale: 0.84, borderRadius: 36 }, { scale: 1.06, borderRadius: 36, duration: 1, ease: 'none' })
@@ -560,115 +554,73 @@ export function LandingPage() {
           .from('.lp-night-line.is-accent', { opacity: 0, y: 50, duration: 0.8 }, 0.95)
           .fromTo('.lp-night-glow', { scale: 0.7, opacity: 0.3 }, { scale: 1.4, opacity: 1, duration: 2.2 }, 0)
           .to({}, { duration: 0.9 });
-        // Chồng tài liệu là vật thể xuyên suốt bốn chương; giấy rơi vào khung ngay khi cảnh hiện lên.
-        const stage = root.current?.querySelector<HTMLElement>('.v4-paper-stage');
-        if (stage) {
-          const sheets = gsap.utils.toArray<HTMLElement>('.v4-sheet', stage);
-          const W = () => stage.clientWidth, H = () => stage.clientHeight;
-          const jit = (i: number, k: number) => ((i * 37 + k * 11) % 21) - 10;
-          const tray = { db: 20, api: 50, sec: 80 } as Record<string, number>;
-          const count: Record<string, number> = {};
-          const sorted = PAPERS.map(p => { count[p.kind] = (count[p.kind] ?? 0) + 1; return count[p.kind] - 1; });
-          gsap.fromTo(sheets, { x: (i: number) => W() * jit(i, 1) / 100, y: () => -H() * 0.9, rotation: (i: number) => jit(i, 2) * 4, opacity: 0 },
-            { x: (i: number) => W() * jit(i, 3) / 120, y: (i: number) => H() * (jit(i, 4) / 160 + 0.18), rotation: (i: number) => jit(i, 5) * 1.6, opacity: 1, stagger: 0.03, ease: 'power3.out',
-              scrollTrigger: { trigger: '.v4-paper', start: 'top 85%', end: 'top 15%', scrub: 0.8, invalidateOnRefresh: true, onEnter: () => sfx.paper(5) } });
-          // Chương 1 đã bật sẵn nên chữ không có lúc "đổi chương" để hiện: cho chữ hiện theo cuộn, cùng nhịp với giấy rơi (CSS đọc --p0).
+        };
+        if (next && root.current) { setupStory(root.current, n => setValue(pchStore, n), () => sfx.paper(5)); night(); }
+        // Câu chuyện: phim dựng sẵn phát theo cuộn (FilmStage đọc storyFilm.p), nền loang tối dần sang mục 3.
+        if (root.current?.querySelector('.v4-film')) {
+          // Chương 1 đã bật sẵn nên chữ không có lúc "đổi chương" để hiện: cho chữ hiện theo cuộn (CSS đọc --p0).
           gsap.fromTo('.v4-paper-copy', { '--p0': 0 }, { '--p0': 1, ease: 'none', scrollTrigger: { trigger: '.v4-paper', start: 'top 85%', end: 'top 15%', scrub: 0.8, invalidateOnRefresh: true } });
+          // Cảnh minh họa trồi lên cùng nhịp với chữ, không hiện sẵn nguyên khối khi phần trước trượt đi.
+          gsap.fromTo('.v4-film', { opacity: 0, y: 90, scale: 0.94 }, { opacity: 1, y: 0, scale: 1, ease: 'power2.out', scrollTrigger: { trigger: '.v4-paper', start: 'top 85%', end: 'top 10%', scrub: 0.8, invalidateOnRefresh: true } });
           const tabBars = gsap.utils.toArray<HTMLElement>('.v4-tabs b');
           gsap.timeline({ defaults: { ease: 'power2.inOut' }, scrollTrigger: {
-            trigger: '.v4-paper', start: 'top top', end: '+=4000', pin: true, scrub: 0.8, anticipatePin: 1, invalidateOnRefresh: true,
+            trigger: '.v4-paper', start: 'top top', end: '+=4800', pin: true, scrub: 0.8, anticipatePin: 1, invalidateOnRefresh: true,
             onUpdate: self => {
-              const p = self.progress * 4;
-              setValue(pchStore, p < 1 ? 0 : p < 2.2 ? 1 : p < 3.25 ? 2 : 3);
-              tabBars.forEach((b, i) => gsap.set(b, { scaleX: gsap.utils.clamp(0, 1, p - i) }));
+              const p = self.progress * 4, [c1, c2, c3] = STORY_CUTS;
+              storyFilm.p = p;
+              setValue(pchStore, p < c1 ? 0 : p < c2 ? 1 : p < c3 ? 2 : 3);
+              tabBars.forEach((b, i) => { const a = [0, c1, c2, c3, 4][i], z = [0, c1, c2, c3, 4][i + 1]; gsap.set(b, { scaleX: gsap.utils.clamp(0, 1, (p - a) / (z - a)) }); });
             },
           } })
-            .fromTo('.v4-device', { rotationY: -24, rotationX: 10 }, { rotationY: -9, rotationX: 4, duration: 2, ease: 'none' }, 0)
-            .fromTo('.v4-floor', { scaleX: 0.82, opacity: 0.55 }, { scaleX: 1, opacity: 1, duration: 2, ease: 'none' }, 0)
-            // Chương 1: tài liệu lần lượt bị nạp vào màn hình, thanh ngữ cảnh đầy dần.
-            .to(sheets, { x: () => W() * 0.2, y: () => -H() * 0.08, scale: 0.3, rotation: 0, opacity: 0, stagger: 0.045, duration: 0.45, ease: 'power2.in' }, 0.05)
-            .fromTo('.v4-scr-docs li:nth-child(n+3)', { opacity: 0, x: 18 }, { opacity: 1, x: 0, stagger: 0.08, duration: 0.3 }, 0.15)
-            .fromTo('.v4-meter b i', { scaleX: 0.18 }, { scaleX: 0.74, duration: 0.8, ease: 'none' }, 0.1)
-            // Câu trả lời tự gõ ra trong lúc tài liệu được nạp: trôi chảy.
-            .fromTo('.v4-ans-line', { clipPath: 'inset(0% 100% 0% 0%)' }, { clipPath: 'inset(0% 0% 0% 0%)', stagger: 0.2, duration: 0.28, ease: 'none' }, 0.3)
-            // Chương 2: quá tải — tài liệu tràn ra khỏi màn hình.
-            .to('.v4-meter b i', { scaleX: 1, duration: 0.4 }, 1.05)
-            // Chương 2: từng câu bị gắn cờ không rõ nguồn.
-            .fromTo('.v4-flag', { opacity: 0, scale: 0.5 }, { opacity: 1, scale: 1, stagger: 0.12, duration: 0.22, ease: 'back.out(2.4)' }, 1.35)
-            .fromTo('.v4-alert', { opacity: 0, y: 16, scale: 0.9 }, { opacity: 1, y: 0, scale: 1, duration: 0.25, ease: 'back.out(2)' }, 1.6)
-            .to('.v4-alert', { opacity: 0, y: -12, duration: 0.15 }, 2.0)
-            .to(sheets, { x: (i: number) => W() * (((i * 53) % 110) - 55) / 100, y: (i: number) => H() * (((i * 29) % 96) - 48) / 100, rotation: (i: number) => jit(i, 7) * 2.6, scale: 0.9, opacity: 1, duration: 0.8, stagger: 0.015, ease: 'power3.out' }, 1.1)
-            .fromTo('.v4-dark', { clipPath: 'inset(0% 0% 100% 0%)' }, { clipPath: 'inset(0% 0% 0% 0%)', duration: 0.5, ease: 'none' }, 2.0)
-            // Nền tối loang ra từ tờ kế hoạch (shader); lớp .v4-dark ở trên chỉ dùng khi máy không có WebGL.
-            .fromTo(storyFx, { dark: 0 }, { dark: 1, duration: 0.55, ease: 'power1.inOut' }, 1.88)
-            .fromTo('.v4-scan', { top: '0%', opacity: 1 }, { top: '100%', duration: 0.5, ease: 'none' }, 2.0)
-            .to('.v4-scan', { opacity: 0, duration: 0.05 }, 2.5)
-            .to('.v4-device-wrap', { opacity: 0, scale: 0.86, y: -24, duration: 0.35 }, 2.05)
-            .fromTo('.v4-tray', { opacity: 0, y: 40 }, { opacity: 1, y: 0, stagger: 0.08, duration: 0.35 }, 2.35)
-            .fromTo('.v4-note', { opacity: 0, scale: 0.6, rotation: -12 }, { opacity: 1, scale: 1, rotation: -3, duration: 0.35, ease: 'back.out(1.6)' }, 2.6)
-            .fromTo('.v4-budget i', { scaleX: 0 }, { scaleX: 1, stagger: 0.08, duration: 0.35, ease: 'power2.out' }, 2.8)
-            .to(sheets, {
-              x: (i: number) => { const k = PAPERS[i].kind; return k === 'noise' ? W() * (i % 2 ? 0.6 : -0.6) : k === 'shared' ? W() * (sorted[i] ? 0.15 : -0.15) : W() * ((tray[k] - 50) / 100 + sorted[i] * 0.012); },
-              y: (i: number) => { const k = PAPERS[i].kind; return k === 'noise' ? -H() * 0.2 : k === 'shared' ? -H() * 0.29 : H() * (0.25 - sorted[i] * 0.022); },
-              rotation: (i: number) => PAPERS[i].kind === 'noise' ? jit(i, 9) * 6 : jit(i, 8) * 0.4,
-              opacity: (i: number) => PAPERS[i].kind === 'noise' ? 0 : 1, scale: 0.82, duration: 0.6, stagger: 0.02,
-            }, 2.5)
-            // Chương 4: mọi tờ giấy thu về giữa, gom thành bản tổng hợp.
-            .to(sheets, { x: 0, y: 0, scale: 0.5, rotation: 0, opacity: 0, duration: 0.4, stagger: 0.012 }, 3.22)
-            .fromTo('.v4-ring-cap', { opacity: 0, y: 10 }, { opacity: 1, y: 0, duration: 0.25 }, 3.5)
-            .to('.v4-tray, .v4-note', { opacity: 0, duration: 0.25 }, 3.25)
-            .fromTo('.v4-report', { opacity: 0, scale: 0.7, xPercent: -50, yPercent: -50, y: 30 }, { opacity: 1, scale: 1, xPercent: -50, yPercent: -50, y: 0, duration: 0.3, ease: 'back.out(1.4)' }, 3.3)
-            .fromTo('.v4-report li', { opacity: 0, x: -12 }, { opacity: 1, x: 0, stagger: 0.06, duration: 0.18 }, 3.42)
+            .fromTo('.v4-dark', { clipPath: 'inset(0% 0% 100% 0%)' }, { clipPath: 'inset(0% 0% 0% 0%)', duration: 0.5, ease: 'none' }, 2.2)
+            // Nền tối loang ra (shader); lớp .v4-dark ở trên chỉ dùng khi máy không có WebGL.
+            .fromTo(storyFx, { dark: 0 }, { dark: 1, duration: 0.55, ease: 'power1.inOut' }, 2.08)  // khớp mốc sang mục 3 (tiến độ 2 ≈ thời điểm 2,1)
+            .fromTo('.v4-fade', { opacity: 0 }, { opacity: 1, duration: 0.55, ease: 'power1.inOut' }, 2.08)  // đáy cảnh tối tan vào khối tối phía sau
+            .fromTo('.v4-scan', { top: '0%', opacity: 1 }, { top: '100%', duration: 0.5, ease: 'none' }, 2.2)
+            .to('.v4-scan', { opacity: 0, duration: 0.05 }, 2.7)
             .to({}, { duration: 0.2 }, 4);
         }
-        // Ba tác tử: thẻ sau trượt lên phủ thẻ trước, thẻ trước lùi xa và mờ dần.
-        const cards = gsap.utils.toArray<HTMLElement>('.lp-stack-card');
-        const last = cards[cards.length - 1];
-        cards.forEach((card, i) => {
-          if (card === last) return;
-          ScrollTrigger.create({ trigger: card, start: `top ${96 + i * 26}px`, endTrigger: last, end: `top ${96 + (cards.length - 1) * 26}px`, pin: true, pinSpacing: false });
-          gsap.to(card, { scale: 1 - (cards.length - 1 - i) * 0.05, opacity: 0.72, ease: 'none',
-            scrollTrigger: { trigger: cards[i + 1], start: 'top bottom', end: `top ${96 + (i + 1) * 26}px`, scrub: true, onEnter: () => sfx.whoosh() } });
-        });
-        // Tám bước: cột trái đứng yên, vạch tiến độ chạy theo cuộn, bước tới đâu sáng tới đó.
-        ScrollTrigger.create({ trigger: '.lp-rail', start: 'top 120px', end: () => `bottom ${120 + (root.current?.querySelector<HTMLElement>('.lp-rail-side')?.offsetHeight ?? 0)}px`, pin: '.lp-rail-side', pinSpacing: false, invalidateOnRefresh: true });
+        // Sau câu chuyện (đã tạo ghim trước để thứ tự đo vị trí đúng thứ tự trang).
+        if (!next && root.current?.querySelector('.lp-film')) night();
+        if (!next && root.current) endWork = setupWork(root.current, true);
+        if (!next) setupFeatures(true);
       }
-      gsap.fromTo('.lp-rail-line b', { scaleY: 0 }, { scaleY: 1, ease: 'none', scrollTrigger: { trigger: '.lp-rail-steps', start: 'top 62%', end: 'bottom 62%', scrub: true } });
-      const railSteps = gsap.utils.toArray<HTMLElement>('.lp-rail-step');
-      // Như kéo thanh độ sáng: một giá trị --b (0..1) chạy đều theo cuộn, nền và mọi lớp phụ thuộc vào nó cùng sáng lên.
-      // --b là biến kế thừa: mỗi lần đổi, trình duyệt tính lại style cho cả phần. Làm tròn tới 2% (mỗi nấc lệch 0,4% độ sáng, mắt không phân biệt được)
-      // nên chỉ ghi khi thật sự đổi, thay vì ghi ở mỗi khung hình.
-      const runEl = root.current?.querySelector<HTMLElement>('#mot-luot-chay');
-      const bright = { b: 0 }; let lastB = -1;
-      gsap.to(bright, { b: 1, ease: 'none', scrollTrigger: { trigger: '.lp-rail-steps', start: 'top 62%', end: 'bottom 62%', scrub: 0.6 },
-        onUpdate: () => { const v = Math.round(bright.b * 50) / 50; if (v !== lastB) { lastB = v; runEl?.style.setProperty('--b', String(v)); } } });
+      const endPages = next && root.current ? setupPages(root.current, wide) : null;
       // Phần kêu gọi cuối trang: ký tự lật lên lần lượt, rồi đoạn mô tả, nút và ba biểu tượng; vầng sáng nở theo cuộn.
       gsap.timeline({ scrollTrigger: { trigger: '.lp-cta', start: 'top 72%', once: true, onEnter: () => document.querySelector('.lp-cta')?.classList.add('is-in') } })
         .from('.lp-cta-title .lp-ch', { yPercent: 115, opacity: 0, rotateX: -75, transformOrigin: '50% 100%', stagger: 0.022, duration: 0.95, ease: 'expo.out' })
         .from('.lp-cta-inner > p', { y: 18, opacity: 0, duration: 0.6 }, '-=0.6')
         .from('.lp-cta .lp-hero-actions > *', { y: 22, opacity: 0, scale: 0.92, stagger: 0.08, duration: 0.6, ease: 'back.out(1.8)', clearProps: 'transform,opacity' }, '-=0.4');
+      // Khối tối cuối trang nở từ thẻ bo góc ra tràn màn hình, cùng kiểu với khối tối giữa trang.
+      if (wide) gsap.fromTo('.lp-cta', { clipPath: 'inset(0% 5% 0% 5% round 36px)' }, { clipPath: 'inset(0% 0% 0% 0% round 0px)', ease: 'none', scrollTrigger: { trigger: '.lp-cta', start: 'top bottom', end: 'top 25%', scrub: 0.6 } });
       gsap.fromTo('.lp-night-glow.is-cta', { xPercent: -50, yPercent: -50, scale: 0.7, opacity: 0.35 }, { xPercent: -50, yPercent: -50, scale: 1.3, opacity: 1, ease: 'none', scrollTrigger: { trigger: '.lp-cta', start: 'top bottom', end: 'bottom bottom', scrub: true } });
       // Chân trang: các chữ của tên thương hiệu trồi lên lần lượt.
       gsap.from('.lp-footer-mark span', { yPercent: 105, duration: 1.1, ease: 'expo.out', stagger: 0.045, scrollTrigger: { trigger: '.lp-footer-marks', start: 'top 96%', once: true } });
-      railSteps.forEach(el => gsap.from(el, { y: 70, opacity: 0, duration: 0.9, ease: 'power3.out', clearProps: 'transform,opacity', scrollTrigger: { trigger: el, start: 'top 92%', once: true } }));
-      // Mỗi bước sáng từ lúc đầu nó qua mốc 62% đến khi bước kế tiếp tới mốc đó, không có khoảng trống giữa hai thẻ.
-      railSteps.forEach((el, i) => ScrollTrigger.create({ trigger: el, start: 'top 62%', ...(railSteps[i + 1] ? { endTrigger: railSteps[i + 1], end: 'top 62%' } : { end: 'bottom 62%' }),
-        onToggle: self => { el.classList.toggle('is-active', self.isActive); if (self.isActive) setValue(railStore, i); } }));
-      return () => { splits.forEach(s => s.revert()); smoother?.kill(); };
+      if (!wide && !next && root.current) endWork = setupWork(root.current, false);
+      return () => { endWork?.(); endPages?.(); endFilm?.(); splits.forEach(s => s.revert()); smoother?.kill(); };
     });
     return () => mm.revert();
   }, { scope: root, dependencies: [fullMotion, wide], revertOnUpdate: true });
 
 
-  const lines = (text: string) => text.split('\n').map(t => <span className="lp-line" key={t}><span>{t}</span></span>);
+  // Trang đêm: landing gốc đặt trước Câu chuyện, bản mới đặt ngay sau.
+  const nightLines = next ? ['Hỏi một lần', 'Nghĩ nhiều phía', 'Tin có căn cứ'] : ['Một câu hỏi', 'Đúng chuyên gia', 'Một câu trả lời'];
+  const night = <section className={next ? "lp-film" : "lp-film is-to-work"} aria-label={nightLines.join(', ')}>
+    <div className="lp-night">
+      <div className="lp-night-glow" aria-hidden="true"/>
+      <div className="lp-night-grid" aria-hidden="true"/>
+      {nightLines.map((t, i) => <p key={t} className={`lp-night-line${i === 2 ? ' is-accent' : ''}`}>{t}</p>)}
+    </div>
+  </section>;
   const fill = (text: string) => text.split(' ').map((w, i) => <span key={i}>{w} </span>);
 
-  return <div className="lp" ref={root} data-motion={motionOn ? 'on' : 'off'} onClick={jump} onPointerOver={hoverSound}>
+  return <div className="lp" data-theme={publicTheme} ref={root} data-motion={motionOn ? 'on' : 'off'} onClick={jump} onPointerOver={hoverSound}>
     <a className="lp-skip" href="#noi-dung">Đến nội dung chính</a>
     <header className="lp-header">
       <Link to="/" aria-label="OrchestrIQ Studio — trang chủ"><BrandLogo showSubtitle={false}/></Link>
-      <nav className="lp-nav" aria-label="Điều hướng chính">{NAV.map(([href, label]) => <a key={href} href={href}>{label}</a>)}</nav>
+      <nav className="lp-nav" aria-label="Điều hướng chính">{nav.map(([href, label]) => <a key={href} href={href}>{label}</a>)}</nav>
       <div className="lp-header-actions">
+        <PublicThemeToggle/>
         <button type="button" className={`lp-sound${soundOn ? ' is-on' : ''}`} aria-pressed={soundOn} aria-label={soundOn ? 'Tắt hiệu ứng âm thanh' : 'Bật hiệu ứng âm thanh'} title={soundOn ? 'Tắt âm thanh' : 'Bật âm thanh'} onClick={toggleSound}>
           {soundOn ? <Volume2 size={18}/> : <VolumeX size={18}/>}
         </button>
@@ -678,7 +630,7 @@ export function LandingPage() {
       </div>
     </header>
     {menuOpen && <nav id="lp-mobile-nav" className="lp-mobile-nav" aria-label="Điều hướng di động">
-      {NAV.map(([href, label]) => <a key={href} href={href} onClick={() => setMenuOpen(false)}>{label}<ArrowUpRight size={18}/></a>)}
+      {nav.map(([href, label]) => <a key={href} href={href} onClick={() => setMenuOpen(false)}>{label}<ArrowUpRight size={18}/></a>)}
       <Link to="/login" onClick={() => setMenuOpen(false)}>Đăng nhập<ArrowUpRight size={18}/></Link>
     </nav>}
 
@@ -686,232 +638,65 @@ export function LandingPage() {
 
     <div className="lp-smooth"><div className="lp-smooth-content">
     <main id="noi-dung">
-      <section className="lp-hero lp-wrap">
-        <div className="lp-blobs" aria-hidden="true"><i/><i/></div>
-        <div className="lp-hero-copy">
-          <p className="lp-kicker"><i/>Nền tảng Multi-Agent LLM chạy cục bộ</p>
-          <h1>{lines('Đúng nhiệm vụ.\nĐúng tri thức.')}</h1>
-          <p className="lp-hero-script">
-            cho từng tác tử AI.
-            <svg className="lp-brush" viewBox="0 0 600 40" preserveAspectRatio="none" aria-hidden="true"><path d="M6 28 C 120 12, 260 10, 360 18 S 540 30, 594 14"/></svg>
+      {next ? <>
+      <HeroC27 live={motionOn} onVideo={() => { const t = document.querySelector('#video'), sm = ScrollSmoother.get(); if (t && sm) sm.scrollTo(sm.offset(t, 'top top') + window.innerHeight * 1.2, true); else t?.scrollIntoView({ behavior: 'smooth' }); }}
+        notice={systemReduced && !fullMotion && <p className="lp-motion-notice">Thiết bị đang bật giảm chuyển động. <button type="button" onClick={() => setFullMotion(true)}>Bật hiệu ứng cho trang này</button></p>}/>
+      <FilmExpand/>
+      </> : <>
+      <HeroShowcase
+        live={motionOn}
+        onVideo={() => { const t = document.querySelector('#video'), sm = ScrollSmoother.get(); sfx.tick(); if (t && sm) sm.scrollTo(sm.offset(t, 'top top') + window.innerHeight * 1.2, true); else t?.scrollIntoView({ behavior: 'smooth' }); }}
+        notice={systemReduced && !fullMotion && (
+          <p className="lp-motion-notice">
+            Thiết bị đang bật giảm chuyển động.{' '}
+            <button type="button" onClick={() => setFullMotion(true)}>Bật hiệu ứng cho trang này</button>
           </p>
-          <p className="lp-hero-sub">OrchestrIQ Studio điều phối câu hỏi phức tạp qua đội ngũ 11 tác tử chuyên môn chạy cục bộ (5 lõi điều phối và 6 chuyên gia ngành). Chỉ những chuyên gia liên quan được đánh thức, mỗi tác tử đọc đúng phần tài liệu nó cần, rồi ghép thành câu trả lời có thể kiểm chứng.</p>
-          <div className="lp-hero-actions">
-            <Link to="/studio" onClick={armIntro} className="lp-btn lp-btn-lg">Mở Studio <ArrowUpRight size={18}/></Link>
-            <button type="button" className="lp-link lp-play-link" onClick={() => { setVideoOpen(true); sfx.tick(); }}><span><Play size={14} fill="currentColor"/></span>Xem video 1 phút</button>
-          </div>
-          {systemReduced && !fullMotion && <p className="lp-motion-notice">Thiết bị đang bật giảm chuyển động. <button type="button" onClick={() => setFullMotion(true)}>Bật hiệu ứng cho trang này</button></p>}
-        </div>
-        <div className="lp-hero-art" aria-hidden="true" onPointerMove={parallax}>
-          <div className="lp-float lp-card lp-card-ghost" style={{ '--d': 0.4 } as React.CSSProperties}><span/><span/><span/><span/></div>
-          <div className="lp-float lp-card lp-card-main" style={{ '--d': 1 } as React.CSSProperties}>
-            <p className="lp-card-label">Yêu cầu</p>
-            <p className="lp-card-q">Thiết kế luồng thanh toán không xử lý trùng, có kiểm soát quyền truy cập.</p>
-            <div className="lp-card-split"><span>Đang phân rã</span><i/><span>3 nhiệm vụ</span></div>
-          </div>
-          {AGENTS.map(({ Icon, label, task, tone }, i) => <div key={tone} className={`lp-float lp-card lp-agent-card is-${tone}`} style={{ '--i': i, '--d': 1.6 + i * 0.3 } as React.CSSProperties}>
-            <span className="lp-sa-icon"><Icon size={20}/></span>
-            <div><strong>{label}</strong><span>{task}</span></div>
-            <em>{['Đang đọc', 'Đang đọc', 'Chờ tài liệu'][i]}</em>
-          </div>)}
-          <div className="lp-float lp-hero-robot" style={{ '--d': 2.4 } as React.CSSProperties}><AssistantRobot size={210} interactive colorConfig={{ shell: '#14263a', trim: '#c9d7ee', screen: '#7fd3ff' }}/></div>
-          <div className="lp-float lp-chip" style={{ '--d': 2 } as React.CSSProperties}>● Chạy cục bộ</div>
-        </div>
-      </section>
+        )}
+      />
 
-      <div className="lp-marquee" aria-hidden="true">
-        <div className="lp-marquee-row">{[0, 1].map(c => <span key={c}>{MARQUEE.map(w => <em key={w}>{w}<i>✦</i></em>)}</span>)}</div>
-      </div>
-
-      <section className="lp-intro lp-wrap">
-        <p className="lp-eyebrow lp-center">Cách OrchestrIQ làm việc</p>
-        <h2 className="lp-fill lp-center" aria-label="Từ một câu hỏi đến câu trả lời có thể kiểm chứng.">{fill('Từ một câu hỏi đến câu trả lời có thể kiểm chứng.')}</h2>
-        <p className="lp-center lp-intro-sub">Cuộn xuống để xem câu chuyện, từ vấn đề đến lời giải.</p>
-        <RunScene key={pinned ? "live" : "static"} store={sceneStore} live={pinned}/>
-        <div className="lp-teaser-wrap lp-reveal"><VideoTeaser onOpen={() => { setVideoOpen(true); sfx.tick(); }}><strong>Xem OrchestrIQ Studio trong 1 phút</strong><span>Video giới thiệu · khoảng 1 phút</span></VideoTeaser></div>
-      </section>
-
-      <section className="lp-film" aria-label="Một câu hỏi, đúng chuyên gia, một câu trả lời">
-        <div className="lp-night">
-          <div className="lp-night-glow" aria-hidden="true"/>
-          <div className="lp-night-grid" aria-hidden="true"/>
-          <p className="lp-night-line">Một câu hỏi</p>
-          <p className="lp-night-line">Đúng chuyên gia</p>
-          <p className="lp-night-line is-accent">Một câu trả lời</p>
-        </div>
-      </section>
+      {/* Phần 2: tiêu đề tô dần, video nở ra toàn màn hình rồi tự chạy; cuộn tiếp là thoát sang phần sau */}
+      <FilmExpand/>
+      </>}
 
       <section className="v4-paper" id="cau-chuyen" data-ch={pchStore.v} data-mode={pinned ? 'pin' : 'flow'}>
         {pinned ? <div className="v4-paper-inner">
           <div className="v4-dark" aria-hidden="true"/>
           <StorySky/>
           <div className="v4-scan" aria-hidden="true"/>
+          <div className="v4-fade" aria-hidden="true"/>
           <div className="v4-paper-copy" aria-live="polite">
-            <ChapterCopy store={pchStore}/>
+            <ChapterCopy store={pchStore} next={next}/>
           </div>
-          <PaperStage/>
+          {next ? <StageNow bot={<StoryBot store={pchStore}/>}/> : <FilmStage/>}
           <ChapterTabs store={pchStore}/>
-        </div> : <div className="lp-wrap v4-paper-flow">{PAPER_CHAPTERS.map((c, i) => <article key={c.tag} className="lp-reveal">
-          <p className="v4-kicker">0{i + 1} — {c.tag}</p><h2>{c.title}</h2><p>{c.body}</p>
-          <Flow v={(['overload', 'M', 'alloc', 'final'] as const)[i]}/>
+        </div> : <div className="lp-wrap v4-paper-flow">{(next ? CHAPTERS_NOW : PAPER_CHAPTERS).map((c, i) => <article key={c.tag} className="lp-reveal">
+          <p className="v4-kicker"><b className="v4-num" aria-hidden="true">0{i + 1}</b><span>{c.tag}</span></p><h2>{c.title}</h2><p>{c.body}</p>
+          {next ? <img className="sn-still" src={`/media/story/ch${i + 1}.webp`} alt="" width={1290} height={1020} loading="lazy"/> : FILM_STILLS[i] && <img className="v4-still" src={FILM_STILLS[i]} alt="" width={1280} height={800} loading="lazy"/>}
         </article>)}</div>}
       </section>
 
-      <section className="lp-agents-sec" id="chuyen-gia">
-        <div className="lp-wrap">
-          <div className="lp-sec-head">
-            <div><p className="lp-eyebrow">Đội ngũ 11 Agent chuyên biệt</p><h2 className="lp-big lp-split">Mỗi tác tử, <span className="is-hl">một góc nhìn.</span></h2></div>
-            <p>Cùng chạy trên mô hình qwen3:4b, gồm 5 lõi điều phối và 6 chuyên gia ngành. Chỉ những chuyên gia liên quan mới được đánh thức với chỉ dẫn và phần tài liệu riêng.</p>
-          </div>
-          <div className="lp-stack">
-            {AGENTS.map(({ Icon, label, name, tone, role, reads, gives, files }, i) => <article key={tone} className={`lp-stack-card is-${tone}`}>
-              <div className="lp-stack-copy">
-                <span className="lp-stack-index">0{i + 1} <i>/ 03</i></span>
-                <div className="lp-stack-title"><span className="lp-persona-icon"><Icon size={28}/></span><div><h3>{label}</h3><small>{name}</small></div></div>
-                <p className="lp-stack-role">{role}</p>
-                <div className="lp-stack-reads"><span>Đọc</span><ul>{reads.map(r => <li key={r}>{r}</li>)}</ul></div>
-              </div>
-              <div className="lp-stack-desk" aria-hidden="true">
-                {files.map((f, j) => <div key={f} className={`lp-desk-sheet is-${tone}`} style={{ '--j': j } as React.CSSProperties}><b>{f.split('.').pop()!.toUpperCase()}</b><span>{f}</span></div>)}
-                <div className="lp-draft"><span className="lp-draft-head"><Icon size={14}/>Bản nháp của {label}</span><p>{gives}</p><i/><i/><i/></div>
-              </div>
-            </article>)}
-          </div>
-        </div>
-      </section>
-
-      <section className="lp-run" id="mot-luot-chay">
-        <div className="lp-wrap lp-rail">
-          <div className="lp-rail-side">
-            <p className="lp-eyebrow">Bên trong một lượt chạy</p>
-            <h2 className="lp-big lp-split">Tám bước, <span>không bước nào bị giấu.</span></h2>
-            <p className="lp-rail-intro">Đây là đúng tám bước mà Studio hiển thị cho mỗi lượt điều phối. Bạn có thể mở từng bước để xem đầu vào và kết quả của nó.</p>
-            <RailCount store={railStore}/>
-          </div>
-          <div className="lp-rail-steps">
-            <span className="lp-rail-line" aria-hidden="true"><b/></span>
-            {STEPS.map(({ Icon, title, body }, i) => <article key={title} className="lp-rail-step">
-              <span className="lp-rail-dot" aria-hidden="true"><Icon size={15}/></span>
-              <div className="lp-rail-text"><span className="lp-run-num">Bước {String(i + 1).padStart(2, '0')}</span><h3>{title}</h3><p>{body}</p></div>
-              <RunArt k={i}/>
-            </article>)}
-          </div>
-        </div>
-      </section>
-
-      <section className="lp-cases" id="kich-ban">
-        <div className="lp-wrap">
-          <div className="lp-sec-head">
-            <div><p className="lp-eyebrow">Kịch bản ví dụ</p><h2 className="lp-big lp-split">Những câu hỏi Studio <span>được xây để trả lời.</span></h2></div>
-            <p>Mỗi kịch bản đòi hỏi nhiều chuyên gia liên phòng ban cùng đối chiếu tài liệu — đúng loại bài toán mà một mô hình đơn lẻ dễ bỏ sót hoặc suy diễn.</p>
-          </div>
-          <div className="lp-cases-grid">
-            {CASES.map(({ Icon, title, q, tags, tone, files }) => <article key={title} className={`lp-case is-${tone}`} onPointerMove={tilt} onPointerLeave={untilt}>
-              <div className="lp-case-art">
-                <span className="lp-case-icon"><Icon size={34}/></span>
-                {files.map((f, j) => <div key={f} className="lp-case-sheet" style={{ '--j': j } as React.CSSProperties}><b>{f.split('.').pop()!.toUpperCase()}</b><span>{f}</span></div>)}
-                <div className="lp-case-agents">{AGENTS.map(({ Icon: A, tone: t }) => <span key={t} className={`lp-sa-icon is-${t}`}><A size={15}/></span>)}</div>
-              </div>
-              <div className="lp-case-body">
-                <h3>{title}</h3>
-                <p><MessageSquareText size={16}/>{q}</p>
-                <ul>{tags.map(t => <li key={t}>{t}</li>)}</ul>
-              </div>
-            </article>)}
-          </div>
-        </div>
-      </section>
-
-      <section className="lp-methods lp-wrap" id="phuong-phap">
-        <div className="lp-sec-head">
-          <div><p className="lp-eyebrow">Các điều kiện được so sánh</p><h2 className="lp-big lp-split">Cùng câu hỏi.<br/><span>Nhiều cách điều phối.</span></h2></div>
-          <p>Để biết điều phối đầy đủ có thật sự giúp ích hay không, chúng tôi so sánh nó với các cách làm khác trên cùng mô hình, cùng tài liệu, trong Phòng thực nghiệm dành cho nhà nghiên cứu. Ô chat hằng ngày dùng chế độ Tự động: câu đơn giản trả lời ngay, câu phức tạp mới giao cho đội tác tử.</p>
-        </div>
-        <MethodsBox motionOn={motionOn}/>
-      </section>
-
-      <section className="lp-caps lp-wrap" id="kha-nang">
-        <div className="lp-sec-head">
-          <div><p className="lp-eyebrow">Khả năng</p><h2 className="lp-big lp-split">Phân tích sâu.<br/><span>Chạy cục bộ.</span><br/>Đo được.</h2></div>
-          <p>Các phần của Studio cùng phục vụ một mục tiêu: hiểu một câu hỏi liên phòng ban từ nhiều góc nhìn chuyên môn mà không đánh đổi quyền kiểm soát dữ liệu.</p>
-        </div>
-        <div className="lp-caps-grid lp-bento lp-stagger">
-          <article className="lp-cap">
-            <div className="lp-cap-art lp-art-kb">
-              <div className="lp-drop"><Upload size={18}/>Kéo thả tài liệu</div>
-              {[['dac-ta-thanh-toan.md', 'API', 'api'], ['luoc-do-giao-dich.sql', 'Dữ liệu', 'db'], ['chinh-sach-bao-mat.md', 'Bảo mật', 'sec']].map(([f, t, k]) => <div key={f} className="lp-doc-row"><FileText size={16}/><span>{f}</span><em className={`is-${k}`}>{t}</em></div>)}
-            </div>
-            <h3>Kho tri thức của bạn</h3>
-            <p>Nạp PDF, Word, Excel, CSV, Markdown, SQL và ảnh chụp (đọc chữ bằng OCR), tối đa 20 MB mỗi tệp. Tài liệu được phân đoạn, gắn nhãn loại và lưu trong kho vector cục bộ.</p>
-          </article>
-          <article className="lp-cap">
-            <div className="lp-cap-art lp-art-flow">
-              <span className="lp-node is-q">Yêu cầu</span>
-              <svg viewBox="0 0 300 160" aria-hidden="true"><path d="M150 30 C150 60 50 60 50 80 M150 30 V80 M150 30 C150 60 250 60 250 80 M50 108 C50 130 150 130 150 140 M150 108 V140 M250 108 C250 130 150 130 150 140"/></svg>
-              <div className="lp-nodes">{AGENTS.map(({ Icon, tone }) => <span key={tone} className={`lp-sa-icon is-${tone}`}><Icon size={18}/></span>)}</div>
-              <span className="lp-node is-a">Tổng hợp</span>
-            </div>
-            <h3>Điều phối đa tác tử</h3>
-            <p>Phân rã yêu cầu, giao việc theo chuyên môn, cấp đúng ngữ cảnh rồi tổng hợp. Từng bước đều có dấu vết.</p>
-          </article>
-          <article className="lp-cap">
-            <div className="lp-cap-art lp-art-lab">
-              {[['A', 'Vanilla RAG'], ['B', 'Multi-Agent cơ bản'], ['C', 'Điều phối đầy đủ']].map(([k, t]) => <div key={k} className={`lp-lab-row${k === 'C' ? ' is-a' : ''}`}><b>{k}</b><span>{t}</span><em>Chờ đo</em></div>)}
-            </div>
-            <h3>Phòng thực nghiệm</h3>
-            <p>Chạy cùng câu hỏi qua các điều kiện A, B, C. Ô nào chưa có số đo thật sẽ ghi rõ là chưa đo.</p>
-          </article>
-          <article className="lp-cap is-wide">
-            <div className="lp-cap-art lp-art-stack">
-              <span className="lp-stack-laptop"><Laptop size={20}/>Máy của bạn</span>
-              {[['Giao diện', 'React'], ['Điều phối', 'FastAPI'], ['Dữ liệu', 'PostgreSQL · Qdrant'], ['Mô hình', 'Ollama · Qwen3:4b']].map(([t, d], i) => <div key={t} className="lp-layer" style={{ '--i': i } as React.CSSProperties}><strong>{t}</strong><span>{d}</span></div>)}
-            </div>
-            <h3>Chạy trọn trên một máy</h3>
-            <p>Bốn lớp của hệ thống nằm trên máy của bạn. Luồng phân tích gọi mô hình qua Ollama cục bộ.</p>
-          </article>
-          <article className="lp-cap is-wide">
-            <div className="lp-cap-art lp-art-trace">
-              <span className="lp-trace-head"><ScrollText size={16}/>Nhật ký lượt chạy</span>
-              {[['planner', 'success', 'ok'], ['t1 · Dữ liệu', 'success', 'ok'], ['t2 · API', 'length · giữ lại', 'warn'], ['t3 · Bảo mật', 'success', 'ok'], ['tổng hợp', 'success', 'ok']].map(([c, st, k], i) => <div key={c} className="lp-trace-row" style={{ '--i': i } as React.CSSProperties}><span>{c}</span><em className={`is-${k}`}>{st}</em><b>token từ Ollama</b></div>)}
-            </div>
-            <h3>Truy vết từng lượt</h3>
-            <p>Mọi lần gọi mô hình đều được ghi, kể cả lần lỗi. Lượt chạy lưu kèm cấu hình để đối chiếu sau.</p>
-          </article>
-        </div>
-      </section>
-
-      <section className="lp-tech" aria-label="Công nghệ nền tảng">
-        <p className="lp-eyebrow lp-center">Công nghệ nền tảng</p>
-        {[0, 1].map(row => <div key={row} className={`lp-tech-row${row ? ' is-rev' : ''}`} aria-hidden={row === 1}>
-          {[0, 1].map(c => <span key={c}>{(row ? [...STACK].reverse() : STACK).map(([n, d]) => <em key={n}><b>{n}</b>{d}</em>)}</span>)}
-        </div>)}
-      </section>
-
-      <section className="lp-mission" id="nghien-cuu">
-        <div className="lp-wrap">
-          <p className="lp-eyebrow">Nghiên cứu</p>
-          <h2 className="lp-big lp-split">Hiệu quả cần được đo,<br/><span className="is-hl">không chỉ được hứa hẹn.</span></h2>
-          <div className="lp-mission-rows">
-            <div><span className="lp-mission-tag">Mục tiêu</span><p className="lp-fill" aria-label="Kiểm chứng bằng thực nghiệm việc phân bổ ngữ cảnh theo nhiệm vụ ảnh hưởng thế nào tới chất lượng, độ trễ và chi phí.">{fill('Kiểm chứng bằng thực nghiệm việc phân bổ ngữ cảnh theo nhiệm vụ ảnh hưởng thế nào tới chất lượng, độ trễ và chi phí.')}</p></div>
-            <div><span className="lp-mission-tag">Cam kết</span><p className="lp-fill" aria-label="Không công bố con số nào chưa đo. Mọi lượt chạy, kể cả lượt lỗi, đều được giữ lại.">{fill('Không công bố con số nào chưa đo. Mọi lượt chạy, kể cả lượt lỗi, đều được giữ lại.')}</p></div>
-          </div>
-        </div>
-      </section>
-
+      {night}
+      {next ? null : <>
+      <OfficeDemo/>
+      <WorkSections/>
+      <DocFlip pinned={pinned}/>
       <section className="lp-faq lp-wrap" id="hoi-dap">
-        <div><p className="lp-eyebrow">Hỏi đáp</p><h2 className="lp-big lp-split">Trước khi<br/>bắt đầu.</h2></div>
-        <div>{FAQS.map(([q, a]) => <details key={q} onToggle={e => sfx.tick(e.currentTarget.open)}><summary>{q}<span aria-hidden="true">+</span></summary><p>{a}</p></details>)}</div>
+        <div><p className="lp-eyebrow">Hỏi đáp</p><h2 className="lp-big lp-split">Trước khi<br/>bắt đầu</h2></div>
+        <div className="lp-stagger">{FAQS.map(([q, a]) => <details key={q} onToggle={e => sfx.tick(e.currentTarget.open)}><summary>{q}<span aria-hidden="true">+</span></summary><p>{a}</p></details>)}</div>
       </section>
+      </>}
 
       <section className="lp-cta" onPointerMove={ctaMove} onPointerLeave={ctaLeave}>
         <div className="lp-night-glow is-cta" aria-hidden="true"/>
         <div className="lp-night-grid" aria-hidden="true"/>
         <div className="lp-cta-spot" aria-hidden="true"/>
-        <div className="lp-orbit" aria-hidden="true">{AGENTS.map(({ Icon, tone, label }, i) => <span key={tone} className={`lp-orbit-item is-${tone}`} style={{ '--i': i, '--d': [1, 1.7, 0.8][i] } as React.CSSProperties}><Icon size={22}/><em>{label}</em></span>)}</div>
+        {!next && <div className="lp-orbit" aria-hidden="true">{AGENTS.map(({ Icon, tone, label }, i) => <span key={tone} className={`lp-orbit-item is-${tone}`} style={{ '--i': i, '--d': [1, 1.7, 0.8][i] } as React.CSSProperties}><Icon size={22}/><em>{label}</em></span>)}</div>}
         <div className="lp-wrap lp-cta-inner">
           <CtaTitle onRipple={ctaRipple}/>
+          {next ? <><AskBox onOpen={armIntro}/><p className="nx-ask-sub">Đã có tài khoản? <Link to="/login" className="lp-link">Đăng nhập <ArrowRight size={16}/></Link></p></> : <>
           <p>Nạp tài liệu của bạn, đặt một câu hỏi và xem các chuyên gia phối hợp.</p>
           <div className="lp-hero-actions"><Link to="/studio" onClick={armIntro} className="lp-btn lp-btn-lg lp-btn-light" onPointerMove={magnet} onPointerLeave={unmagnet}>Mở Studio <ArrowUpRight size={18}/></Link><Link to="/login" className="lp-link" onPointerMove={magnet} onPointerLeave={unmagnet}>Đăng nhập <ArrowRight size={16}/></Link></div>
+          </>}
         </div>
       </section>
     </main>
@@ -919,14 +704,15 @@ export function LandingPage() {
     <footer className="lp-footer" onPointerMove={footMove}>
       <div className="lp-footer-spot" aria-hidden="true"/>
       <div className="lp-wrap lp-footer-grid">
-        <div className="lp-footer-brand"><BrandLogo theme="dark"/><p>Điều phối thích ứng cho hệ thống Multi-Agent LLM, chạy trọn trên máy của bạn.</p></div>
-        <nav aria-label="Liên kết chân trang"><strong>Khám phá</strong>{NAV.map(([href, label]) => <a key={href} href={href} className="lp-flink">{label}</a>)}</nav>
+        <div className="lp-footer-brand"><BrandLogo theme="dark"/><p>{next ? 'Hỏi tài liệu của bạn. Kiểm được từng câu.' : 'Điều phối thích ứng cho hệ thống Multi-Agent LLM, chạy trọn trên máy của bạn.'}</p></div>
+        <nav aria-label="Liên kết chân trang"><strong>Khám phá</strong>{nav.map(([href, label]) => <a key={href} href={href} className="lp-flink">{label}</a>)}</nav>
         <div><strong>Bắt đầu</strong><Link to="/studio" onClick={armIntro} className="lp-flink">Không gian làm việc</Link><Link to="/login" className="lp-flink">Đăng nhập</Link>
           <button type="button" className="lp-motion-setting" aria-pressed={fullMotion} onClick={() => setFullMotion(value => !value)}>{fullMotion ? 'Hiệu ứng: đầy đủ' : 'Hiệu ứng: theo thiết bị'}</button></div>
         <div><strong>Hỗ trợ</strong><a href="#hoi-dap" className="lp-flink">Câu hỏi thường gặp</a><Link to="/register" className="lp-flink">Tạo tài khoản</Link></div>
       </div>
       {/* Tên thương hiệu cỡ lớn khép trang: lớp nền mờ, lớp sáng chỉ hiện quanh con trỏ */}
       <div className="lp-footer-marks" aria-hidden="true">
+        {next && <FooterBot/>}
         {['', ' is-lit'].map(k => <div key={k} className={`lp-footer-mark${k}`}>{[...'OrchestrIQ'].map((c, i) => <span key={i}>{c}</span>)}</div>)}
       </div>
       <div className="lp-wrap lp-footer-bottom">

@@ -753,14 +753,17 @@ export const Workspace: React.FC<WorkspaceProps> = ({ workspaceId, conversationI
                 {(() => {
                   const phase = phaseOf(live.steps, live.answer);
                   const note = live.answer ? 'Đang viết câu trả lời' : live.steps[live.steps.length - 1] ?? (pending.mode === 'quick' ? 'Đang tìm trong tài liệu' : 'Các tác tử đang làm việc');
-                  return <section className="ws-proc" aria-label="Quá trình xử lý">
-                    <div className="ws-proc-head"><b><Sparkles size={15} />Đang xử lý yêu cầu…</b><small>Đã xử lý {elapsed} giây</small>
-                      {agentsLive && <button type="button" className="ws-proc-office" onClick={() => setOffice({ kind: 'live' })} title="Xem các Agent nhận việc và làm việc trong văn phòng 3D, theo sự kiện thật"><Bot size={13} />Xem văn phòng</button>}</div>
-                    <ol className="ws-proc-steps">{PHASES.map((p, i) => (
-                      <li key={p.t} className={i < phase ? 'is-done' : i === phase ? 'is-now' : ''} aria-current={i === phase ? 'step' : undefined}>
-                        <span className="ws-proc-dot">{i < phase ? <Check size={13} /> : i === phase ? <span className="spin is-dark" /> : null}</span>
-                        <span><b>{p.t}</b><small>{p.d}</small></span></li>))}</ol>
-                    <p className="ws-proc-note" aria-live="polite"><Zap size={14} /><b>Cập nhật nhanh:</b><span>{note}</span></p>
+                  // nhãn nhỏ ở bước đang chạy: chỉ khi có số thật (số tài liệu trong phạm vi, số nhiệm vụ tác tử đã xong)
+                  const reading = live.steps.filter(st => /đang đọc/i.test(st)).length, doneN = live.steps.filter(st => /xong$/i.test(st)).length;
+                  const tag = phase === 1 && docs.length ? `${docs.length} tài liệu` : phase === 2 && reading ? `${doneN}/${Math.max(reading, doneN)} nhiệm vụ` : '';
+                  return <section className="ws-run" aria-label="Quá trình xử lý">
+                    <div className="ws-run-head"><b>Đang xử lý yêu cầu</b><small>{elapsed} giây</small>
+                      {agentsLive && <button type="button" className="ws-run-office" onClick={() => setOffice({ kind: 'live' })} title="Xem các Agent nhận việc và làm việc trong văn phòng 3D, theo sự kiện thật"><Bot size={14} />Xem văn phòng</button>}</div>
+                    <ol className="ws-run-steps">{PHASES.map((p, i) => (
+                      <li key={p.t} className={i < phase ? 'is-done' : i === phase ? 'is-now' : 'is-wait'} aria-current={i === phase ? 'step' : undefined} title={p.d}>
+                        {i < phase ? <Check size={13} strokeWidth={3} aria-hidden="true" /> : i === phase ? <span className="ws-run-spin" aria-hidden="true" /> : null}
+                        {p.t}{i === phase && tag && <em>{tag}</em>}</li>))}</ol>
+                    <p className="ws-run-note" aria-live="polite"><i aria-hidden="true" />{note}</p>
                     {agentsLive && <RunTimeline live groups={buildTimeline(getLive()?.events ?? [])} onSeek={() => setOffice({ kind: 'live' })} />}
                   </section>;
                 })()}
@@ -797,7 +800,8 @@ export const Workspace: React.FC<WorkspaceProps> = ({ workspaceId, conversationI
       onOpenFull={(id, name, chunkId, text) => setFullDoc({ id, name, chunkId, text })} run={ctxRun} live={pending ? { steps: live.steps, elapsed } : null} draft={draft}
       onUseSkill={k => { setForced(k); setDraft(''); setOpen(true); setCtxOpen(false); inputRef.current?.focus(); }} manage={manage}
       mobileOpen={ctxOpen} onMobileClose={() => setCtxOpen(false)} collapsed={ctxFold} onCollapse={foldCtx}
-      cites={citationsOf(ctxRun).map(id => ({ id, label: citeLabel(id, docsForCite) }))} onCite={showChunk} />
+      cites={citationsOf(ctxRun).map(id => ({ id, label: citeLabel(id, docsForCite) }))} onCite={showChunk}
+      onUpload={onUploadFile ? () => fileRef.current?.click() : undefined} />
     <OfficePanel source={officeSrc} mode={officeMode} onMode={setOfficeMode} />
     </div>
   );
