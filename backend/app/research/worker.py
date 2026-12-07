@@ -291,7 +291,8 @@ async def execute_task(provider, task: Task, evidence: list[SourceChunk], metric
         elif topic_unanchored:
             user += (
                 "\n\n[CẢNH BÁO ĐỐI CHIẾU CHỦ ĐỀ]: Các từ khóa chủ đề chính trong [TASK] không xuất hiện trong bất kỳ đoạn EVIDENCE nào ở trên. "
-                "Nếu EVIDENCE thực sự không đề cập đến nội dung này, BẮT BUỘC đặt status=\"NO_EVIDENCE\", citations=[], và nói rõ tài liệu không có thông tin; "
+                "Nếu các đoạn EVIDENCE được cung cấp thực sự không đề cập đến nội dung này, BẮT BUỘC đặt status=\"NO_EVIDENCE\", citations=[], "
+                "và nói rõ trong các đoạn tài liệu được truy xuất hiện tại chưa tìm thấy thông tin về nội dung này (KHÔNG khẳng định chắc chắn toàn bộ văn bản không có nếu chưa kiểm tra hết toàn văn); "
                 "TUYỆT ĐỐI không tự tính ra con số mới hay lấy ngày ban hành / mức phí khác gán thay thế!"
             )
         if extra_hint:  # bước chọn nguồn tri thức: cho phép bổ sung kiến thức chung có nhãn

@@ -160,6 +160,10 @@ def numbers(text: str, *, include_percent_ratios: bool = False) -> set[str]:
     if include_percent_ratios:
         for p in re.findall(r"(\d+(?:[.,]\d+)?)\s*%", body):
             out.add(_norm(str(round(float(p.replace(",", ".")) / 100, 6))))
+        # Nhận diện số hiệu văn bản dính dấu '_' trong tên tệp nguồn (vd. 'so_45-2019-QH14.pdf' -> '45', '2019'), tránh id chunk src_..._c0001
+        no_ids = re.sub(r"\bsrc_[0-9a-f]+(?:_c\d+)?\b", " ", body, flags=re.IGNORECASE)
+        for fn_num in re.findall(r"(?<=_)\d+(?=[_\-.])", no_ids):
+            out.add(_norm(fn_num))
     return out
 
 

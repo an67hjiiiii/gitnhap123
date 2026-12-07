@@ -242,7 +242,7 @@ export const ChecklistView: React.FC<{ mode: ChecklistMode; workspaceId: number 
               {mode === 'criteria' && !isManual && <button className={`btn ${reqs.length ? 'btn-ghost' : 'btn-dark'}`} onClick={extract} disabled={!sourceId || running || busy}><FileSearch size={15} />{reqs.length ? 'Lấy lại' : 'Lấy danh mục'}</button>}
               {reqs.length > 0 && (running
                 ? <button className="btn btn-danger" onClick={() => { stop.current = true; }}><Square size={14} />Dừng</button>
-                : <button className="btn btn-dark" onClick={() => run(checked.length > 0)} disabled={busy}><ListChecks size={15} />
+                : <button className="btn btn-dark" onClick={() => run(checked.length > 0 && (checked.length < reqs.length || errors > 0))} disabled={busy}><ListChecks size={15} />
                     {checked.length === 0 ? `Kiểm tra ${reqs.length} ${M.item}` : checked.length < reqs.length || errors ? `Kiểm tra tiếp ${reqs.length - checked.length + errors}` : 'Kiểm tra lại'}
                   </button>)}
             </div>

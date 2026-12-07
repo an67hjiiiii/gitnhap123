@@ -187,6 +187,13 @@ def _try_deterministic_arithmetic(text: str) -> str | None:
     except Exception:
         return None
     unit_a = re.sub(r"\s+", " ", (m.group("unit_a") or "")).strip()
+    unit_b = re.sub(r"\s+", " ", (m.group("unit_b") or "")).strip()
+    # DS-01: không cộng/trừ mù hai đại lượng khác đơn vị đo (vd. "12 ngày + 2 giờ" ≠ 14 ngày)
+    if op_sym in {"+", "-"} and unit_a and unit_b:
+        head_a = unit_a.casefold().split()[0]
+        head_b = unit_b.casefold().split()[0]
+        if head_a != head_b:
+            return None
     unit_out = f" {unit_a}" if unit_a else ""
     disp_op = "×" if op_sym in {"*", "x", "×"} else op_sym
     return (

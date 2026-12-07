@@ -182,6 +182,8 @@ class _BudgetedProvider:
         self.effective_num_ctx: int | None = getattr(inner, "num_ctx", None)
         if callable(getattr(inner, "generate_grounded", None)):
             self.generate_grounded = self._generate_grounded
+        if callable(getattr(inner, "generate_structured", None)):
+            self.generate_structured = self._generate_structured
 
     def __getattr__(self, name: str):
         return getattr(self._inner, name)
@@ -203,6 +205,12 @@ class _BudgetedProvider:
             raise LLMBudgetExceededError(f"max_llm_calls ({self.max_calls}) exceeded")
         self.calls += 1
         return self._record_ctx(await self._inner.generate_grounded(*args, **kwargs))
+
+    async def _generate_structured(self, *args, **kwargs):
+        if self.calls >= self.max_calls:
+            raise LLMBudgetExceededError(f"max_llm_calls ({self.max_calls}) exceeded")
+        self.calls += 1
+        return self._record_ctx(await self._inner.generate_structured(*args, **kwargs))
 
 
 def _max_llm_calls_per_run() -> int:

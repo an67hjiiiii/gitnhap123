@@ -102,6 +102,8 @@ export const EvaluationView: React.FC<{ docs: Doc[] }> = ({ docs }) => {
     const st: RunState = resume && run ? run : { set: { ...evalSet, questions: renumber(evalSet.questions) }, conditions: CONDITIONS.filter(c => conds.has(c)), repeats, sourceIds: [...scope], items: {}, grades: {}, started: new Date().toISOString() };
     if (!st.conditions.length) { setError('Chọn ít nhất một điều kiện.'); return; }
     if (!resume) setRunIdBoth(null);
+    // DS-19: cập nhật runRef đồng bộ ngay lập tức để vòng lặp dưới không đọc nhầm items của lượt chạy cũ
+    runRef.current = st;
     setRun(st); stop.current = false; setRunning(true);
     let done = 0;
     for (const [q, c, r] of plan(st)) {

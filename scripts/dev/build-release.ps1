@@ -29,13 +29,16 @@ Write-Host '3/4 Lập danh mục giấy phép và gom tệp...'
 if ($LASTEXITCODE -ne 0) { throw 'Lập danh mục giấy phép thất bại.' }
 if (Test-Path $out) { Remove-Item $out -Recurse -Force }
 New-Item -ItemType Directory -Force $out | Out-Null
-$skipDirs = @('.venv', 'venv', 'node_modules', '__pycache__', '.pytest_cache', '.mypy_cache', '.ruff_cache')
+$skipDirs = @('.venv', 'venv', 'node_modules', '__pycache__', '.pytest_cache', '.mypy_cache', '.ruff_cache', '.git', 'e2e-out', 'tmp')
 function Copy-Tree([string]$rel) {
   $src = Join-Path $root $rel
   if (-not (Test-Path $src)) { return }
   Get-ChildItem $src -Recurse -File -Force | Where-Object {
-    $parts = $_.FullName.Substring($root.Length + 1).Split([IO.Path]::DirectorySeparatorChar)
-    -not ($parts | Where-Object { $skipDirs -contains $_ }) -and $_.Name -notlike '.env*' -and $_.Extension -notin '.pyc', '.log', '.sqlite', '.db'
+    $relPath = $_.FullName.Substring($root.Length + 1)
+    $parts = $relPath.Split([IO.Path]::DirectorySeparatorChar)
+    # DS-17: không đóng gói dữ liệu runtime dưới backend/data (chứa DB/tệp/log cục bộ)
+    $isRuntimeData = ($parts.Length -ge 2 -and $parts[0] -eq 'backend' -and $parts[1] -eq 'data')
+    -not $isRuntimeData -and -not ($parts | Where-Object { $skipDirs -contains $_ }) -and $_.Name -notlike '.env*' -and $_.Extension -notin '.pyc', '.log', '.sqlite', '.db'
   } | ForEach-Object {
     $dest = Join-Path $out $_.FullName.Substring($root.Length + 1)
     New-Item -ItemType Directory -Force (Split-Path $dest) | Out-Null

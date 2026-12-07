@@ -58,18 +58,24 @@ export type Trouble = { id: string; name: string; bad: boolean; text: string; ac
 export type Conflict = { a_id: string; b_id: string };
 const bare = (n: string) => n.replace(/\.[a-z0-9]{1,5}$/i, '');
 
-/** Mâu thuẫn đã kết luận trong các báo cáo đã lưu (mới nhất trước). Cặp nào báo cáo mới hơn đã xét thì bỏ kết luận cũ. */
+/** Mâu thuẫn đã kết luận trong các báo cáo đã lưu (mới nhất trước). DS-18: chỉ bỏ kết luận cũ cho cặp thực sự đã có kết luận hợp lệ (không phải ERROR/chưa xét). */
 export function savedConflicts(payloads: any[]): Conflict[] {
-  const judged: Set<string>[] = [];
+  const judgedPairs = new Set<string>();
   const out = new Map<string, Conflict>();
   for (const p of payloads) {
-    const ids: string[] = Array.isArray(p?.source_ids) ? p.source_ids : [];
+    const resolvedInThisReport = new Set<string>();
     for (const x of Array.isArray(p?.pairs) ? p.pairs : []) {
       const a = x?.a?.source_id, b = x?.b?.source_id;
-      if (!a || !b || a === b || judged.some(s => s.has(a) && s.has(b))) continue;
-      if ((p.review?.[x.pair_id] ?? p.results?.[x.pair_id]?.verdict) === 'CONTRADICTION') out.set([a, b].sort().join('|'), { a_id: a, b_id: b });
+      if (!a || !b || a === b) continue;
+      const pairKey = [a, b].sort().join('|');
+      if (judgedPairs.has(pairKey)) continue;
+      const verdict = p.review?.[x.pair_id] ?? p.results?.[x.pair_id]?.verdict;
+      if (verdict && verdict !== 'ERROR') {
+        resolvedInThisReport.add(pairKey);
+        if (verdict === 'CONTRADICTION') out.set(pairKey, { a_id: a, b_id: b });
+      }
     }
-    judged.push(new Set(ids));
+    for (const pk of resolvedInThisReport) judgedPairs.add(pk);
   }
   return [...out.values()];
 }

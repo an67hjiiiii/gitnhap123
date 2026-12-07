@@ -124,7 +124,7 @@ export const ConsistencyView: React.FC<{ workspaceId: number | string; docs: Doc
               <button className={`btn ${pairs.length ? 'btn-ghost' : 'btn-dark'}`} onClick={find} disabled={busy || running || ids.length < 2}><Search size={15} />{pairs.length ? 'Tìm lại' : 'Tìm cặp nghi vấn'}</button>
               {pairs.length > 0 && (running
                 ? <button className="btn btn-danger" onClick={() => { stop.current = true; }}><Square size={14} />Dừng</button>
-                : <button className="btn btn-dark" onClick={() => judge(checked.length > 0)}><GitCompareArrows size={15} />{checked.length === 0 ? `Xét ${pairs.length} cặp` : checked.length < pairs.length ? `Xét tiếp ${pairs.length - checked.length}` : 'Xét lại'}</button>)}
+                : <button className="btn btn-dark" onClick={() => judge(checked.length > 0 && checked.length < pairs.length)}><GitCompareArrows size={15} />{checked.length === 0 ? `Xét ${pairs.length} cặp` : checked.length < pairs.length ? `Xét tiếp ${pairs.length - checked.length}` : 'Xét lại'}</button>)}
             </div>
             {docsOpen && <div className="wb-drop"><DocPicker docs={pickable} selected={selected} onChange={setSelected} disabled={running} legend="Tài liệu cần đối chiếu (ít nhất 2)" /></div>}
             {pairs.length > 0 && <div className="wb-progress"><i style={{ width: `${Math.round((checked.length / pairs.length) * 100)}%` }} />

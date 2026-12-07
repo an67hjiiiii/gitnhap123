@@ -291,6 +291,18 @@ def chunk_text(text: str, max_chars: int = 1200) -> list[str]:
         # PDF slide: mỗi [Slide N] mới luôn bắt đầu 1 chunk riêng để tránh gộp 3-5 slide vào 1 chunk lớn
         if is_slide_doc and starts_with_slide and buf_blocks:
             flush_buf()
+        # PDF văn bản dọc ([Page N]): nếu trang mới bắt đầu bằng tiêu đề/Điều mới (cùng block hoặc block kế tiếp)
+        # hoặc buffer đã đủ dài, ngắt chunk để số trang (page_start) của Điều mới không bị lệch về trang trước.
+        elif starts_with_slide and buf_has_body and (
+            buf_len >= 400
+            or (len(lines) > 1 and _is_heading_line(lines[1]))
+            or (
+                len(lines) == 1
+                and idx + 1 < len(blocks)
+                and _is_heading_line(next((ln.strip() for ln in blocks[idx + 1].splitlines() if ln.strip()), ""))
+            )
+        ):
+            flush_buf()
         # Khi gặp tiêu đề mục mới mà buffer hiện tại đã chứa nội dung thực sự (mục trước),
         # chủ động ngắt đoạn để mục mới bắt đầu sạch sẽ với đúng tiêu đề của nó!
         elif starts_with_heading and buf_has_body and (buf_len >= 220 or any(_is_table_block(b) for b in buf_blocks) or is_table):

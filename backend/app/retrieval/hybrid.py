@@ -23,6 +23,27 @@ TITLE_WEIGHT = 0.5    # từ của câu hỏi có trong tên tài liệu ("CSDL"
 LIST_WEIGHT = 0.5     # câu hỏi liệt kê ("gồm những … nào") ưu tiên mục "Danh sách …", "Các …"
 _LIST_Q = re.compile(r"\b(gom|bao gom|liet ke|danh sach|co nhung|nhung .* nao|cac .* nao)\b")
 _LIST_H = re.compile(r"\b(danh sach|gom|bao gom)")
+DEF_HEADING_WEIGHT = 2.0  # ưu tiên mục "Giải thích từ ngữ" / "Định nghĩa" khi hỏi định nghĩa
+DEF_EXACT_WEIGHT = 4.5    # ưu tiên rất cao đoạn chứa đúng mẫu "<chủ thể> là / bao gồm / được hiểu..."
+_DEF_Q = re.compile(
+    r"\b(dinh nghia|la gi|khai niem|duoc hieu|hieu nhu the nao|the nao la|giai thich tu ngu|de cap(?:\s+den)?\s+.+\s+nhu the nao|xac dinh la|coi la)\b"
+)
+_DEF_H = re.compile(r"\b(giai thich tu ngu|dinh nghia|khai niem|duoc hieu nhu sau)\b")
+_DEF_META_TOKENS = frozenset({"dinh", "nghia", "khai", "niem", "hieu", "de", "cap", "xac", "coi"})
+_DEF_SUBJECT_PATS = (
+    re.compile(r"(?:^|[,.?:;]\s*)(?:khai niem\s+|dinh nghia\s+)?(.+?)\s+(?:duoc dinh nghia|duoc hieu|la gi|la nhu the nao)\b"),
+    re.compile(r"\b(?:the nao la|dinh nghia(?:\s+ve|\s+cua)?|khai niem(?:\s+ve|\s+cua)?|de cap(?:\s+den)?|xac dinh la|coi la)\s+(.+?)(?:\s+nhu the nao|\s+la gi|\s+khong\b|\s+trong\b|[?.!,;]|$)"),
+)
+# Mở rộng từ đồng nghĩa giữa cách hỏi đời thường và thuật ngữ văn bản (chỉ dùng trong product hybrid)
+_PRODUCT_SYNONYM_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"\b(scan|chup|so hoa)\b.{0,50}\b(giay|pdf)\b|\b(giay)\b.{0,30}\b(pdf|dien tu)\b"), "chuyen doi van ban giay thong diep du lieu"),
+    (re.compile(r"\b(cong tac vien|ctv|freelancer|hop dong dich vu)\b"), "ten goi khac hop dong lao dong"),
+    (re.compile(r"\b(xam nhap|bi lo|lo du lieu|ro ri|su co du lieu)\b"), "vi pham quy dinh bao ve du lieu ca nhan thong bao"),
+    (re.compile(r"\b(may chu nuoc ngoai|luu tru o nuoc ngoai|cong ty nuoc ngoai)\b"), "chuyen du lieu ca nhan ra nuoc ngoai ho so danh gia tac dong"),
+    (re.compile(r"\bgps\b"), "vi tri dich vu dinh vi"),
+)
+_DEF_SUBJ_PREFIX = re.compile(r"^(?:theo\s+[^,]+,\s*|trong\s+[^,]+,\s*|cho\s+biet\s+|hay\s+|vui\s+long\s+|ho\s+|van\s+ban\s+|luat\s+|bo\s+luat\s+)+")
+_DEF_SUBJ_SUFFIX = re.compile(r"\s+(?:duoc|nhu|the|nao|la|gi|trong|theo|cua|tai|o)+$")
 BM25_K1, BM25_B = 1.4, 0.75
 STRONG_BM25 = 4       # số đoạn khớp từ khóa mạnh luôn được giữ (RET-01)
 STRONG_RATIO = 0.6    # "mạnh" = điểm BM25 >= 60% điểm cao nhất
@@ -180,8 +201,40 @@ def match_chunk_locators(chunk: SourceChunk, locators: list[tuple[str, str]]) ->
     return matched
 
 
-def bm25_scores(query: str, chunks: list[SourceChunk]) -> dict[str, float]:
+def _extract_definition_subject(query: str) -> str:
+    """Trích cụm chủ thể cần định nghĩa từ câu hỏi đã bỏ dấu (vd. 'nguoi lao dong', 'chu ky so')."""
+    fq = fold(query)
+    for pat in _DEF_SUBJECT_PATS:
+        m = pat.search(fq)
+        if not m:
+            continue
+        subj = re.sub(r"[^a-z0-9\s]", " ", m.group(1)).strip()
+        subj = re.sub(r"\s+", " ", subj)
+        subj = _DEF_SUBJ_PREFIX.sub("", subj).strip()
+        subj = _DEF_SUBJ_SUFFIX.sub("", subj).strip()
+        words = [w for w in subj.split() if len(w) >= 2]
+        if 1 <= len(words) <= 8:
+            return " ".join(words)
+    return ""
+
+
+def _matches_exact_definition(folded_text: str, subject: str) -> bool:
+    """True nếu đoạn chứa mẫu câu định nghĩa trực tiếp '<subject> là / bao gồm / được hiểu...' ở đầu dòng/khoản."""
+    if not subject or not folded_text:
+        return False
+    subj_re = r"\s+".join(re.escape(w) for w in subject.split())
+    return bool(
+        re.search(
+            rf"(?m)(?:^|\n)\s*(?:\d+[.)]\s*|[a-z][.)]\s*)?{subj_re}\s+(?:la\b|bao\s+gom\b|duoc\s+hieu\b)",
+            folded_text,
+        )
+    )
+
+
+def bm25_scores(query: str, chunks: list[SourceChunk], *, drop_tokens: frozenset[str] | None = None) -> dict[str, float]:
     q = set(tokens(query))
+    if drop_tokens:
+        q = {t for t in q if t not in drop_tokens and not (set(t.split("_")) <= drop_tokens)}
     if not q or not chunks:
         return {}
     docs = {c.chunk_id: Counter(tokens(c.text)) for c in chunks}
@@ -195,7 +248,8 @@ def bm25_scores(query: str, chunks: list[SourceChunk]) -> dict[str, float]:
         for t in q & set(d):
             idf = math.log(1 + (n - df[t] + 0.5) / (df[t] + 0.5))
             tf = d[t]
-            s += idf * tf * (BM25_K1 + 1) / (tf + BM25_K1 * (1 - BM25_B + BM25_B * length / avg))
+            w = 1.5 if ("_" in t and len(t) >= 5) else 1.0
+            s += w * idf * tf * (BM25_K1 + 1) / (tf + BM25_K1 * (1 - BM25_B + BM25_B * length / avg))
         if s > 0:
             out[cid] = s
     return out
@@ -213,7 +267,12 @@ def heading_match(query: str, chunk: SourceChunk) -> float:
 def fuse(query: str, chunks: list[SourceChunk], vector_ranked: list[str], top_k: int) -> tuple[list[SourceChunk], dict]:
     """Gộp thứ hạng vector (đã lọc quyền, ngưỡng) với BM25 trên cùng tập đoạn của chủ sở hữu bằng RRF + điểm tiêu đề."""
     by_id = {c.chunk_id: c for c in chunks}
-    bm = bm25_scores(query, chunks)
+    fq = fold(query)
+    extra_syn = " ".join(exp for pat, exp in _PRODUCT_SYNONYM_RULES if pat.search(fq))
+    bm_query = f"{query} {extra_syn}".strip() if extra_syn else query
+    is_def = bool(_DEF_Q.search(fq))
+    def_subject = _extract_definition_subject(query) if is_def else ""
+    bm = bm25_scores(bm_query, chunks, drop_tokens=_DEF_META_TOKENS if is_def else None)
     bm_ranked = sorted(bm, key=lambda cid: (-bm[cid], cid))[: top_k * POOL]
     vec = [cid for cid in vector_ranked if cid in by_id][: top_k * POOL]
     score: dict[str, float] = {}
@@ -222,7 +281,9 @@ def fuse(query: str, chunks: list[SourceChunk], vector_ranked: list[str], top_k:
     for rank, cid in enumerate(bm_ranked):
         score[cid] = score.get(cid, 0.0) + 1.0 / (RRF_K + rank + 1)
     q_words = {t for t in tokens(query) if "_" not in t}
-    listing = bool(_LIST_Q.search(fold(query)))
+    if is_def:
+        q_words -= _DEF_META_TOKENS
+    listing = bool(_LIST_Q.search(fq))
     bm_max = bm[bm_ranked[0]] if bm_ranked else 0.0
     locators = extract_query_locators(query)
     loc_hits: dict[str, list[tuple[str, str]]] = {}
@@ -231,6 +292,26 @@ def fuse(query: str, chunks: list[SourceChunk], vector_ranked: list[str], top_k:
             hits = match_chunk_locators(c, locators)
             if hits:
                 loc_hits[cid] = hits
+                if cid not in score:
+                    score[cid] = 0.0
+    # Khi câu hỏi hỏi định nghĩa/khái niệm, quét toàn bộ tập đoạn được phép để không bỏ sót Điều "Giải thích từ ngữ"
+    def_exact_ids: list[str] = []
+    def_heading_ids: set[str] = set()
+    if is_def and def_subject:
+        subj_re_plain = r"\s+".join(re.escape(w) for w in def_subject.split())
+        for cid, c in by_id.items():
+            ft = fold(c.text)
+            has_subj = bool(re.search(rf"\b{subj_re_plain}\b", ft))
+            if not has_subj:
+                continue
+            exact = _matches_exact_definition(ft, def_subject)
+            has_def_hdr = bool(_DEF_H.search(fold(headings(c.text))) or _DEF_H.search(ft[:500]))
+            if exact:
+                def_exact_ids.append(cid)
+                if cid not in score:
+                    score[cid] = 0.0
+            if has_def_hdr:
+                def_heading_ids.add(cid)
                 if cid not in score:
                     score[cid] = 0.0
     for cid in score:
@@ -242,6 +323,10 @@ def fuse(query: str, chunks: list[SourceChunk], vector_ranked: list[str], top_k:
             bonus += TITLE_WEIGHT * len(q_words & set(tokens(c.source_name))) / len(q_words)
         if listing and _LIST_H.search(fold(headings(c.text))):
             bonus += LIST_WEIGHT
+        if cid in def_heading_ids:
+            bonus += DEF_HEADING_WEIGHT
+        if cid in def_exact_ids:
+            bonus += DEF_EXACT_WEIGHT
         if cid in loc_hits:
             bonus += min(6.0, 3.0 * len(loc_hits[cid]))
         score[cid] += bonus / RRF_K
@@ -266,8 +351,11 @@ def fuse(query: str, chunks: list[SourceChunk], vector_ranked: list[str], top_k:
         if len(balanced) < top_k:
             balanced.extend(overflow[: top_k - len(balanced)])
         ranked = balanced
-    # Ghim đại diện cho các locator tường minh (vd. Slide 6, Slide 36, Điều 14) để không bị rơi ngoài top_k
+    # Ghim đại diện cho các locator tường minh (vd. Slide 6, Slide 36, Điều 14) và định nghĩa trực tiếp để không bị rơi ngoài top_k
     pinned_ids: list[str] = []
+    if def_exact_ids:
+        best_def = max(def_exact_ids, key=lambda cid: (score.get(cid, 0.0), -by_id[cid].index))
+        pinned_ids.append(best_def)
     if loc_hits:
         pin_cap = max(2, top_k // 2)
         for loc in locators:
@@ -277,6 +365,7 @@ def fuse(query: str, chunks: list[SourceChunk], vector_ranked: list[str], top_k:
             if loc_cands:
                 best_cid = max(loc_cands, key=lambda cid: (score.get(cid, 0.0), -by_id[cid].index))
                 pinned_ids.append(best_cid)
+    if pinned_ids:
         pinned_set = set(pinned_ids)
         ranked_set = set(ranked)
         missing_pins = [cid for cid in pinned_ids if cid not in ranked_set]
@@ -337,10 +426,18 @@ def continue_articles(found: list[SourceChunk], chunks: list[SourceChunk]) -> li
         cur_pages = set((c.provenance or {}).get("page_numbers") or ())
         nxt_pages = set((nxt.provenance or {}).get("page_numbers") or ()) if nxt else set()
         same_page_cont = bool(cur_pages and nxt_pages and (cur_pages & nxt_pages))
+        nxt_first = next((ln.strip() for ln in (nxt.text or "").splitlines() if ln.strip() and not re.match(r"^\[(?:Page|Slide|Trang)\s+\d+\]$", ln.strip(), re.I)), "") if nxt else ""
+        clause_cont = bool(
+            nxt_first
+            and not _ARTICLE.match(nxt_first)
+            and re.match(r"^(?:[a-zđ]\)|\d+\.\s+\S)", nxt_first, re.I)
+            and not re.match(r"^1\.\s+", nxt_first)
+        )
         if nxt and nxt.chunk_id not in have and (
             (heads and len(c.text) - heads[-1].start() <= ARTICLE_TAIL)
             or mid_sentence_cut
             or same_page_cont
+            or clause_cont
             or (len(tail_stripped) >= 500 and len(nxt.text) <= 300)
         ):
             out.append(SourceChunk(**{**nxt.__dict__, "score": c.score}))

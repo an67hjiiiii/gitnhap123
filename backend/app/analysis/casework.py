@@ -252,6 +252,9 @@ async def check_conditions(provider, question: str, case: str, evidence: list[So
     skipped = [c["condition"] for c in conditions if not_applicable(c["condition"], case)]
     conditions = [c for c in conditions if c["condition"] not in skipped]
     for c in conditions:
+        # DS-08: không chạy numeric_verdict khi chính ngưỡng số trong điều kiện không có trong nguồn (tránh nâng UNKNOWN -> MET)
+        if "numbers_not_in_source" in (c.get("flags") or ()):
+            continue
         ruled = numeric_verdict(c["condition"], case)
         if ruled and ruled != c["verdict"]:  # phép so con số do luật cố định làm, thay nhận định của mô hình
             c["verdict"], c["flags"] = ruled, [*c["flags"], "numeric_rule"]

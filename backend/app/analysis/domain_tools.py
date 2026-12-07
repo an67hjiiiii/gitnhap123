@@ -61,8 +61,8 @@ def _fmt(number: float) -> str:
 
 
 def _value_in(value: float, text: str) -> bool:
-    """Giá trị số có xuất hiện trong đoạn quy định không (bỏ số thứ tự Điều/Mục)."""
-    return any(abs(value - (_number(n) or math.nan)) < 1e-9 for n in _numbers(_rule_text(text)))
+    """Giá trị số có xuất hiện trong đoạn quy định không (bỏ số thứ tự Điều/Mục). DS-10: giữ đúng số 0."""
+    return any((num := _number(n)) is not None and abs(value - num) < 1e-9 for n in _numbers(_rule_text(text)))
 
 
 # ------------------------------------------------------------------ bảng dữ liệu (Excel/CSV)
@@ -755,13 +755,23 @@ def _late_interest_reason(sentence: str) -> str | None:
     return f"Lãi chậm trả tính theo ngày ở mức cao ({_fmt(rate)}%/ngày ≈ {_fmt(annual)}%/năm, vượt trần 20%/năm theo Điều 468 BLDS 2015): cần đối chiếu và đàm phán điều chỉnh."
 
 
+def _ai_training_allowed(sentence: str) -> bool:
+    """DS-09: trả False nếu câu đang CẤM/không cho phép dùng dữ liệu để huấn luyện AI."""
+    folded = _fold(sentence)
+    m = re.search(r"(huan luyen|dao tao).{0,60}(mo hinh|tri tue nhan tao|\bai\b)|(mo hinh|tri tue nhan tao).{0,60}(huan luyen)", folded)
+    if not m:
+        return False
+    prefix = folded[max(0, m.start() - 60):m.start()]
+    return not bool(re.search(r"\b(khong duoc|nghiem cam|cam\s+(?:su\s+dung|dung|viec)|khong\s+(?:duoc\s+phep|phep|su\s+dung|dung))\b", prefix))
+
+
 _HEADING_ONLY = re.compile(r"^dieu\s+\d+\s*[.:—–-]\s*[^.]{0,55}$")
 
 CONTRACT_RULES = [
     (r"\bphat\b", "HIGH", "Mức phạt vi phạm trên 8%: Luật Thương mại 2005 (Điều 301) giới hạn mức phạt không quá 8% giá trị phần nghĩa vụ bị vi phạm.", _penalty_over_8),
     (r"(khong vuot qua|toi da).{0,80}(ke ca|ca khi).{0,40}co y", "HIGH", "Giới hạn hoặc miễn trách nhiệm bồi thường kể cả khi có lỗi cố ý: điều khoản như vậy rất bất lợi và dễ bị coi là không có hiệu lực; cần đàm phán lại.", None),
     (r"(mien tru|loai tru).{0,30}(toan bo|hoan toan|moi)?\s*trach nhiem|khong chiu (bat ky |moi )?trach nhiem boi thuong", "HIGH", "Miễn trừ toàn bộ trách nhiệm bồi thường thiệt hại: điều khoản một chiều rất bất lợi, cần giới hạn rõ phạm vi và trường hợp ngoại trừ.", None),
-    (r"(huan luyen|dao tao).{0,60}(mo hinh|tri tue nhan tao|\bai\b)|(mo hinh|tri tue nhan tao).{0,60}(huan luyen)", "HIGH", "Bên kia được dùng dữ liệu (có thể gồm dữ liệu cá nhân) để huấn luyện AI: cần sự đồng ý của chủ thể dữ liệu theo Nghị định 13/2023; nên cấm hoặc giới hạn rõ.", None),
+    (r"(huan luyen|dao tao).{0,60}(mo hinh|tri tue nhan tao|\bai\b)|(mo hinh|tri tue nhan tao).{0,60}(huan luyen)", "HIGH", "Bên kia được dùng dữ liệu (có thể gồm dữ liệu cá nhân) để huấn luyện AI: cần sự đồng ý của chủ thể dữ liệu theo Nghị định 13/2023; nên cấm hoặc giới hạn rõ.", _ai_training_allowed),
     (r"tu dong gia han", "MEDIUM", "Tự động gia hạn: dễ bị ràng buộc thêm nhiều năm nếu quên thông báo; kiểm tra thời hạn báo trước và đơn giá khi gia hạn.", None),
     (r"(khong (can|phai) (thong bao|bao truoc)|khong duoc phan doi|theo chinh sach gia cua ben)", "HIGH", "Một bên được tự thay đổi giá hoặc phạm vi mà bên kia không được phản đối hoặc không cần báo trước.", None),
     (r"(don phuong cham dut).{0,80}(bat ky luc nao|khong phai boi thuong)", "HIGH", "Quyền đơn phương chấm dứt không cần lý do, không bồi thường, chỉ dành cho một bên.", None),

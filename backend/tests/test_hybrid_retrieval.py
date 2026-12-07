@@ -113,3 +113,46 @@ def test_article_cut_at_chunk_end_pulls_next_chunk():
     out = continue_articles([head, other], [other, head, body])
     assert [c.chunk_id for c in out] == [head.chunk_id, body.chunk_id, other.chunk_id]
     assert [c.chunk_id for c in continue_articles([other], [other, head, body])] == [other.chunk_id]
+
+
+def test_definition_query_lifts_legal_glossary_article_over_noisy_mentions():
+    """Hồi quy lỗi Ảnh 1 & Ảnh 2 (07/12): 'Người lao động được định nghĩa như thế nào?' phải kéo Điều 3 khoản 1 lên Top 1
+    dù Điều 3 dùng 'Giải thích từ ngữ' và các điều khác lặp lại nhiều 'quy định', 'nghĩa vụ', 'người lao động'."""
+    art3 = _c(
+        0,
+        "[Page 1]\nĐiều 3. Giải thích từ ngữ\nTrong Bộ luật này, các từ ngữ dưới đây được hiểu như sau:\n"
+        "1. Người lao động là người làm việc cho người sử dụng lao động theo thỏa thuận, được trả lương và chịu sự quản lý, điều hành, giám sát của người sử dụng lao động.\n"
+        "Độ tuổi lao động tối thiểu của người lao động là đủ 15 tuổi, trừ trường hợp quy định tại Mục 1 Chương XI của Bộ luật này.",
+        "src_blld",
+    )
+    noisy = [
+        _c(30, "Điều 30. Tạm hoãn thực hiện hợp đồng lao động\n1. Người lao động thực hiện nghĩa vụ quân sự theo quy định; quyền và nghĩa vụ của người lao động theo quy định.", "src_blld"),
+        _c(56, "Điều 56. Quyền và nghĩa vụ của doanh nghiệp cho thuê lại lao động\nNgoài các quyền và nghĩa vụ quy định tại Điều 6, bảo đảm quyền cho người lao động.", "src_blld"),
+        _c(101, "Điều 101. Tạm ứng tiền lương\nNgười lao động thực hiện nghĩa vụ công dân theo quy định được tạm ứng tiền lương.", "src_blld"),
+        _c(103, "Điều 103. Chế độ nâng lương\nChế độ của người lao động theo quy định của người sử dụng lao động.", "src_blld"),
+        _c(204, "Điều 204. Trường hợp đình công bất hợp pháp\nKhông tuân thủ quy định về trình tự đối với người lao động.", "src_blld"),
+        _c(209, "Điều 209. Nơi sử dụng lao động không được đình công\nChính phủ quy định danh mục đối với người lao động.", "src_blld"),
+    ]
+    vec_only_noisy = [c.chunk_id for c in noisy]  # mô phỏng nomic-embed-text bỏ sót Điều 3
+
+    out1, _ = fuse("Người lao động được định nghĩa như thế nào?", noisy + [art3], vec_only_noisy, top_k=4)
+    assert out1[0].chunk_id == art3.chunk_id
+
+    out2, _ = fuse("họ đề cập đến người lao động như thế nào?", noisy + [art3], vec_only_noisy, top_k=4)
+    assert art3.chunk_id in [c.chunk_id for c in out2]
+
+
+def test_pdf_page_boundary_does_not_shift_article_to_previous_page():
+    """Hồi quy lỗi Ảnh 2: Điều 16 mở đầu ở [Page 7] phải có page_start=7 thay vì gộp vào cuối [Page 6]."""
+    from app.retrieval.text import make_chunks
+
+    doc = (
+        "[Page 6]\nĐiều 15. Nguyên tắc giao kết hợp đồng lao động\n"
+        "1. Tự nguyện, bình đẳng, thiện chí, hợp tác và trung thực.\n"
+        "2. Tự do giao kết hợp đồng lao động nhưng không được trái pháp luật.\n\n"
+        "[Page 7]\nĐiều 16. Nghĩa vụ cung cấp thông tin khi giao kết hợp đồng lao động\n"
+        "1. Người sử dụng lao động phải cung cấp thông tin trung thực cho người lao động."
+    )
+    chunks = make_chunks("LD_Bo_luat_Lao_dong_2019.pdf", doc, max_chars=1200)
+    c16 = [c for c in chunks if "Điều 16." in c.text]
+    assert c16 and c16[0].provenance.get("page_start") == 7

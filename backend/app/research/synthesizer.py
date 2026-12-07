@@ -48,25 +48,31 @@ async def synthesize(provider, query: str, results: list[TaskResult], metrics: R
         "Preserve exact citation IDs already validated by workers. If a task is PARTIAL/NO_EVIDENCE, say so clearly. "
         "Write the final answer for the user as plain prose (Markdown allowed). Do not return JSON."
     )
-    user = f"USER REQUEST:\n{query}\n\nTASK RESULTS:\n" + "\n\n".join(compact)
+    tail_blocks: list[str] = []
     if conversation_snippet:
-        user += (
-            "\n\nRECENT CONVERSATION HISTORY (for follow-up continuity when the user refers to numbers/facts "
+        tail_blocks.append(
+            "RECENT CONVERSATION HISTORY (for follow-up continuity when the user refers to numbers/facts "
             "just discussed in prior turns; keep consistent with TASK RESULTS and never fabricate new numbers):\n"
             + conversation_snippet
         )
     if revision_note:  # Reviewer trả bài (chỉ ô chat sản phẩm)
-        user += "\n\n" + revision_note
+        tail_blocks.append(revision_note)
     if any(r.source != "documents" for r in results):
-        user += ("\n\nKNOWLEDGE SOURCES: tasks marked source=general (and the 'Kiến thức chung:' part of source=both) come from general knowledge, "
-                 "not from the user's documents. You MAY use that content (it is not invented by you), but keep it in a clearly labelled part "
-                 "(a '### Kiến thức chung' heading, or '### General knowledge' in English), never attach document citations to it, "
-                 "and keep document-based parts with their citations.")
+        tail_blocks.append(
+            "KNOWLEDGE SOURCES: tasks marked source=general (and the 'Kiến thức chung:' part of source=both) come from general knowledge, "
+            "not from the user's documents. You MAY use that content (it is not invented by you), but keep it in a clearly labelled part "
+            "(a '### Kiến thức chung' heading, or '### General knowledge' in English), never attach document citations to it, "
+            "and keep document-based parts with their citations."
+        )
     if reply_language in SYNTH_LANGUAGE_HINT:
-        user += "\n\n" + SYNTH_LANGUAGE_HINT[reply_language]
+        tail_blocks.append(SYNTH_LANGUAGE_HINT[reply_language])
     if max_output_tokens is not None and IMG_MARK in query:
-        user += ("\n\nCASE FROM IMAGE: the text after \"" + IMG_MARK + "\" is the user's case data. Compare each fact with the thresholds "
-                 "and conditions in the task results, state each comparison explicitly (e.g. 0,72 < 1,0) and give a clear conclusion.")
+        tail_blocks.append(
+            "CASE FROM IMAGE: the text after \"" + IMG_MARK + "\" is the user's case data. Compare each fact with the thresholds "
+            "and conditions in the task results, state each comparison explicitly (e.g. 0,72 < 1,0) and give a clear conclusion."
+        )
+    tail_suffix = ("\n\n" + "\n\n".join(tail_blocks)) if tail_blocks else ""
+    user = f"USER REQUEST:\n{query}\n\nTASK RESULTS:\n" + "\n\n".join(compact) + tail_suffix
     # Chống tràn cửa sổ num_ctx cho Synthesizer khi câu hỏi Cấp 4-5 có nhiều tác tử dài
     if max_output_tokens is not None:
         from app.research.vanilla import _count_prompt_tokens
@@ -81,9 +87,8 @@ async def synthesize(provider, query: str, results: list[TaskResult], metrics: R
                 f"missing={','.join(r.missing_information)}"
                 for r in results
             ]
-            user = f"USER REQUEST:\n{query}\n\nTASK RESULTS:\n" + "\n\n".join(compact_trimmed)
-            if reply_language in SYNTH_LANGUAGE_HINT:
-                user += "\n\n" + SYNTH_LANGUAGE_HINT[reply_language]
+            # DS-03: giữ nguyên revision_note, conversation_snippet, KNOWLEDGE SOURCES và ngôn ngữ khi cắt gọn task results
+            user = f"USER REQUEST:\n{query}\n\nTASK RESULTS:\n" + "\n\n".join(compact_trimmed) + tail_suffix
     structured = getattr(provider, "generate_structured", None)
     if max_output_tokens is not None and callable(structured) and getattr(provider, "supports_per_call_output_tokens", False):
         # Ô chat sản phẩm: khuôn {"answer"} + giới hạn riêng.

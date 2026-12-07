@@ -66,11 +66,28 @@ export function Markdown({ text, enableCharts = false, onCite }: { text: string;
       continue;
     }
     if (/^\s*([-*+]|\d+[.)])\s+/.test(line)) {
-      const ordered = /^\s*\d+[.)]/.test(line);
+      const numMatch = line.match(/^\s*(\d+)[.)]\s+/);
+      const ordered = Boolean(numMatch);
+      const startNum = numMatch ? Number(numMatch[1]) : 1;
+      const itemRe = ordered ? /^\s*\d+[.)]\s+/ : /^\s*[-*+]\s+/;
       const items: string[] = [];
-      while (i < lines.length && /^\s*([-*+]|\d+[.)])\s+/.test(lines[i])) items.push(lines[i++].replace(/^\s*([-*+]|\d+[.)])\s+/, ''));
-      const List = ordered ? 'ol' : 'ul';
-      blocks.push(<List key={k}>{items.map((it, j) => <li key={j}>{inline(it, `${k}l${j}`, onCite)}</li>)}</List>);
+      while (i < lines.length) {
+        if (itemRe.test(lines[i])) {
+          items.push(lines[i++].replace(itemRe, ''));
+          continue;
+        }
+        // Gộp danh sách bị ngắt bởi dòng trống giữa các mục (tránh sinh nhiều <ol> đều đánh số 1.)
+        if (!lines[i].trim() && i + 1 < lines.length && itemRe.test(lines[i + 1])) {
+          i++;
+          continue;
+        }
+        break;
+      }
+      blocks.push(
+        ordered
+          ? <ol key={k} start={startNum > 1 ? startNum : undefined}>{items.map((it, j) => <li key={j}>{inline(it, `${k}l${j}`, onCite)}</li>)}</ol>
+          : <ul key={k}>{items.map((it, j) => <li key={j}>{inline(it, `${k}l${j}`, onCite)}</li>)}</ul>
+      );
       continue;
     }
     if (/^```/.test(line)) {

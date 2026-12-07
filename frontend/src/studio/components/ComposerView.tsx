@@ -150,15 +150,22 @@ export const ComposerView: React.FC<Props> = ({ docs, workspaceId, initialReport
   const save = () => {
     const s = snap.current;
     if (!canSaveReports() || !s.secs.some(x => x.content.trim())) return Promise.resolve();
-    const name = (s.title.trim() || 'Văn bản soạn thảo AI').slice(0, 200), mine = session.current;
+    // DS-13: chụp cả session lẫn reportId tại thời điểm lên lịch lưu để tránh ghi đè bài vừa mở hoặc đổi nhầm reportId.current
+    const name = (s.title.trim() || 'Văn bản soạn thảo AI').slice(0, 200), mine = session.current, targetId = reportId.current;
+    const wsId = typeof workspaceId === 'string' && workspaceId.startsWith('ws_') ? workspaceId : null;
     const payload = { title: name, template_id: s.tpl, tone: s.tone, length: s.len, instruction: s.instruction, details: s.details, source_ids: s.picked, sections: s.secs, versions: s.versions.slice(0, 8), markdown: toMarkdown(name, s.secs, byId(templates, s.tpl)?.layout ?? 'numbered', s.details, true) };
     saving.current = saving.current.then(async () => {
-      if (mine !== session.current && !reportId.current) { await saveReport({ kind: 'composer', title: name, workspace_id: typeof workspaceId === 'string' && workspaceId.startsWith('ws_') ? workspaceId : null, payload }); return; }
-      setSaved('saving');
-      if (reportId.current) await updateReport(reportId.current, payload, name);
-      else reportId.current = (await saveReport({ kind: 'composer', title: name, workspace_id: typeof workspaceId === 'string' && workspaceId.startsWith('ws_') ? workspaceId : null, payload })).report_id;
-      setSaved('ok');
-    }).catch(() => setSaved('error'));
+      const sameSession = mine === session.current;
+      const effectiveId = targetId ?? (sameSession ? reportId.current : null);
+      if (sameSession) setSaved('saving');
+      if (effectiveId) {
+        await updateReport(effectiveId, payload, name);
+      } else {
+        const created = await saveReport({ kind: 'composer', title: name, workspace_id: wsId, payload });
+        if (mine === session.current) reportId.current = created.report_id;
+      }
+      if (mine === session.current) setSaved('ok');
+    }).catch(() => { if (mine === session.current) setSaved('error'); });
     return saving.current;
   };
   const saveRef = useRef(save); saveRef.current = save;

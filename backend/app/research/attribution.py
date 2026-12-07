@@ -163,15 +163,16 @@ async def match_sentences(provider, sentences: list[str], chunks: list[SourceChu
     return found
 
 
-def rebuild(lines: list[list[Piece]]) -> str:
+def rebuild(lines: list[list[Piece]], checked_ids: set[int] | None = None) -> str:
     """Ghi nguồn ở câu cuối của mỗi chuỗi câu liền nhau cùng nguồn, để không lặp một nguồn sau mọi câu."""
-    checked = [p for row in lines for p in row if p.check]
+    checked = [p for row in lines for p in row if p.check and (checked_ids is None or id(p) in checked_ids)]
     put = {id(p) for k, p in enumerate(checked) if p.ids and (k + 1 == len(checked) or checked[k + 1].ids[:1] != p.ids[:1])}
     out = []
     for row in lines:
         parts = []
         for p in row:
-            if not p.text:
+            # DS-04: giữ nguyên câu không nằm trong tập thực sự đã kiểm (vượt trần MAX_SENTENCES*2) để không xóa citation sẵn có
+            if not p.text or (checked_ids is not None and p.check and id(p) not in checked_ids):
                 parts.append(p.raw)
                 continue
             raw = REF.sub("", p.raw).rstrip()
@@ -202,7 +203,7 @@ async def attach_sources(provider, answer: str, chunks: list[SourceChunk], metri
         return {**keep, "status": "no_match", "checked": len(pieces)}
     citations = list(dict.fromkeys(i for p in pieces for i in p.ids[:1]))
     unsourced = [p.text for p in pieces if not p.ids]
-    text = rebuild(lines)
+    text = rebuild(lines, checked_ids={id(p) for p in pieces})
     # nguồn mô hình ghi trong bảng, trích khối (phần không tách câu) vẫn là nguồn, nếu đúng là đoạn đã đọc
     known = {c.chunk_id for c in chunks}
     citations += [c for c in dict.fromkeys(REF.findall(text)) if c in known and c not in citations]

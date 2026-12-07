@@ -615,6 +615,7 @@ def _retrieve_section_evidence(
     # Bảo đảm phân bổ ngữ cảnh đa tài liệu (Overlap-Aware Context Allocation):
     # Khi người dùng chủ động chọn 2..8 tài liệu (VD: 3 báo giá NCC, 4 file báo cáo học kỳ),
     # không để tài liệu nào bị lọt khỏi ngữ cảnh truy xuất.
+    supplemented: list[SourceChunk] = []
     covered_sources = {c.source_id for c in ordered}
     missing_sources = [sid for sid in source_ids[:8] if sid not in covered_sources]
     if missing_sources:
@@ -636,10 +637,13 @@ def _retrieve_section_evidence(
             chosen = per_src[0] if per_src else src_chunks[0]
             if chosen.chunk_id not in by_id:
                 by_id[chosen.chunk_id] = chosen
-                ordered.append(chosen)
+                supplemented.append(chosen)
 
-    if ordered:
-        return ordered[: max(effective_k, min(12, len(source_ids) + 4))]
+    if ordered or supplemented:
+        cap = max(effective_k, min(12, len(source_ids) + 4))
+        # DS-11: luôn giữ đủ các nguồn vừa bù đa tài liệu, chỉ rút bớt phần dư của các nguồn ban đầu
+        keep_base = max(0, cap - len(supplemented))
+        return (ordered[:keep_base] + supplemented)[:cap]
 
     fallback: list[SourceChunk] = []
     seen_sources: set[str] = set()
@@ -689,12 +693,19 @@ def _fit_evidence(chunks: list[SourceChunk], max_chars: int) -> tuple[str, list[
     """Khối căn cứ vừa ngân sách, kèm đúng các đoạn đã đưa vào (không kiểm chứng bằng đoạn mô hình chưa được đọc)."""
     used, kept = 0, []
     for ch in chunks:
-        size = len(sanitize_evidence_text(ch.text)) + 60
+        safe = sanitize_evidence_text(ch.text)
+        header_overhead = len(ch.chunk_id) + len(ch.source_name) + 32
+        size = len(safe) + header_overhead
         if kept and used + size > max_chars:
             continue  # đoạn này dài quá, thử đoạn sau ngắn hơn
+        if not kept and size > max_chars:
+            # DS-12: tôn trọng trần max_chars ngay cả với đoạn đầu tiên quá dài
+            excerpt_cap = max(120, max_chars - header_overhead)
+            ch = SourceChunk(**{**ch.__dict__, 'text': safe[:excerpt_cap].rstrip()})
+            size = len(ch.text) + header_overhead
         kept.append(ch)
         used += size
-    return _format_evidence_block(kept, max_chars=max(max_chars, used + len(kept) * 60)), kept
+    return _format_evidence_block(kept, max_chars=max_chars), kept
 
 
 def _format_source_refs(citation_ids: list[str], evidence: list[SourceChunk]) -> list[dict[str, Any]]:

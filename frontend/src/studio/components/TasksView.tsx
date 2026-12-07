@@ -68,9 +68,16 @@ export const TasksView: React.FC<Props> = ({ spaceId, docIds, levelName, onOpenO
   };
   const submit = async () => {
     if (!form.level) { setError('Chọn cấp duyệt trước khi gửi.'); return; }
+    // DS-14: chuẩn hóa số thập phân dùng dấu phẩy ("1,5" -> 1.5) và chặn NaN thành null trong JSON
+    const rawDays = String(form.days ?? '').trim().replace(',', '.');
+    const parsedDays = rawDays ? Number(rawDays) : null;
+    if (parsedDays !== null && (!Number.isFinite(parsedDays) || parsedDays < 0)) {
+      setError('Số ngày không hợp lệ. Vui lòng nhập số dương (ví dụ: 1.5 hoặc 2).');
+      return;
+    }
     setBusy('send'); setError('');
     try {
-      await createRequest(spaceId, { kind: form.kind, title: form.title, details: form.details, days: form.days ? Number(form.days) : null, approver_level: form.level, check_result: check ?? {} });
+      await createRequest(spaceId, { kind: form.kind, title: form.title, details: form.details, days: parsedDays, approver_level: form.level, check_result: check ?? {} });
       setForm({ kind: 'leave', title: '', details: '', days: '', level: '' }); setCheck(null); load();
     } catch (e: any) { setError(e.message); } finally { setBusy(''); }
   };

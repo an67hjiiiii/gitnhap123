@@ -38,24 +38,34 @@ export const RetrievalPlaygroundModal: React.FC<RetrievalPlaygroundModalProps> =
   const [result, setResult] = useState<RetrievalTestResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const reqSeq = React.useRef(0);
 
   React.useEffect(() => { if (initialQuery) setQuery(initialQuery); }, [initialQuery]);
+  // DS-20: vô hiệu hóa mọi phản hồi đang bay khi đóng modal hoặc đổi workspace
+  React.useEffect(() => {
+    if (!isOpen) { reqSeq.current += 1; setIsLoading(false); }
+  }, [isOpen, workspaceId]);
   if (!isOpen) return null;
 
   const run = async (overrideQuery?: string, overrideDomain?: string, overrideK?: number) => {
     const q = (overrideQuery || query).trim();
     if (!q) { setError('Vui lòng nhập câu truy vấn thử nghiệm.'); return; }
+    const seq = ++reqSeq.current;
     setIsLoading(true); setError(null); onSearchingState?.(true, q);
     try {
       const dom = overrideDomain !== undefined ? overrideDomain : domain;
       const res = await testRetrieval({ query: q, top_k: overrideK ?? topK, workspace_id: workspaceId, domain_tag: dom === 'all' ? undefined : dom });
+      if (seq !== reqSeq.current) return;
       setResult(res);
       const maxSim = res.results.length > 0 ? res.results[0].similarity_percentage : 0;
       onSearchingState?.(false, q, `Đã tìm thấy ${res.results.length} phân đoạn (khớp cao nhất ${maxSim}%) trong ${res.latency_ms} ms.`);
     } catch (err: any) {
+      if (seq !== reqSeq.current) return;
       setError(err.message || 'Thử nghiệm truy xuất Qdrant thất bại');
       onSearchingState?.(false, q);
-    } finally { setIsLoading(false); }
+    } finally {
+      if (seq === reqSeq.current) setIsLoading(false);
+    }
   };
   const copy = (text: string, id: string) => { navigator.clipboard.writeText(text); setCopiedId(id); setTimeout(() => setCopiedId(null), 2000); };
 

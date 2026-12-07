@@ -105,17 +105,29 @@ export function OrgWizard({ onClose, onCreated, onOpen }: { onClose: () => void;
     try {
       const unitNames = units.length ? units : [`${t.Unit} chung`];
       const r = await createSpace(d.name.trim(), unitNames, preset, preset === 'custom' ? d.labels : null);
-      // tổ chức đã có; từ đây lỗi mời từng người chỉ được báo lại, không làm hỏng việc tạo
-      const detail = await getSpace(r.space_id);
-      const idOf = Object.fromEntries(detail.departments.map(x => [x.name, x.department_id]));
+      // DS-15: tổ chức đã tạo thành công; mọi lỗi ở bước phụ (getSpace / invite / createJoinToken / onCreated)
+      // đều được cô lập để vẫn chuyển sang màn hình kết quả, tránh người dùng bấm thử lại làm tạo tổ chức trùng.
       const failed: Result['failed'] = [];
-      for (const i of d.invitees) {
-        const dep = i.level === 'EXECUTIVE' ? null : idOf[i.unit ?? unitNames[0]] ?? detail.departments[0]?.department_id ?? null;
-        try { await inviteByEmail(r.space_id, i.email, i.level, dep); } catch (e: any) { failed.push({ email: i.email, reason: e.message }); }
+      let idOf: Record<string, string> = {};
+      let firstDepId: string | null = null;
+      try {
+        const detail = await getSpace(r.space_id);
+        idOf = Object.fromEntries(detail.departments.map(x => [x.name, x.department_id]));
+        firstDepId = detail.departments[0]?.department_id ?? null;
+      } catch (e: any) {
+        if (d.invitees.length) {
+          for (const i of d.invitees) failed.push({ email: i.email, reason: `Không tải được danh sách phòng ban: ${e?.message || 'lỗi kết nối'}` });
+        }
+      }
+      if (!failed.length) {
+        for (const i of d.invitees) {
+          const dep = i.level === 'EXECUTIVE' ? null : idOf[i.unit ?? unitNames[0]] ?? firstDepId;
+          try { await inviteByEmail(r.space_id, i.email, i.level, dep); } catch (e: any) { failed.push({ email: i.email, reason: e.message }); }
+        }
       }
       let code: string | null = null;
       if (d.wantCode) code = await createJoinToken(r.space_id, 'CODE').then(x => x.token).catch(() => null);
-      await onCreated();
+      try { await onCreated(); } catch { /* đã tạo xong tổ chức, danh sách sẽ tự cập nhật khi đóng */ }
       setResult({ spaceId: r.space_id, name: r.name, failed, code });
     } catch (e: any) { setError(e.message); } finally { setBusy(false); }
   };

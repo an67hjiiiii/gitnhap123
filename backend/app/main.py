@@ -140,7 +140,8 @@ def current_principal(request: Request) -> dict:
     Có space_id thì phải là thành viên đang hoạt động của không gian đó, nếu không 403.
     """
     user = current_user(request)
-    space_id = (request.query_params.get("space_id") or "").strip() or None
+    # DS-06: chấp nhận cả query ?space_id= lẫn header X-Org-Space (đường streamOfficeWorkSession)
+    space_id = (request.query_params.get("space_id") or request.headers.get("x-org-space") or "").strip() or None
     if space_id is not None:
         if STORAGE_BACKEND != "postgres":
             raise HTTPException(400, "Không gian tổ chức cần APP_STORAGE_BACKEND=postgres.")
@@ -534,7 +535,8 @@ async def import_file(
     department_id: str | None = Form(default=None),
 ):
     user = current_user(request)
-    space_id = (request.query_params.get("space_id") or "").strip() or None
+    # DS-06: chấp nhận cả query ?space_id= lẫn header X-Org-Space (đường streamOfficeWorkSession)
+    space_id = (request.query_params.get("space_id") or request.headers.get("x-org-space") or "").strip() or None
     space_spec: tuple[str, str | None] | None = None
     if space_id:
         cls_val = classification or request.query_params.get("classification")
@@ -610,7 +612,8 @@ async def import_remote_source(body: RemoteSourceRequest, request: Request):
             "REMOTE_IMPORT_DISABLED: Quản trị viên đã tắt tính năng nạp tài liệu từ Internet (chế độ mạng kín).",
         )
     user = current_user(request)
-    space_id = (request.query_params.get("space_id") or "").strip() or None
+    # DS-06: chấp nhận cả query ?space_id= lẫn header X-Org-Space (đường streamOfficeWorkSession)
+    space_id = (request.query_params.get("space_id") or request.headers.get("x-org-space") or "").strip() or None
     space_spec: tuple[str, str | None] | None = None
     if space_id:
         cls_val = body.classification or request.query_params.get("classification")
@@ -1105,7 +1108,7 @@ def save_skill_card(body: SkillCardBody, request: Request):
     else:
         conversation_id = conversations.create(body.question.strip()[:120])["conversation_id"]
     conversations.add_message(conversation_id, "USER", body.question.strip())
-    marked = payload.replace(">", "\u003e")  # chuỗi thoát JSON: "-->" trong dữ liệu không đóng dấu đánh dấu sớm
+    marked = payload.replace(">", r"\u003e")  # DS-05: chuỗi thoát JSON thật để "-->" không đóng comment HTML sớm
     conversations.add_message(conversation_id, "ASSISTANT", body.summary.strip() + "\n\n<!--skill-card:" + marked + "-->")
     return {"conversation_id": conversation_id}
 
