@@ -73,3 +73,27 @@ def test_invented_dates_and_contacts_are_flagged():
     src = "Quy chế có hiệu lực từ ngày 01/02/2026. Ngày 05 tháng 01 năm 2026."
     assert unsupported_identifiers("Cập nhật trước ngày 15/01/2026, liên hệ hr@minhan.com.", src) == ["15/01/2026", "hr@minhan.com"]
     assert unsupported_identifiers("Hiệu lực 1/2/2026, ký ngày 05/01/2026.", src) == []
+
+
+def test_pick_pair_uses_named_document_numbers_not_years_in_amended_text():
+    """Hỏi 3 nghị định lương tối thiểu từng bị ghép nhầm sang cặp Luật GDĐT 2005/2023 (văn bản hợp nhất nhắc 2024–2026)."""
+    from app.research.version_answer import pick_pair
+    docs = [
+        ("s05", "C02_Luat_Giao_dich_dien_tu_2005_51-2005-QH11.pdf", "Số: 51/2005/QH11 LUẬT GIAO DỊCH ĐIỆN TỬ"),
+        ("s23", "C03_Luat_Giao_dich_dien_tu_2023_VBHN_36-VBHN-VPQH_2026.pdf",
+         "Luật Giao dịch điện tử số 20/2023/QH15 hiệu lực 01/7/2024, sửa đổi bởi Luật 60/2024/QH15, 116/2025/QH15. Thay thế Luật Giao dịch điện tử số 51/2005/QH11"),
+        ("n74", "C05_Nghi_dinh_74-2024-ND-CP_Luong_toi_thieu_vung.pdf", "Số: 74/2024/NĐ-CP mức lương tối thiểu"),
+        ("n293", "C06_Nghi_dinh_293-2025-ND-CP_Luong_toi_thieu_vung_2026.pdf", "Số: 293/2025/NĐ-CP mức lương tối thiểu"),
+    ]
+    three = "Mức lương tối thiểu vùng I thay đổi thế nào qua Nghị định 74/2024/NĐ-CP, Nghị định 293/2025/NĐ-CP và Nghị định 399/2026/NĐ-CP?"
+    assert pick_pair(docs, three) is None
+    two = "Nghị định 293/2025/NĐ-CP thay đổi gì so với Nghị định 74/2024/NĐ-CP?"
+    old, new = pick_pair(docs, two)
+    assert (old[0], new[0]) == ("n74", "n293")
+
+
+def test_unsupported_identifiers_accepts_year_split_by_pdf_extraction():
+    from app.core.answer_checks import unsupported_identifiers
+    src = "Nghị định này có hiệu lực thi hành từ ngày 01 tháng 01 năm 202 7."
+    assert unsupported_identifiers("Áp dụng từ 01/01/2027.", src) == []
+    assert unsupported_identifiers("Áp dụng từ 01/01/2028.", src) == ["01/01/2028"]

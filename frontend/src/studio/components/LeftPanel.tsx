@@ -375,7 +375,7 @@ export const LeftPanel: React.FC<LeftPanelProps> = ({
 
       {(status || (isUploading && !uploadAnim)) && !uploadAnim && <p className={`kb-status is-${status?.tone ?? 'info'}`} role="status">{status?.text ?? 'Đang trích xuất vector…'}</p>}
 
-      <div className="kb-list">
+      <div className="kb-list" role="region" aria-label="Danh sách tài liệu trong kho" tabIndex={0}>
         {showEmptyDropzone ? (
           <SidebarKnowledgeDropzone
             mode="empty"
@@ -392,8 +392,11 @@ export const LeftPanel: React.FC<LeftPanelProps> = ({
               <div>
                 <div className="kb-row dw-del-inner" title={doc.owner ? `${doc.source_file}\nTải lên bởi: ${doc.mine ? 'bạn' : doc.owner}` : doc.source_file}>
                   <span className="kb-ic is-file"><FileIcon name={doc.source_file} size={24} /></span>
-                  <span className="kb-name">{doc.source_file}</span>
-                  {doc.classification && <ClassBadge value={doc.classification} terms={t} />}
+                  <span className="kb-doc-text">
+                    {onInspectDocument ? <button type="button" className="kb-name kb-doc-open" onClick={() => onInspectDocument(doc)}>{doc.source_file}</button>
+                      : <span className="kb-name">{doc.source_file}</span>}
+                    {doc.classification && <ClassBadge value={doc.classification} terms={t} />}
+                  </span>
                   <span className="kb-meta">{doc.status === 'processing' ? <i className="dot is-warn" title="Đang xử lý" /> : doc.status === 'failed' ? <i className="dot is-bad" title="Lỗi xử lý" /> : doc.chunks_count}</span>
                   <span className="kb-acts">
                     {onInspectDocument && <button onClick={() => onInspectDocument(doc)} aria-label={`Xem phân đoạn của ${doc.source_file}`} title="Xem phân đoạn"><Eye size={14} /></button>}

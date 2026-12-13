@@ -29,9 +29,11 @@ _CANCEL_PREV_MSG_RE = re.compile(
 # Trích xuất dữ kiện có số/giá trị do người dùng cung cấp hoặc đính chính (MEM-T02, AI-CNV-06, AI-STM-11)
 _USER_FACT_RE = re.compile(
     r"(?:(?:hồ\s*sơ|ứng\s*viên|nhân\s*viên|mã|dự\s*án)\s+(?P<subj>[A-Za-zÀ-ỹĐđ0-9_\-]{1,24})\s+(?:có|là|=|:)\s*(?P<val>\d+(?:[.,]\d+)*\s*[A-Za-zÀ-ỹĐđ%/]{0,20}))"
-    r"|(?:(?P<key>thâm\s*niên|kinh\s*nghiệm|số\s+năm\s+giảng\s+dạy|số\s+ngày\s+phép|lương\s+cơ\s+(?:sở|bản)|ngân\s+sách|doanh\s+thu)\s*(?:của\s+\S+\s+\S+\s+)?(?:là|=|:|có)?\s*(?P<kval>\d+(?:[.,]\d+)*\s*[A-Za-zÀ-ỹĐđ%/]{0,20}))",
+    r"|(?:(?P<key>thâm\s*niên|kinh\s*nghiệm|số\s+năm\s+giảng\s+dạy|số\s+ngày\s+phép|lương\s+cơ\s+(?:sở|bản)|ngân\s+sách|doanh\s+thu)\s*(?:dự\s+án(?:\s+[A-Z][A-Z0-9-]+)?\s+)?(?:của\s+(?P<owner>\S+(?:\s+\S+){0,2}?)\s*)?(?:là|=|:|có|lên|thành|xuống|còn)?\s*(?P<kval>\d+(?:[.,]\d+)*\s*[A-Za-zÀ-ỹĐđ%/]{0,20}))",
     re.IGNORECASE,
 )
+_NOT_PERSON = {"Công", "Nghị", "Thông", "Luật", "Quyết", "Điều", "Bộ", "Tập", "Ngân", "Nhà", "Ban", "Hội", "Chính", "Văn", "Quy"}
+_QUESTION_RE = re.compile(r"\?\s*$|\b(?:bao\s+nhiêu|mấy|là\s+gì|đúng\s+không|phải\s+không|có\s+không|how\s+(?:much|many)|what)\b", re.IGNORECASE)
 _CORRECTION_VAL_RE = re.compile(
     r"(?:sửa\s+(?:lại\s+)?thành|đổi\s+(?:lại\s+)?thành|thực\s+tế\s+là|đính\s+chính\s*(?:là|thành)?|cập\s+nhật\s+thành)\s*(?P<val>\d+(?:[.,]\d+)?(?:\s*[A-Za-zÀ-ỹĐđ%]{0,20})?)",
     re.IGNORECASE,
@@ -108,6 +110,8 @@ class ConversationContext:
     recent_user_requests: tuple[str, ...] = ()
     state: ConversationState = field(default_factory=ConversationState)
     recalled_turns: tuple[dict[str, Any], ...] = ()
+    last_run_id: str = ""  # 10/12: lượt chạy của câu trả lời gần nhất (ý định "lấy ở trang nào")
+    last_citations: tuple[dict[str, Any], ...] | None = None  # main.py nạp khi câu hỏi hỏi nguồn; None = chưa nạp
 
     def to_trace(self) -> dict[str, Any]:
         return {
@@ -122,16 +126,22 @@ class ConversationContext:
             "recalled_message_ids": [r["message_id"] for r in self.recalled_turns],
         }
 
-    def recent_turns_snippet(self, max_chars: int = 1200) -> str:
-        """Lấy phần đuôi gọn của lịch sử hội thoại + trạng thái cấu trúc/lượt xa liên quan (không phải bằng chứng)."""
+    def recent_turns_snippet(self, max_chars: int = 1200, *, drop_assistant: bool = False) -> str:
+        """Lấy phần đuôi gọn của lịch sử hội thoại + trạng thái cấu trúc/lượt xa liên quan (không phải bằng chứng).
+        drop_assistant (10/12): bỏ TRỌN câu trả lời cũ nhiều dòng (trước đây chỉ lọc được dòng đầu có nhãn [ASSISTANT])."""
         blocks: list[str] = []
         brief = self.state.render_brief(max_chars=max(250, max_chars // 3))
         if brief:
             blocks.append(brief)
         if self.recalled_turns:
-            rec_lines = [f"[Lượt cũ msg={r['message_id']} ({r['role']})]: {r['excerpt']}" for r in self.recalled_turns]
-            blocks.append("\n".join(rec_lines))
+            rec_lines = [f"[Lượt cũ msg={r['message_id']} ({r['role']})]: {r['excerpt']}" for r in self.recalled_turns
+                         if not (drop_assistant and str(r.get("role") or "").upper() == "ASSISTANT")]
+            if rec_lines:
+                blocks.append("\n".join(rec_lines))
         txt = (self.text or "").strip()
+        if drop_assistant and txt:
+            turns = re.split(r"(?m)^(?=\[(?:USER|ASSISTANT)\] )", txt)
+            txt = "\n".join(t.strip() for t in turns if t.startswith("[USER] ")).strip()
         if txt:
             tail_budget = max(300, max_chars - sum(len(b) for b in blocks))
             blocks.append(txt[-tail_budget:].lstrip() if len(txt) > tail_budget else txt)
@@ -196,10 +206,23 @@ def _extract_state(
                 entities_order.append(tok)
         # Dữ kiện số / đính chính (superseded)
         matched_fact = False
-        for fm in _USER_FACT_RE.finditer(content):
+        # 10/12: vế HỎI ("doanh thu FPT năm 2025 là bao nhiêu?") không phải dữ kiện người dùng cung cấp; vế kể
+        # ("lương cơ bản của tôi là 12 triệu, làm thêm 5 giờ được bao nhiêu?") vẫn là dữ kiện
+        stated = [cl for cl in re.split(r"(?<=[,.;?!])\s+|\n", content) if not _QUESTION_RE.search(cl)]
+        # 10/12 (R2 Q084): "Dự án của Bình có …, ngân sách 720 triệu" là dữ kiện của Bình, không ghi đè ngân sách của người dùng
+        msg_owner = next((m.group(1) for m in re.finditer(r"\bcủa\s+([A-ZĐ][a-zà-ỹđ]+)\b", content)
+                          if m.group(1) not in _NOT_PERSON), "")
+        for fm in (m for cl in stated for m in _USER_FACT_RE.finditer(cl)):
             matched_fact = True
             key = (fm.group("subj") or fm.group("key") or "").strip().lower()
+            owner = (fm.group("owner") or "").strip() if fm.group("key") else ""
+            owner = owner or (msg_owner if fm.group("key") else "")
+            if owner and owner.lower() not in {"tôi", "mình", "em", "anh", "chị", "bạn"}:
+                # khóa gồm chủ thể: doanh thu của công ty A không ghi đè doanh thu của công ty B
+                key = f"{key} của {owner.lower()}"
             val = (fm.group("val") or fm.group("kval") or "").strip()
+            if re.fullmatch(r"(?:19|20)\d{2}", val):
+                continue  # "doanh thu 2025": năm, không phải giá trị
             if key and val:
                 prev_f = facts_map.get(key)
                 superseded = list(prev_f["superseded"]) if prev_f else []
@@ -415,6 +438,8 @@ def build_conversation_context(
         recent_user_requests=tuple(reversed(user_requests_reversed)),
         state=state,
         recalled_turns=recalled,
+        last_run_id=next((str(m.get("run_id")) for m in reversed(active_eligible)
+                          if str(m.get("role") or "").upper() == "ASSISTANT" and m.get("run_id")), ""),
     )
 
 

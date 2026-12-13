@@ -27,7 +27,7 @@ def test_image_ocr_calls_tesseract_with_vietnamese(monkeypatch):
 
     monkeypatch.setattr(ocr, "tesseract_cmd", lambda: "tesseract")
     monkeypatch.setattr(ocr.subprocess, "run", fake_run)
-    assert ocr.ocr_image(b"\x89PNG", ".png") == "QUYẾT ĐỊNH\nĐiều 1."
+    assert ocr._tesseract(b"\x89PNG", ".png") == "QUYẾT ĐỊNH\nĐiều 1."
     assert calls[0][0] == "tesseract" and calls[0][2:] == ["stdout", "-l", "vie"]
 
 
@@ -35,7 +35,7 @@ def test_failed_ocr_raises(monkeypatch):
     monkeypatch.setattr(ocr, "tesseract_cmd", lambda: "tesseract")
     monkeypatch.setattr(ocr.subprocess, "run", lambda *a, **k: SimpleNamespace(stdout=b"", stderr=b"Error opening data file", returncode=1))
     try:
-        ocr.ocr_image(b"x", ".png")
+        ocr._tesseract(b"x", ".png")
     except RuntimeError as exc:
         assert "OCR_FAILED" in str(exc)
     else:

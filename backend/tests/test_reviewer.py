@@ -70,3 +70,8 @@ def test_missing_supported_counts_as_unsupported():
 def test_skipped_without_evidence_or_structured_output():
     assert run(review_answer(StubProvider("{}"), ANSWER, "", RunMetrics()))["status"] == "skipped"
     assert run(review_answer(object(), ANSWER, EVIDENCE, RunMetrics()))["status"] == "skipped"
+
+
+def test_uppercase_title_is_not_a_claim():
+    p = StubProvider('{"claims": [{"claim": "BÁO GIÁ NHÁP TRƯỜNG HOA MAI", "supported": false}]}')
+    assert run(review_answer(p, ANSWER, EVIDENCE, RunMetrics()))["unsupported"] == []

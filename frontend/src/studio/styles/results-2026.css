@@ -111,10 +111,10 @@
 .rz-lanes header{display:flex;align-items:center;gap:12px;padding:0 4px 12px}.rz-lanes .lx-tile{width:34px;height:34px;border-radius:11px}
 .rz-lanes em{margin-left:auto;font-style:normal;font-size:14px;font-weight:650;color:var(--x-m)}
 .rz-lanes ul{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(300px,100%),1fr));gap:12px}
-.rz-lanes li{display:grid;align-content:start;grid-template-rows:auto 1fr auto;gap:3px;padding:15px 16px 14px;border-radius:16px;background:var(--x-sf);box-shadow:var(--x-sh)}
-.rz-lanes li b{font-size:14.5px;font-weight:600;line-height:21px;color:var(--x-ink);overflow-wrap:break-word}
-.rz-lanes li small{font-size:13px;line-height:19px;color:var(--x-m)}
-.rz-item-acts{display:flex;align-items:center;gap:4px;margin-top:11px}.rz-item-acts .rz-open{margin-right:auto}
+.rz-lanes li{display:grid;min-width:0;grid-template-columns:minmax(0,1fr);align-content:start;grid-template-rows:auto 1fr auto;gap:3px;padding:15px 16px 14px;border-radius:16px;background:var(--x-sf);box-shadow:var(--x-sh)}
+.rz-lanes li b{font-size:14.5px;font-weight:600;line-height:21px;color:var(--x-ink);overflow-wrap:anywhere}
+.rz-lanes li small{font-size:13px;line-height:19px;color:var(--x-m);overflow-wrap:anywhere}
+.rz-item-acts{display:flex;flex-wrap:wrap;align-items:center;gap:4px;margin-top:11px}.rz-item-acts .rz-open{margin-right:auto}
 .st-app .rz .rz-item-acts .rz-ic:hover{background:var(--x-s2)}
 .st-app .rz .rz-more{display:block;margin:12px 4px 2px;min-height:32px}
 .rz-done{margin-top:20px}.rz-done>.rz-link{min-height:36px}
@@ -180,6 +180,7 @@
   .rz-log>li{grid-template-columns:44px minmax(0,1fr);gap:8px}.rz-date{height:52px;border-radius:14px}.rz-date b{font-size:18px;line-height:21px}.rz-date small{font-size:11px}.rz-log>li:has(.rz-date):not(:last-child)::before{left:21px;top:66px}
   .rz-row{padding-right:0;gap:0}.rz-row:not(.is-asking) .rz-open{display:none!important}.st-app .rz .rz-row-main{grid-template-columns:36px minmax(0,1fr);gap:11px;padding:8px 4px}.rz-row .lx-tile{width:36px;height:36px}.rz-txt b{white-space:normal;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}.rz-txt small{flex-wrap:wrap;gap:0 10px}
   .st-app .rz .rz-ic{width:44px;height:44px}.rz-row.is-asking{grid-template-columns:minmax(0,1fr)}.rz-confirm{padding:0 4px 8px 51px}.st-app .rz :is(.rz-open,.rz-confirm button){height:44px}
+  .rz-item-acts .rz-open{flex:1 0 100%;margin:0}
   .rz-org{padding:40px 16px}.rz-org ol{grid-template-columns:minmax(0,1fr);gap:26px}.rz-org li::after{display:none}
   .st-app .rz .req-list>.req-row{grid-template-columns:36px minmax(0,1fr);padding:14px}.st-app .rz .req-st{grid-column:2;justify-self:start}.st-app .rz .req-acts{grid-column:1/-1;flex-wrap:wrap}.st-app .rz .req-acts input{flex:1 0 100%;height:44px}.st-app .rz .req-acts button{flex:1;height:44px}.st-app .rz .tsk-list li{display:grid;gap:2px}
 }

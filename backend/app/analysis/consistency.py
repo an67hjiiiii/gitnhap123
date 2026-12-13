@@ -22,8 +22,18 @@ _NEGATION = re.compile(r"\b(không|cấm|chưa|never|not|no)\b", re.I)
 # Dòng thông tin tài liệu và tham chiếu mục/mã tài liệu không phải giá trị quy định để so sánh.
 _METADATA = re.compile(r"^(mã tài liệu|phiên bản|version|ngày|date|người phê duyệt|đơn vị soạn thảo|áp dụng cho|dành cho|căn cứ|hệ quản trị|địa chỉ gốc)\b", re.I)
 _REFERENCE = re.compile(r"\b(?:mục|section|phần)\s*\d+(?:\.\d+)*|\bPN-[A-Z]+-\d+\b|^\d+(?:\.\d+)+\s+", re.I)
-# Dòng mã/JSON ví dụ ("amount": 450000) và câu ví dụ không phải quy định.
-_CODE_OR_EXAMPLE = re.compile(r'^[{}\[\]"`]|"\w+"\s*:|^ví dụ\b|^example\b', re.I)
+# Dòng mã/JSON ví dụ (kể cả dấu ngoặc kép cong từ Word/DOCX), mã lỗi HTTP, định nghĩa cột SQL, dòng ví dụ không phải quy định.
+_CODE_OR_EXAMPLE = re.compile(
+    r'^[{}\[\]"`\'“”‘’]'
+    r'|["“”\'‘’][A-Za-z0-9_.-]+["“”\'‘’]\s*:'
+    r'|^\d{3}\s*·\s*[A-Z][A-Z0-9_]{2,}\b'
+    r'|\b[2-5]\d{2}\s+[A-Z][A-Z0-9_]{3,}\b'
+    r'|^(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+(?:https?://|/|·\s*/)'
+    r'|^(?:X-[A-Za-z0-9-]+|Content-Type|Authorization|Idempotency-Key)\s*:'
+    r'|\b(?:VARCHAR|NVARCHAR|CHAR|INT|BIGINT|SMALLINT|DECIMAL|NUMERIC|BOOLEAN|TIMESTAMP|UUID|TEXT|JSONB)\s*(?:\(\d+(?:,\s*\d+)?\)|·)'
+    r'|^ví dụ\b|^example\b|\bví dụ\s*:',
+    re.I,
+)
 VERDICTS = ("CONTRADICTION", "CONSISTENT", "UNRELATED")
 
 
@@ -38,10 +48,14 @@ class Statement:
 
 def _lines(text: str) -> list[str]:
     out = []
+    in_code = False
     for raw in text.splitlines():
         line = raw.strip()
-        if line.startswith("#"):
-            continue  # tiêu đề mục, không phải câu quy định
+        if line.startswith("```") or line.startswith("~~~"):
+            in_code = not in_code
+            continue
+        if in_code or not line or line.startswith("#"):
+            continue  # bỏ khối mã và tiêu đề mục, không phải câu quy định
         if line.startswith("|"):
             cells = [c.strip() for c in line.strip("|").split("|")]
             if set("".join(cells)) <= set("-: "):
@@ -148,10 +162,10 @@ async def judge_pair(provider, a: dict, b: dict) -> dict:
         "UNRELATED: different subjects. For a CONTRADICTION copy the conflicting value from each statement into value_a and "
         "value_b. Return JSON only."
     )
-    user = (f"STATEMENT A ({a['source_name']}):\n{a['text']}\n\nSTATEMENT B ({b['source_name']}):\n{b['text']}\n\n"
+    user = (f"Tài liệu A ({a['source_name']}):\n{a['text']}\n\nTài liệu B ({b['source_name']}):\n{b['text']}\n\n"
             'Schema: {"verdict":"CONTRADICTION|CONSISTENT|UNRELATED","severity":"HIGH|MEDIUM|LOW","same_subject":true,'
             '"value_a":"giá trị trong A","value_b":"giá trị trong B","explanation":"..."}\n'
-            "NGÔN NGỮ: explanation bằng tiếng Việt, một hai câu.")
+            "NGÔN NGỮ: explanation viết hoàn toàn bằng tiếng Việt tự nhiên trong một hai câu (gọi là Tài liệu A, Tài liệu B; không dùng từ tiếng Anh như STATEMENT A/B).")
     obj, measured = await _call(provider, system, user, schema, 350)
     verdict = str(obj.get("verdict") or "").upper()
     flags = []

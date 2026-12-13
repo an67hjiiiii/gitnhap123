@@ -36,7 +36,7 @@ class OllamaProvider(Provider):
         self.timeout = timeout or float(os.getenv("LOCAL_LLM_TIMEOUT_SECONDS", "180"))
         self.temperature = float(os.getenv("LOCAL_LLM_TEMPERATURE", "0.1"))
         self.max_output_tokens = max(64, int(os.getenv("MAX_OUTPUT_TOKENS", "700")))
-        self.num_ctx = max(1024, int(num_ctx if num_ctx is not None else os.getenv("OLLAMA_NUM_CTX", "4096")))
+        self.num_ctx = max(1024, int(num_ctx if num_ctx is not None else os.getenv("OLLAMA_NUM_CTX", "8192")))
 
     async def generate(self, *, system: str, user: str) -> ProviderResult:
         return await self._generate(system=system, user=user)
@@ -112,6 +112,7 @@ class OllamaProvider(Provider):
             if max_output_tokens is None
             else max(64, int(max_output_tokens))
         )
+        output_limit = self._fit_output(system, user, output_limit)
         options: dict[str, object] = {
             "temperature": self.temperature,
             "num_ctx": self.num_ctx,
@@ -162,7 +163,19 @@ class OllamaProvider(Provider):
             request_id="ollama_"+uuid.uuid4().hex[:10],
             model=self.model,
             num_ctx=self.num_ctx,
+            done_reason=str(data.get("done_reason") or ""),
         )
+
+    def _fit_output(self, system: str, user: str, output_limit: int) -> int:
+        """10/12: lời nhắc + phần trả lời vượt num_ctx thì Ollama cắt/dời ngữ cảnh im lặng (mất bằng chứng hoặc cắt cụt
+        câu trả lời). Đếm token thật của lời nhắc (tokenizer Qwen3) và thu phần trả lời cho vừa cửa sổ."""
+        try:
+            from app.research.token_budget import count_qwen_tokens
+            prompt = count_qwen_tokens(system) + count_qwen_tokens(user) + 24  # 24: khuôn hội thoại (role, thẻ)
+        except Exception:  # thiếu tokenizer: giữ giới hạn được yêu cầu
+            return output_limit
+        room = self.num_ctx - prompt - 16
+        return max(128, min(output_limit, room))
 
     async def _stream(self, payload: dict, on_text: Callable[[str], None]) -> tuple[str, dict]:
         """Cùng yêu cầu nhưng stream=True: gọi on_text với toàn bộ chữ đã nhận; trả chữ đủ và dòng cuối (có token)."""

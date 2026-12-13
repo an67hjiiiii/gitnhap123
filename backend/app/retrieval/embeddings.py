@@ -82,10 +82,21 @@ class OllamaEmbedder:
     model: str = "nomic-embed-text"
     base_url: str = "http://127.0.0.1:11434"
     timeout: float = 60.0
+    # 10/12: nomic-embed-text được huấn luyện với tiền tố nhiệm vụ; thiếu tiền tố thì so khớp câu hỏi–đoạn yếu hơn.
+    # Chỉ bật cùng VECTOR_COLLECTION mới (vector cũ không có tiền tố), qua EMBEDDING_NOMIC_PREFIX=1.
+    prefixed: bool = False
 
     @property
     def version(self) -> str:
-        return f"ollama:{self.model}:{self.dimension}"
+        return f"ollama:{self.model}:{self.dimension}" + (":prefix-v1" if self.prefixed else "")
+
+    def embed_document(self, text: str, title: str = "") -> tuple[float, ...]:
+        if not self.prefixed:
+            return self.embed(text)
+        return self.embed(f"search_document: {title}\n{text}" if title else f"search_document: {text}")
+
+    def embed_query(self, text: str) -> tuple[float, ...]:
+        return self.embed(f"search_query: {text}" if self.prefixed else text)
 
     def embed(self, text: str) -> tuple[float, ...]:
         if not isinstance(text, str):
@@ -117,6 +128,7 @@ def make_embedder(dimension: int = 768) -> TextEmbedder:
             dimension=dimension,
             model=os.getenv("EMBEDDING_MODEL", "nomic-embed-text").strip(),
             base_url=os.getenv("OLLAMA_BASE_URL", "http://127.0.0.1:11434"),
+            prefixed=os.getenv("EMBEDDING_NOMIC_PREFIX", "0").strip() == "1",
         )
     raise ValueError(f"Unsupported EMBEDDING_BACKEND={backend}")
 

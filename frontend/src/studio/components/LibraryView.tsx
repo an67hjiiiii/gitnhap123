@@ -268,7 +268,8 @@ export const LibraryView: React.FC<Props> = ({ initialFind, docs, loading = fals
 
         <aside className="lx-side" aria-label="Tình trạng kho">
           <section className="lx-health hx2" aria-label="Sức khỏe kho tài liệu">
-            <Gauge total={docs.length} warn={list.length - bad} bad={bad} state={!docs.length || h ? 'ready' : healthError ? 'error' : 'wait'} />
+            <Gauge total={docs.length} warn={list.length - bad} bad={bad} state={!docs.length || h ? 'ready' : healthError ? 'error' : 'wait'}
+              groups={{ ok: docs.filter(d => !list.some(t => t.id === String(d.id))).map(d => ({ name: d.source_file })), warn: list.filter(t => !t.bad), bad: list.filter(t => t.bad) }} />
             {docs.length > 0 && (healthError ? <button type="button" className="hx2-go" onClick={() => setHealthTry(n => n + 1)}>Không kiểm tra được. Thử lại</button>
               : !h ? <span className="hx2-pill is-idle" role="status">Đang kiểm tra…</span>
               : !list.length && <p className="lx-fine" role="status"><CheckCircle2 size={18} />Mọi tài liệu đều dùng tốt</p>)}

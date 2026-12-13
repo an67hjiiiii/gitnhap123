@@ -129,12 +129,21 @@ def _clean_json_field(raw: str, field: str = "reply") -> str:
                         return val.strip()
         except Exception:
             pass
+    if text.startswith("{"):
+        # JSON bị cắt giữa chừng (chạm trần token): vẫn lấy phần giá trị đã sinh thay vì hiện JSON thô lên văn phòng
+        m = re.search(rf'"(?:{re.escape(field)}|reply|answer|text)"\s*:\s*"((?:[^"\\]|\\.)*)', text, re.S)
+        if m:
+            return m.group(1).replace("\\n", "\n").replace('\\"', '"').strip()
     return text
+
+
+_PLACEHOLDER_ECHO = re.compile(r"\s*(?:nội dung tiếng việt ngắn gọn|câu trả lời thật[^\n]{0,40})\s*\.?\s*", re.I)
 
 
 async def _call_llm(provider: Any, *, system: str, user: str, max_tokens: int = 260, schema: dict[str, Any] = _REPLY_SCHEMA, field: str = "reply") -> tuple[str, int, int]:
     started = time.perf_counter()
-    sys_clean = f'{system}\nChỉ trả về JSON hợp lệ theo lược đồ {{"{field}": "nội dung tiếng Việt ngắn gọn"}}.\n/no_think'
+    # không đưa giá trị mẫu vào lược đồ: mô hình 4B từng chép nguyên "nội dung tiếng Việt ngắn gọn" làm câu trả lời
+    sys_clean = f'{system}\nChỉ trả về một đối tượng JSON hợp lệ có đúng một khóa "{field}"; giá trị là câu trả lời thật, viết tiếng Việt, ngắn gọn.\n/no_think'
     if hasattr(provider, "generate_structured"):
         res = await provider.generate_structured(
             system=sys_clean,
@@ -148,6 +157,8 @@ async def _call_llm(provider: Any, *, system: str, user: str, max_tokens: int = 
     usage = getattr(res, "usage", None)
     tokens = int(getattr(usage, "total_tokens", 0) or 0)
     cleaned = _clean_json_field(getattr(res, "text", ""), field)
+    if _PLACEHOLDER_ECHO.fullmatch(cleaned or ""):
+        cleaned = ""
     return cleaned or "Mình đã hoàn tất phần kiểm tra và chuyển tiếp cho bước tiếp theo.", latency_ms, tokens
 
 

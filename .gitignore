@@ -21,3 +21,19 @@ backups/
 # tệp gốc của tài liệu người dùng (app/storage/source_files.py)
 data/files/
 backend/data/files/
+
+# Dữ liệu vận hành và tài nguyên tải lại bằng bộ cài
+data/postgres/
+data/qdrant/
+data/experiments/
+backend/data/
+backend/models/
+backend/.ocr-wheels/
+.env.*
+!.env.example
+*.dump
+*.sqlite
+*.sqlite3
+*.log
+e2e-out/
+tmp/

@@ -2,7 +2,7 @@
 // Mọi trạng thái căn cứ do máy chủ kiểm; sửa tay thì mất nhãn "Đủ căn cứ" cho tới khi kiểm lại. Bài tự lưu (không gian cá nhân).
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Activity, ArrowDown, ArrowLeft, ArrowRight, ArrowUp, CalendarRange, ChartColumn, Check, CheckCircle2, ChevronDown, ClipboardCheck, Copy, Download, FileText, Gavel, GraduationCap, HardDrive, History,
+  Activity, ArrowDown, ArrowLeft, ArrowRight, ArrowUp, CalendarRange, ChartColumn, Check, CheckCircle2, ChevronDown, BriefcaseBusiness, ClipboardCheck, Copy, Download, FileText, Gavel, GraduationCap, HardDrive, History,
   Layers, Lightbulb, ListOrdered, Mail, Maximize2, Megaphone, MessageCircleQuestion, Minimize2, PenLine, Pencil, Plus, Stamp, Users,
   Printer, RotateCcw, Search, ShieldCheck, Sparkles, Square, Table2, Trash2, Type, Undo2, Upload, Wand2, X,
 } from 'lucide-react';
@@ -41,7 +41,7 @@ interface Props {
 type Stage = 'home' | 'paper';
 const TYPE_ICON: Record<string, [LucideIcon, string]> = {
   report: [ChartColumn, 'blue'], announcement: [Megaphone, 'blue'], official_letter: [Stamp, 'blue'], decision: [Gavel, 'blue'], minutes: [Users, 'blue'],
-  plan: [CalendarRange, 'teal'], email: [Mail, 'teal'], proposal: [Lightbulb, 'teal'], progress: [Activity, 'teal'],
+  plan: [CalendarRange, 'teal'], email: [Mail, 'teal'], application: [BriefcaseBusiness, 'teal'], proposal: [Lightbulb, 'teal'], progress: [Activity, 'teal'],
   briefing: [Layers, 'violet'], guide: [ListOrdered, 'violet'], faq: [MessageCircleQuestion, 'violet'], lesson: [GraduationCap, 'violet'],
   comparison: [Table2, 'orange'], compliance: [ClipboardCheck, 'orange'], custom: [PenLine, 'slate'],
 };
@@ -118,7 +118,9 @@ export const ComposerView: React.FC<Props> = ({ docs, workspaceId, initialReport
   useEffect(() => {
     const ids = docs.map(d => String(d.id)), fresh = known.current ? ids.filter(i => !known.current!.has(i)) : [];
     known.current = new Set(ids);
-    setPicked(p => { const keep = p.filter(i => ids.includes(i)); return takeNew.current && fresh.length ? (takeNew.current = false, [...new Set([...keep, ...fresh])].slice(0, MAX_SOURCES)) : keep.length === p.length ? p : keep; });
+    // đọc và tắt cờ ngoài hàm cập nhật: React có thể chạy hàm đó hai lần, lần sau sẽ mất tệp vừa thêm
+    const take = takeNew.current && fresh.length > 0; if (take) takeNew.current = false;
+    setPicked(p => { const keep = p.filter(i => ids.includes(i)); return take ? [...new Set([...keep, ...fresh])].slice(0, MAX_SOURCES) : keep.length === p.length ? p : keep; });
   }, [docs]);
 
   const loadDrafts = () => {
@@ -197,6 +199,7 @@ export const ComposerView: React.FC<Props> = ({ docs, workspaceId, initialReport
     setTpl(id); setTitle(''); setErr('');
     setDetails(d => Object.fromEntries(Object.entries(d).filter(([k]) => t.fields.some(f => f.key === k)))); // ô trùng tên (người nhận, người ký) giữ chữ đã điền
     setOutline(t.sections.map(x => ({ id: nid(), title: x.title, guidance: x.guidance, agent_id: 'auto' })));
+    setCites(id !== 'application'); // thư gửi đi không kèm số nguồn, muốn thì tick lại lúc xuất
     setTone(id === 'email' || id === 'announcement' ? 'concise' : 'formal');
   };
   const setPlan = (f: (o: ComposerOutlineSection[]) => ComposerOutlineSection[]) => { touchedPlan.current = true; setOutline(f); };

@@ -58,6 +58,8 @@ def _is_heading_line(line: str) -> bool:
         return False
     if _PAGE_MARKER_RE.match(s) or _HEADING_MD_RE.match(s):
         return True
+    if len(re.findall(r"\d{1,3}(?:[.,]\d{3})+|\d{4,}", s)) >= 2 and not re.match(r"^(?:chương|phần|mục|điều|phụ\s*lục)\b", s, re.I):
+        return False  # dòng bảng "1. Doanh thu 52.617.000 44.009.000" là dữ liệu, không phải tiêu đề mục
     if len(s) <= 105 and not s.endswith((".", ";", ",")) and _HEADING_NUM_RE.match(s):
         # Tránh nhầm danh sách bước dài "1. Nhân viên gửi đơn..." thành tiêu đề khi không phải mục lớn
         if re.match(r"^\d+\.\s+", s) and len(s) > 72:
@@ -370,10 +372,20 @@ def make_chunks(
     source_id = "src_" + hashlib.sha256((source_name + "\0" + clean).encode()).hexdigest()[:16]
     base_provenance = dict(provenance or {})
     result: list[SourceChunk] = []
+    last_page: int | None = None
     for i, chunk in enumerate(chunk_text(clean, max_chars=max_chars)):
         sec_heading = _extract_heading_label(chunk)
         est_tokens = estimate_tokens(chunk)
         loc_meta = _extract_chunk_locators(chunk)
+        if "page_start" in loc_meta:
+            starts_marked = bool(_PAGE_MARKER_RE.match(chunk.lstrip().split("\n", 1)[0].strip()))
+            if not starts_marked and last_page is not None and last_page < loc_meta["page_start"]:
+                # đoạn bắt đầu giữa trang trước rồi mới gặp [Trang N]: trang bắt đầu là trang trước
+                loc_meta.update({"page_numbers": [last_page, *loc_meta["page_numbers"]], "page_start": last_page})
+            last_page = loc_meta["page_end"]
+        elif last_page is not None:
+            # đoạn nối tiếp giữa trang không có dấu [Trang N]: vẫn thuộc trang của đoạn trước (để trả lời "ở trang nào")
+            loc_meta.update({"page_numbers": [last_page], "page_start": last_page, "page_end": last_page})
         result.append(SourceChunk(
             chunk_id=f"{source_id}_c{i:04d}",
             source_id=source_id,

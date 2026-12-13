@@ -34,9 +34,9 @@
 .tc-row.is-dark { background: radial-gradient(70% 80% at 70% 50%, #1b4f9c 0%, #0c2a55 55%, #07152b 100%); color: #fff; }
 
 .tc-kicker { display: flex; align-items: baseline; gap: 14px; margin-bottom: 20px !important; }
-.tc-kicker b { font-family: 'Archivo', 'Be Vietnam Pro', sans-serif; font-stretch: 75%; font-size: 60px; font-weight: 900; line-height: 0.8; color: transparent; -webkit-text-stroke: 1.5px var(--blue); }
+.tc-kicker b { font-family: 'Archivo Variable', 'Be Vietnam Pro', sans-serif; font-stretch: 75%; font-size: 60px; font-weight: 900; line-height: 0.8; color: transparent; -webkit-text-stroke: 1.5px var(--blue); }
 .tc-kicker span { font-size: 13px; font-weight: 800; letter-spacing: 0.18em; text-transform: uppercase; color: var(--blue); }
-.tc h2 { font-family: 'Archivo', 'Be Vietnam Pro', sans-serif; font-stretch: 75%; font-size: clamp(38px, 4vw, 64px); font-weight: 900; line-height: 1.05; text-transform: uppercase; }
+.tc h2 { font-family: 'Archivo Variable', 'Be Vietnam Pro', sans-serif; font-stretch: 75%; font-size: clamp(38px, 4vw, 64px); font-weight: 900; line-height: 1.05; text-transform: uppercase; }
 .tc h2 mark { color: inherit; background: linear-gradient(var(--sky), var(--sky)) 0 88% / 100% 44% no-repeat; padding: 0 0.06em; }
 .tc-body { margin-top: 20px !important; max-width: 520px; font-size: 18px; line-height: 1.62; color: #3b4a5c; }
 .tc-note { display: flex; gap: 8px; margin-top: 22px !important; max-width: 520px; padding: 12px 14px; border-radius: 14px; font-size: 13.5px; line-height: 1.55; color: #1e3a5f; background: rgba(29, 102, 201, 0.07); border: 1px dashed rgba(29, 102, 201, 0.35); }

@@ -117,6 +117,17 @@ _PRODUCT_BILINGUAL_CONCEPTS: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...]
     (("lập lịch", "chu kỳ"), ("scheduling", "schedulability", "periodic", "harmonic")),
     (("cân bằng tải",), ("load balancing", "load balancer", "traffic")),
     (("mô hình hàng đợi", "hàng đợi"), ("queueing", "queue", "pull", "push")),
+    # 09/12: bài báo/khung AI tiếng Anh trong kho (RAG, NIST AI RMF): mô hình 4B dịch "bộ truy xuất" thành "retrieval" nên trượt
+    # đoạn nói "retriever ... generator"
+    (("bộ truy xuất", "truy xuất"), ("retriever", "retrieval", "query encoder", "document index")),
+    (("bộ sinh", "sinh văn bản", "mô hình sinh"), ("generator", "generation", "seq2seq")),
+    (("mô hình ngôn ngữ",), ("language model", "pre-trained")),
+    (("bộ nhớ",), ("memory",)),
+    (("rủi ro",), ("risk", "risks")),
+    (("quản trị",), ("govern", "governance")),
+    (("đáng tin cậy", "tin cậy"), ("trustworthy", "trustworthiness")),
+    (("huấn luyện", "tinh chỉnh"), ("training", "fine-tuning")),
+    (("dữ liệu cá nhân",), ("personal data",)),
 )
 
 
@@ -133,7 +144,7 @@ def build_product_bilingual_query(query: str, *, target_lang: str) -> str:
         if any(re.search(rf"(?<!\w){re.escape(_fold(term))}(?!\w)", folded) for term in src_terms):
             tokens_out.extend(dst_terms)
     # Giữ nguyên thực thể/định danh/số từ câu gốc
-    for tok in re.findall(r"[A-Za-z0-9_.:/@+-]{2,}", cleaned_q):
+    for tok in re.findall(r"[\w.:/@+-]{2,}", cleaned_q):  # \w giữ chữ có dấu: "NĐ-CP" không bị cắt thành "N -CP"
         if re.search(r"[A-Z0-9_.:/@+-]", tok) and tok not in tokens_out:
             tokens_out.append(tok)
     dedup = list(dict.fromkeys(tokens_out))

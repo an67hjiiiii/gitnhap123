@@ -17,8 +17,13 @@ _COMPARE = re.compile(
 )
 # câu giao việc khác ("rà soát hợp đồng, đối chiếu với quy chế 2026") không phải câu hỏi so hai bản: để pipeline làm
 _OTHER_TASK = re.compile(r"\b(ra soat|de xuat|soan|viet|lap|phan tich|danh gia|tinh|hop dong|kiem tra)\b")
+# 09/12: hỏi một dữ kiện cụ thể của hai bản (ngày hiệu lực, thay thế văn bản nào) chứ không hỏi danh sách thay đổi
+# 10/12: câu hỏi số liệu theo năm ("doanh thu 2025 tăng bao nhiêu so với 2024") không phải câu hỏi danh sách thay đổi
+_FACT_ASK = re.compile(r"\b(ngay (?:co )?hieu luc|hieu luc thi hanh|thay the (?:cho )?(?:luat |van ban |nghi dinh |thong tu |quyet dinh )?nao|"
+                       r"bao nhieu|tang (?:them )?may|giam (?:di )?may|chenh lech|gap (?:may|bao nhieu)|ty le|phan tram)\b")
 _VERSION_HINT = re.compile(r"\b(phien ban|ban cu|ban moi|so voi|truoc day|thay the|(?:19|20)\d{2})\b")
 _YEAR = re.compile(r"\b((?:19|20)\d{2})\b")
+_DOC_NUMBER = re.compile(r"\b(\d{1,4})/((?:19|20)\d{2})/[a-z]")  # số hiệu văn bản đã bỏ dấu: 74/2024/nd-cp, 45/2019/qh14
 
 
 def _fold(s: str) -> str:
@@ -29,13 +34,28 @@ def _fold(s: str) -> str:
 def is_version_compare_question(query: str, *, strict: bool = True) -> bool:
     """strict (ô chat): chỉ câu hỏi thuần về khác biệt. Soạn thảo dùng strict=False vì yêu cầu luôn là "soạn …"."""
     q = _fold(query)
-    return bool(_COMPARE.search(q) and _VERSION_HINT.search(q) and not (strict and _OTHER_TASK.search(q)))
+    return bool(_COMPARE.search(q) and _VERSION_HINT.search(q) and not (strict and (_OTHER_TASK.search(q) or _FACT_ASK.search(q))))
 
 
 def pick_pair(docs: list[tuple[str, str, str]], query: str) -> tuple[tuple[str, str, str], tuple[str, str, str]] | None:
     """docs: (source_id, tên, nội dung). Trả (bản cũ, bản mới) hoặc None khi không chắc chắn."""
     if len(docs) < 2:
         return None
+    # Câu nêu số hiệu văn bản ("74/2024/NĐ-CP"): chỉ ghép đúng các văn bản được nêu. Trước đây lọc theo năm trong
+    # 400 ký tự đầu nên văn bản hợp nhất có nhắc năm sửa đổi bị ghép nhầm (hỏi 3 nghị định lương → so Luật GDĐT).
+    numbers = list(dict.fromkeys(f"{n}/{y}" for n, y in _DOC_NUMBER.findall(_fold(query))))
+    if len(numbers) >= 3:
+        return None  # so nhiều hơn hai văn bản: để luồng đa tác tử tổng hợp
+    named: list[tuple[int, tuple[str, str, str]]] = []
+    for num in numbers:
+        n, y = num.split("/")
+        hit = [d for d in docs if re.search(rf"\b{n}[-_/]{y}\b", _fold(d[1])) or re.search(rf"\bso:?\s*{n}/{y}\b", _fold(d[2][:600]))]
+        if len(hit) != 1:
+            return None
+        named.append((int(y), hit[0]))
+    if len(named) == 2:
+        (_, old), (_, new) = sorted(named, key=lambda t: t[0])
+        return (old, new) if old[0] != new[0] else None
     by_id = {d[0]: d for d in docs}
     years = _YEAR.findall(query)
     pairs = []
@@ -44,7 +64,9 @@ def pick_pair(docs: list[tuple[str, str, str]], query: str) -> tuple[tuple[str, 
         for old in validity:
             if old is not new and old["number"] and old["number"] in new["replaces"]:
                 pairs.append((by_id[old["source_id"]], by_id[new["source_id"]]))
-    if years:
+    if named:  # một văn bản được nêu số hiệu: cặp phải chứa đúng văn bản đó
+        pairs = [p for p in pairs if named[0][1][0] in (p[0][0], p[1][0])]
+    elif years:
         pairs = [p for p in pairs if all(any(y in (d[1] + " " + d[2][:400]) for d in p) for y in set(years))]
     if len(pairs) == 1:
         return pairs[0]

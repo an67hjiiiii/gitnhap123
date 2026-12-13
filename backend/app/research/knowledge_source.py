@@ -129,7 +129,22 @@ def doc_bound(query: str, named_documents: list[str] | None = None, corpus_names
         q_tokens = {t.casefold() for t in re.findall(r"[A-Za-z0-9]{5,}", query or "")}
         if entities & q_tokens:
             return True
-    return False
+    # 10/12: viết tắt IN HOA ngắn trong tên tài liệu ("FPT", "ESG", "NIST") bị bỏ vì quy tắc ≥5 ký tự trên;
+    # chỉ khớp khi câu hỏi cũng viết IN HOA để "ai", "rag" thường không bị coi là tên riêng
+    acronyms = _corpus_acronyms(corpus_names)
+    return bool(acronyms and acronyms & set(re.findall(r"(?<![A-Za-z0-9])[A-Z][A-Z0-9]{2,5}(?![A-Za-z0-9])", query or "")))
+
+
+_ACRONYM_STOP = frozenset({"PDF", "DOCX", "XLSX", "CSV", "TXT", "DOC", "PPTX", "FINAL", "DRAFT", "BAN", "SCAN"})
+
+
+def _corpus_acronyms(corpus_names: list[str] | None) -> set[str]:
+    out: set[str] = set()
+    for name in corpus_names or []:
+        stem = str(name or "").rsplit(".", 1)[0]
+        out.update(t for t in re.findall(r"(?<![A-Za-z0-9])[A-Z][A-Z0-9]{2,5}(?![a-z0-9])", stem.replace("_", " ").replace("-", " "))
+                   if t not in _ACRONYM_STOP and not t[1:].isdigit())
+    return out
 
 
 _EXPLAIN_WHY = re.compile(r"\b(vì sao|tại sao|giải thích nguyên lý|why)\b", re.I)

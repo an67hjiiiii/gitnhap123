@@ -15,14 +15,16 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
-from app.ingestion.documents import DocumentTypeError, extract_document
+from app.ingestion.documents import DocumentTypeError
+from app.ingestion.document_ocr import extract_document
 from app.ingestion.google_drive import (
     clear_drive_config,
     download_picker_file,
     load_drive_config,
     save_drive_config,
 )
-from app.ingestion.ocr import IMAGE_EXTENSIONS, ocr_image, ocr_pdf, ocr_status
+from app.ingestion.ocr import IMAGE_EXTENSIONS, ocr_status
+from app.ingestion.ocr_bounded import recognize_image as ocr_image, recognize_pdf as ocr_pdf
 from app.ingestion.remote import RemoteImportError, is_remote_import_enabled
 from app.retrieval.candidate_index import IndexingError
 
@@ -192,6 +194,8 @@ def build_router(
                                 f"Không đọc được nội dung tệp '{source_name}' (có thể PDF scan chưa có OCR hoặc định dạng chưa hỗ trợ).",
                                 422,
                             ) from exc
+                        except RuntimeError as exc:
+                            raise RemoteImportError('OCR_FAILED', f"Không đọc được đầy đủ tài liệu '{source_name}'. Hãy tải tệp qua Thư viện để kiểm tra OCR.", 422) from exc
                         except UnicodeError as exc:
                             raise RemoteImportError("UTF8_TEXT_REQUIRED", f"Tệp văn bản '{source_name}' cần mã hóa UTF-8.", 415) from exc
                         except ValueError as exc:

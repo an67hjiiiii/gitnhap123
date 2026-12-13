@@ -8,6 +8,7 @@ Mặc định (28/11) soát câu nhiều tác tử và Soạn thảo; PRODUCT_RE
 from __future__ import annotations
 
 import os
+import re
 
 from app.core.structured_output import decode_structured_json
 from app.core.types import RunMetrics
@@ -61,6 +62,12 @@ async def review_answer(provider, answer: str, evidence_text: str, metrics: RunM
     structured = getattr(provider, "generate_structured", None)
     if not callable(structured) or not answer.strip() or not evidence_text.strip():
         return {"status": "skipped", "checked": 0, "unsupported": []}
+    # 10/12: chỉ MAX_EVIDENCE_CHARS đầu được đọc: đưa các đoạn câu trả lời trích lên trước, để ý đúng không bị coi là
+    # "không có trong tài liệu" chỉ vì đoạn của nó nằm sau mốc cắt
+    cited = set(re.findall(r"src_[0-9a-f]+_c\d+", answer))
+    blocks = re.split(r"\n+(?=\[src_[0-9a-f]+_c\d+)", evidence_text)
+    if cited and len(blocks) > 1:
+        evidence_text = "\n\n".join(sorted(blocks, key=lambda b: not any(c in b[:80] for c in cited)))
     user = f"ANSWER:\n{answer}\n\nEVIDENCE:\n{evidence_text[:MAX_EVIDENCE_CHARS]}"
     kwargs = {"max_output_tokens": REVIEW_OUTPUT_TOKENS} if getattr(provider, "supports_per_call_output_tokens", False) else {}
     try:
@@ -72,7 +79,9 @@ async def review_answer(provider, answer: str, evidence_text: str, metrics: RunM
         claims = [c for c in claims if isinstance(c, dict) and str(c.get("claim", "")).strip()][:MAX_CLAIMS]
     except Exception as exc:  # mô hình lỗi/sai khuôn: để nguyên câu trả lời, ghi lý do
         return {"status": "error", "error": type(exc).__name__, "checked": 0, "unsupported": []}
-    unsupported = [str(c["claim"]).strip() for c in claims if c.get("supported") is not True]
+    # 13/12: tựa đề viết hoa ("BÁO GIÁ NHÁP TRƯỜNG …") không phải ý cần căn cứ; để lọt là Tổng hợp phải viết lại cả bài
+    unsupported = [t for c in claims if c.get("supported") is not True
+                   and not ((t := str(c["claim"]).strip()).isupper() and not re.search(r"\d", t))]
     return {"status": "ok", "checked": len(claims), "unsupported": unsupported}
 
 

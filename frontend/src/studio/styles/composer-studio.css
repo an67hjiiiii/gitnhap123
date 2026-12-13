@@ -60,3 +60,8 @@
 .cz-ph>div>div:first-child b{text-transform:uppercase}.cz-mn{top:-15px}
 @media (max-width:1239px){.cz-ty section,.cz-ty ul{flex:none}.cz-ty ul{display:contents}.cz-ty li{flex:none}.st-app main.cz .cz-ty button{display:flex}.cz-ty .lx-tile{flex:none}}
 @media (max-width:767px){.cz-mn{top:auto}}
+
+/* tiêu đề trên giấy xuống dòng thay vì bị cắt "…"; quốc hiệu không đè tên cơ quan khi tờ giấy hẹp */
+.cz-pp .ux-title-view{white-space:normal;overflow:visible}
+@media (min-width:768px) and (max-width:1439px){.cz-mat .cz-ph>div{grid-template-columns:minmax(0,1fr);gap:10px}}
+.cz-nav:has(.cz-ex .cz-pop){z-index:6}

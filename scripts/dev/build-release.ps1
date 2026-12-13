@@ -37,7 +37,7 @@ function Copy-Tree([string]$rel) {
     $relPath = $_.FullName.Substring($root.Length + 1)
     $parts = $relPath.Split([IO.Path]::DirectorySeparatorChar)
     # DS-17: không đóng gói dữ liệu runtime dưới backend/data (chứa DB/tệp/log cục bộ)
-    $isRuntimeData = ($parts.Length -ge 2 -and $parts[0] -eq 'backend' -and $parts[1] -eq 'data')
+    $isRuntimeData = ($parts.Length -ge 2 -and $parts[0] -eq 'backend' -and $parts[1] -in @('data', 'models', '.ocr-wheels'))
     -not $isRuntimeData -and -not ($parts | Where-Object { $skipDirs -contains $_ }) -and $_.Name -notlike '.env*' -and $_.Extension -notin '.pyc', '.log', '.sqlite', '.db'
   } | ForEach-Object {
     $dest = Join-Path $out $_.FullName.Substring($root.Length + 1)
@@ -45,7 +45,7 @@ function Copy-Tree([string]$rel) {
     Copy-Item $_.FullName $dest
   }
 }
-foreach ($rel in 'backend', 'frontend', 'scripts', 'docker', 'MO_ORCHESTRIQ.cmd', 'TAT_ORCHESTRIQ.cmd', 'THIRD_PARTY_LICENSES.md', '.vscode/tasks.json', 'docs/HUONG_DAN_CHAY_DU_AN.md', 'docs/HUONG_DAN_SU_DUNG.md', 'docs/C1SE27_INTEGRATION_VI.md', 'README.md') {
+foreach ($rel in 'backend', 'frontend', 'scripts/dev', 'scripts/SETUP_BACKEND.ps1', 'scripts/SETUP_FRONTEND.ps1', 'scripts/setup_ocr_models.py', 'docker/docker-compose.yml', 'docker/docker-compose.server.yml', 'docker/docker-compose.gpu.yml', 'docker/server.env.example', 'docker/install.ps1', 'docker/install.sh', 'MO_ORCHESTRIQ.cmd', 'TAT_ORCHESTRIQ.cmd', 'THIRD_PARTY_LICENSES.md', '.vscode/tasks.json', 'docs/CAI_DAT_MAY_MOI.md', 'docs/HUONG_DAN_CHAY_DU_AN.md', 'docs/HUONG_DAN_SU_DUNG.md', 'docs/C1SE27_INTEGRATION_VI.md', 'README.md') {
   $src = Join-Path $root $rel
   if (Test-Path $src -PathType Leaf) { $dest = Join-Path $out $rel; New-Item -ItemType Directory -Force (Split-Path $dest) | Out-Null; Copy-Item $src $dest } else { Copy-Tree $rel }
 }

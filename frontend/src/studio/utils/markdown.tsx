@@ -90,6 +90,12 @@ export function Markdown({ text, enableCharts = false, onCite }: { text: string;
       );
       continue;
     }
+    if (/^\s*>\s?/.test(line)) {
+      const q: string[] = [];
+      while (i < lines.length && /^\s*>/.test(lines[i])) q.push(lines[i++].replace(/^\s*>\s?/, ''));
+      blocks.push(<blockquote key={k}>{inline(q.join(' '), k, onCite)}</blockquote>);
+      continue;
+    }
     if (/^```/.test(line)) {
       const code: string[] = []; i++;
       while (i < lines.length && !/^```/.test(lines[i])) code.push(lines[i++]);
@@ -98,7 +104,7 @@ export function Markdown({ text, enableCharts = false, onCite }: { text: string;
       continue;
     }
     const para: string[] = [];
-    while (i < lines.length && lines[i].trim() && !/^(#{1,4}\s|\s*\||\s*([-*+]|\d+[.)])\s+|```|\s*-{3,}\s*$)/.test(lines[i])) para.push(lines[i++]);
+    while (i < lines.length && lines[i].trim() && !/^(#{1,4}\s|\s*>|\s*\||\s*([-*+]|\d+[.)])\s+|```|\s*-{3,}\s*$)/.test(lines[i])) para.push(lines[i++]);
     if (!para.length) { para.push(lines[i++]); }
     blocks.push(<p key={k}>{inline(para.join(' '), k, onCite)}</p>);
   }

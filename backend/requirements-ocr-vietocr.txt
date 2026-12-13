@@ -1,0 +1,5 @@
+# Nguồn chính thức: PyPI 0.3.13 khóa phụ thuộc cũ. Cài bằng PYTHONUTF8=1 trên Windows.
+-r requirements.txt
+torch==2.6.0
+torchvision==0.21.0
+vietocr @ https://github.com/pbcquoc/vietocr/archive/ebd1a86d1d26ca65306e97b72779563e76e00dd8.zip

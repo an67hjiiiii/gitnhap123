@@ -32,5 +32,17 @@
 @media (prefers-reduced-motion:no-preference){.ib-spin{animation:ib-spin .8s linear infinite}.st-app[data-motion="full"] .ib-wk button i{transform-origin:50% 100%;animation:ib-grow .7s cubic-bezier(.16,1,.3,1) calc(.1s + var(--i)*50ms) backwards}.st-app[data-motion="full"] .ib-d ol{animation:ib-open .3s cubic-bezier(.16,1,.3,1)}}@keyframes ib-spin{to{rotate:360deg}}@keyframes ib-grow{from{transform:scaleY(0)}}@keyframes ib-open{from{opacity:.2;transform:translateY(-6px)}}
 @media (max-width:1180px){.ib-g{grid-template-columns:minmax(0,1fr)}.ib-r{position:static;order:-1;grid-template-columns:1fr 1fr}.ib-log{grid-column:1/-1}}
 @media (max-width:767px){.ib-top{max-width:100%}.st-app .st-main>main.pg.ib{padding:14px 14px 96px}.ib-r{grid-template-columns:minmax(0,1fr)}.ib-wk{order:3}.ib-c{padding:12px 10px 14px}.ib-tabs{flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none}.st-app main.ib .ib-tabs button{height:44px}.ib-d h2{padding-left:6px}.ib-d>ul::before{left:23px}.ib-d>ul>li{grid-template-columns:40px minmax(0,1fr) auto;gap:4px 12px;padding:10px 4px}.ib-d>ul>li>time{grid-column:2;grid-row:2;text-align:left}.ib-d .lx-tile{grid-column:1;grid-row:1/3}.ib-d>ul>li>div{grid-column:2;grid-row:1}.ib-d strong{grid-column:3;grid-row:1}.ib-d>ul>li>button{grid-column:3;grid-row:1/3}.ib-d li:has(>strong)>button{grid-row:2}.ib-d small.is-f{flex-wrap:wrap}.st-app main.ib .ib-b,.st-app main.ib .ib-pg button{min-height:44px;min-width:44px}.ib-pg{justify-content:center}}
+/* Chuỗi tên tệp có thể dài và không có khoảng trắng: cho phép ô grid co và ngắt ngay trong từ. */
+.ib-r,.ib-todo,.ib-todo li,.ib-todo-copy{min-width:0}
+.ib-todo ul{grid-template-columns:minmax(0,1fr);gap:12px}
+.ib-todo li{grid-template-columns:minmax(0,1fr);gap:14px;padding:16px}
+.st-app main.ib .ib-todo li p{display:block;min-width:0;max-width:100%;overflow:visible;overflow-wrap:anywhere;white-space:normal;line-height:22px}
+.ib-todo-copy{display:grid;gap:6px;width:100%}
+.ib-todo-label{font-size:12px;font-weight:600;line-height:18px;color:#5a6b81}
+.st-app main.ib .ib-todo .ib-todo-name{font-weight:600;color:#0f1b2b}
+.st-app main.ib .ib-todo .ib-todo-detail{font-size:13px;line-height:20px;color:#3d4c60}
+.ib-todo .ib-acts{flex-wrap:wrap;max-width:100%}
+.ib-d>ul>li>div>b,.ib-err>span{overflow-wrap:anywhere}
+@media (min-width:768px) and (max-width:1180px){.ib-r{grid-template-columns:repeat(2,minmax(0,1fr))}}
 .ib-d small.is-f u{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-decoration:none}.ib-d small.is-f>span:not(:has(u)){flex:none}
 @media (max-width:767px){.ib-d strong{justify-self:end;align-self:start}.ib-log{order:4}.ib-d>ul>li.is-warn{align-items:start}}

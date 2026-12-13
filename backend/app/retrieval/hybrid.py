@@ -41,6 +41,10 @@ _PRODUCT_SYNONYM_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\b(xam nhap|bi lo|lo du lieu|ro ri|su co du lieu)\b"), "vi pham quy dinh bao ve du lieu ca nhan thong bao"),
     (re.compile(r"\b(may chu nuoc ngoai|luu tru o nuoc ngoai|cong ty nuoc ngoai)\b"), "chuyen du lieu ca nhan ra nuoc ngoai ho so danh gia tac dong"),
     (re.compile(r"\bgps\b"), "vi tri dich vu dinh vi"),
+    # 09/12: bài báo gọi các "biến thể" là "models"/"approach" ("We propose two models … In one approach, RAG-Sequence …")
+    (re.compile(r"\b(variants?|formulations?)\b"), "propose two models approach"),
+    # 12/12 (demo A3/A4): khách "xin giảm 8%" trong khi quy trình viết "giá đặc biệt", "ưu đãi" → đoạn quy trình xếp hạng 15
+    (re.compile(r"\b(giam gia|xin giam|giam \d+|bot gia|chiet khau|khuyen mai)\b"), "uu dai gia dac biet chiet khau"),
 )
 _DEF_SUBJ_PREFIX = re.compile(r"^(?:theo\s+[^,]+,\s*|trong\s+[^,]+,\s*|cho\s+biet\s+|hay\s+|vui\s+long\s+|ho\s+|van\s+ban\s+|luat\s+|bo\s+luat\s+)+")
 _DEF_SUBJ_SUFFIX = re.compile(r"\s+(?:duoc|nhu|the|nao|la|gi|trong|theo|cua|tai|o)+$")

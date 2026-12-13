@@ -105,11 +105,33 @@ def test_composer_templates_returns_six_standard_plus_custom() -> None:
     assert res.status_code == 200
     data = res.json()
     ids = [t["id"] for t in data["templates"]]
-    assert ids[:6] == ["briefing", "announcement", "comparison", "plan", "report", "compliance"] and ids[-1] == "custom" and len(ids) == 16
+    assert ids[:6] == ["briefing", "announcement", "comparison", "plan", "report", "compliance"] and ids[-1] == "custom" and len(ids) == 17
     assert all(t["group"] and t["layout"] in ("numbered", "letter") for t in data["templates"])
     assert len(data["tones"]) == 3
     specialist_ids = {a["agent_id"] for a in data["specialists"]}
     assert {"integrator", "analyst", "software", "business", "marketing", "hr", "finance", "education"} <= specialist_ids
+
+
+def test_letter_frame_is_not_written_twice() -> None:
+    from app.analysis.composer import strip_letter_frame
+    body = "Em có 6 tháng bán văn phòng phẩm.\n\nEm gửi kèm hồ sơ."
+    assert strip_letter_frame(f"Kính gửi Phòng Kinh doanh, công ty OQ Office,\n\n{body}\n\nTrân trọng,\nNguyễn Minh An") == body
+    assert strip_letter_frame(body) == body
+    assert strip_letter_frame("Kính gửi anh chị,") == "Kính gửi anh chị,"  # không để mục trống
+
+
+def test_letter_keeps_one_pronoun() -> None:
+    from app.analysis.composer import keep_em_pronoun
+    assert keep_em_pronoun("Tôi đã bán hàng, giúp tôi hiểu khách.", "Giới thiệu em theo CV") == "Em đã bán hàng, giúp em hiểu khách."
+    assert keep_em_pronoun("Tôi đã bán hàng.", "Xem lại báo cáo") == "Tôi đã bán hàng."
+
+
+def test_letter_drops_sentence_already_written_in_previous_section() -> None:
+    from app.analysis.composer import drop_repeated_sentences
+    before = "Với kinh nghiệm làm cộng tác viên bán hàng tại cửa hàng văn phòng phẩm trong 6 tháng, em đã tư vấn khách và ghi đơn hàng."
+    keep = "Em xin một buổi phỏng vấn để trao đổi thêm về công việc của phòng Kinh doanh."
+    assert drop_repeated_sentences(f"{before} {keep}", before) == keep
+    assert drop_repeated_sentences(keep, before) == keep
 
 
 def test_composer_outline_assigns_office_pack_agents() -> None:
@@ -402,3 +424,26 @@ def test_composer_auto_sources_skip_replaced_version() -> None:
               ch("moi", "QUYẾT ĐỊNH\nSố: 12/2026/QĐ-MA\nĐiều 1. Nghỉ phép 14 ngày.\nQuyết định này thay thế Quyết định số 05/2024/QĐ-MA.")]
     assert drop_replaced(["moi", "cu"], chunks, "viết thông báo nghỉ phép", "announcement") == ["moi"]
     assert drop_replaced(["moi", "cu"], chunks, "so sánh hai bản", "comparison") == ["moi", "cu"]
+
+
+def test_invented_date_is_rewritten_once_and_only_cleaner_draft_kept(monkeypatch) -> None:
+    calls: list[str] = []
+    original = _ComposerFakeProvider.generate_structured
+
+    async def with_date(self, *, system, user, response_schema, max_output_tokens=800):
+        res = await original(self, system=system, user=user, response_schema=response_schema, max_output_tokens=max_output_tokens)
+        if "content" in (response_schema.get("properties") or {}):
+            calls.append(user)
+            data = json.loads(res.text)
+            data["content"] += " Xin được được trao đổi." if "BẢN NHÁP TRƯỚC" in user else " Áp dụng từ ngày 15/05/2024."
+            res.text = json.dumps(data, ensure_ascii=False)
+        return res
+
+    monkeypatch.setattr(_ComposerFakeProvider, "generate_structured", with_date)
+    res = _make_client().post("/api/studio/composer/generate", json={
+        "title": "Thông báo", "template_id": "announcement", "instruction": "Thông báo phụ cấp", "source_ids": ["src_hr"],
+        "sections": [{"id": "s1", "title": "Quyền lợi", "guidance": "Nêu phụ cấp"}]})
+    done = next(e for e in map(json.loads, res.text.strip().splitlines()) if e["type"] == "section_done")["section"]
+    assert "15/05/2024" not in done["content"] and done["unsupported_identifiers"] == []
+    assert "Xin được trao đổi" in done["content"]
+    assert len(calls) == 2 and "15/05/2024" in calls[1]

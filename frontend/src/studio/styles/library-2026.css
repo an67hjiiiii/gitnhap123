@@ -377,3 +377,21 @@ main.lib .sr{position:absolute;width:1px;height:1px;margin:0;overflow:hidden;cli
 @media (max-width:860px){.pv.has-text{grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1fr) 42%}.pv-text{border-left:0;border-top:1px solid var(--line)}.pv.has-text .pv-nav{left:50%;bottom:calc(42% + 12px)}}
 @media (max-width:639px){.lx-list>li{grid-template-columns:26px minmax(0,1fr) auto}.st-app .mo-box:has(.pv){height:100dvh;border-radius:0}.st-app .mo-box:has(.pv) .mo-head{flex-wrap:wrap;padding:8px 8px 8px 14px}.pv-acts{order:5;width:100%;margin:0}.pv-acts .pv-ask{margin-left:auto}.pv-acts .pv-b{width:44px;height:44px}.pv-view{padding:10px 10px 72px}.pv-view:not(.is-big) img{height:auto;width:100%}}
 .st-app .cx-acts>button{white-space:nowrap}
+/* 10/12: rê chuột từng phần đồng hồ → danh sách tài liệu thuộc phần đó */
+.lx-arc{cursor:pointer;transition:stroke-width .15s}.lx-arc.is-hov{stroke-width:21}
+.lx-gauge-key{display:flex;justify-content:center;gap:6px;flex-wrap:wrap;margin:6px 0 0;padding:0;list-style:none}
+.st-app .lx-gauge-key button{display:inline-flex;align-items:center;gap:6px;min-height:30px;padding:0 10px;border:1px solid var(--x-l,rgba(15,23,42,.1));border-radius:15px;background:var(--x-sf,#fff);color:var(--x-m);font-size:12px;font-weight:600;cursor:pointer}
+.st-app .lx-gauge-key button b{color:var(--x-ink);font-weight:700}
+.st-app .lx-gauge-key button[aria-pressed="true"]{border-color:currentColor;color:var(--x-ink)}
+.lx-gauge-key i{width:8px;height:8px;border-radius:4px}
+.lx-gauge-key .is-ok i{background:#1d66c9}.lx-gauge-key .is-warn i{background:#f2ab3c}.lx-gauge-key .is-bad i{background:#e0525e}
+.lx-gauge-pop{position:absolute;left:50%;top:calc(100% + 6px);z-index:30;width:min(300px,92vw);transform:translateX(-50%);padding:12px 14px;border-radius:14px;background:#0f1b2d;color:#e8eef7;box-shadow:0 14px 34px rgba(15,23,42,.24);font-size:12.5px;line-height:1.45;animation:lx-pop .14s ease-out}
+.lx-gauge-pop>b{display:flex;align-items:center;gap:7px;color:#fff;font-size:13px}
+.lx-gauge-pop>b::before{content:"";width:8px;height:8px;border-radius:4px;background:#4a9bf2}
+.lx-gauge-pop.is-warn>b::before{background:#f2ab3c}.lx-gauge-pop.is-bad>b::before{background:#e0525e}
+.lx-gauge-pop ul{margin:8px 0 0;padding:0;list-style:none;display:grid;gap:6px}
+.lx-gauge-pop li span{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#f1f5f9;font-weight:600}
+.lx-gauge-pop li small,.lx-gauge-more{display:block;color:#9fb0c6;font-size:11.5px}.lx-gauge-more{margin-top:6px}
+@keyframes lx-pop{from{opacity:0;transform:translate(-50%,-4px)}}
+.lx-gauge-wrap{position:relative}
+.lx-gauge-wrap .lx-gauge-pop{left:14px;right:14px;width:auto;transform:none;animation:none}

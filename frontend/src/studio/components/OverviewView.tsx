@@ -1,5 +1,6 @@
 // Tổng quan: số liệu sử dụng thật của tài khoản. Mọi con số lấy từ dữ liệu đã lưu; chưa có thì hiện "Chưa có"/"Chưa đo".
 // Lối bento: cột chính nhiều cỡ ô, cột phải nằm thẳng trên nền. Tài khoản chưa có lượt hỏi nào có màn hình riêng (First, Steps).
+import { Hint, TOKEN_TIP } from './ui/Hint';
 import React, { useEffect, useRef, useState } from 'react';
 import {
   Activity, ArrowRight, Check, ChevronLeft, ChevronRight, ClipboardCheck, Coins, Download, FileText, GitCompareArrows, GraduationCap, MessageSquare, MessageSquareText, Network, Plus, RefreshCw, Save, Scale, Search, ShieldCheck, Sparkles, ThumbsUp, Trash2, TrendingDown, TrendingUp, Upload, UserCog, Wand2, Zap,
@@ -203,15 +204,17 @@ function Segments({ status, total }: { status: Record<string, number>; total: nu
   return <div className="on-sg"><div>{list.filter(x => x.n).map(x => <i key={x.key} style={{ flexGrow: Math.max(x.n, total * .04), background: x.color }} title={`${x.label}: ${x.n} lượt`} />)}</div>
     <ul>{list.map(x => <li key={x.key}><i style={{ background: x.color }} />{x.label}<b>{num(x.n)}</b></li>)}</ul></div>;
 }
-const METRIC = [['runs', 'Lượt'], ['ok', 'Đủ'], ['lat', 'Giây'], ['tok', 'Token']] as const;
+const METRIC = [['runs', 'Lượt'], ['ok', 'Đạt %'], ['lat', 'Giây'], ['tok', 'Token']] as const;
+// 10/12: một dòng giải thích chỉ số đang xem (trước đây nút "Đủ" khó hiểu)
+const METRIC_NOTE: Record<string, string> = { runs: 'Số lượt hỏi theo từng cách', ok: 'Tỷ lệ câu trả lời đủ bằng chứng, có nguồn', lat: 'Thời gian trung bình mỗi lượt', tok: 'Token trung bình mỗi lượt' };
 /** Hai chế độ của ô chat: hai cột bo tròn, đổi chỉ số bằng nút. */
 function Duel({ rows }: { rows: NonNullable<Overview['by_mode']> }) {
   const [k, setK] = useState<(typeof METRIC)[number][0]>('runs');
   const get = (m: string) => { const r = rows.find(x => x.mode === m); return !r?.runs ? (k === 'runs' ? 0 : null) : k === 'runs' ? r.runs : k === 'ok' ? Math.round(r.complete / r.runs * 100) : k === 'lat' ? r.latency_avg_ms : r.tokens_avg; };
   const v = [get('quick'), get('orchestrate')], max = k === 'ok' ? 100 : Math.max(1, ...v.map(x => x ?? 0));
   const f = (x: number | null) => x == null ? 'Chưa đo' : k === 'ok' ? `${x}%` : k === 'lat' ? `${fmtSeconds(x)} s` : num(x);
-  return <section className="on-t on-duel"><header><h2>Hai cách hỏi</h2></header><div className="on-duel-b">{['Hỏi nhanh', 'Điều phối'].map((n, i) => <span key={n}><em key={k}>{f(v[i])}</em><i className={i ? 'is-b' : 'is-a'} style={{ height: 44 + (v[i] ?? 0) / max * 62 }}>{i ? <Sparkles size={17} /> : <Zap size={17} />}</i><small>{n}</small></span>)}</div>
-    <div className="on-mini" style={{ ['--i' as string]: METRIC.findIndex(m => m[0] === k), ['--n' as string]: 4 }} role="group" aria-label="Chỉ số so sánh">{METRIC.map(([id, n]) => <button key={id} type="button" aria-pressed={k === id} onClick={() => setK(id)}>{n}</button>)}</div></section>;
+  return <section className="on-t on-duel"><header><h2>Hai cách hỏi</h2></header><div className="on-duel-b">{['Hỏi nhanh', 'Điều phối'].map((n, i) => <span key={n}><em key={k}>{k === 'tok' ? <Hint tip={TOKEN_TIP}>{f(v[i])}</Hint> : f(v[i])}</em><i className={i ? 'is-b' : 'is-a'} style={{ height: 44 + (v[i] ?? 0) / max * 62 }}>{i ? <Sparkles size={17} /> : <Zap size={17} />}</i><small>{n}</small></span>)}</div>
+    <div className="on-mini" style={{ ['--i' as string]: METRIC.findIndex(m => m[0] === k), ['--n' as string]: 4 }} role="group" aria-label="Chỉ số so sánh">{METRIC.map(([id, n]) => <button key={id} type="button" aria-pressed={k === id} onClick={() => setK(id)}>{n}</button>)}</div><p className="on-duel-note">{METRIC_NOTE[k]}</p></section>;
 }
 /** Cung vạch: phần tô là trung vị so với mốc 95%. */
 function Gauge({ p50, p95 }: { p50: number | null; p95: number | null }) {

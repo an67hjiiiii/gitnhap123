@@ -243,6 +243,20 @@ def _no_shared_words(requirement: str, evidence: str) -> bool:
     return bool(words) and not words & set(re.findall(r"\w+", evidence.lower()))
 
 
+_STATED = re.compile(r"\b(?:ghi rõ|nêu rõ|có ghi|liệt kê)\s+([^.;\n]+)", re.I)
+_STATED_STOP = _REQ_STOP | frozenset("chưa gồm bao việc nào còn chờ xác nhận những đã ghi rõ nêu từng hay hoặc".split())
+
+
+def absent_stated_phrases(requirement: str, document: str) -> tuple[list[str], int]:
+    """(cụm không có chữ nào trong tài liệu, tổng số cụm) của phần "ghi rõ A, B và C" trong tiêu chí.
+    12/12: báo giá không hề có chữ "thuế" hay "Kế toán" mà mô hình vẫn chấm Đạt tiêu chí "ghi rõ chưa gồm thuế…"."""
+    have = set(re.findall(r"\w+", document.lower()))
+    phrases = [x.strip() for m in _STATED.finditer(requirement) for x in re.split(r",|\s+và\s+|\s+hoặc\s+", m.group(1)) if x.strip()]
+    keyed = [(x, {w for w in re.findall(r"\w+", x.lower()) if len(w) > 1} - _STATED_STOP) for x in phrases]
+    keyed = [(x, k) for x, k in keyed if k]
+    return [x for x, k in keyed if not k <= have], len(keyed)
+
+
 async def check_requirement(provider, requirement: Requirement, evidence: list[SourceChunk],
                             required_terms: list[list[str]] | None = None) -> dict:
     """Kết luận một yêu cầu đã được tài liệu thiết kế đáp ứng chưa. Kết luận là gợi ý; người dùng duyệt lại."""
@@ -306,6 +320,14 @@ async def check_requirement(provider, requirement: Requirement, evidence: list[S
         flags.append("no_shared_words")
         obj["note"] = "Đoạn được trích không có từ nào của yêu cầu này; cần người kiểm lại."
         obj["covered_points"] = []
+    if status == "COVERED" and _VI_CHARS.search(evidence_text):
+        absent, total = absent_stated_phrases(requirement.body or requirement.title, " ".join(c.text for c in evidence))
+        if absent:
+            status = "MISSING" if len(absent) == total else "PARTIAL"
+            flags.append("terms_not_in_evidence")
+            missing_points = absent
+            obj["note"] = "Không thấy tài liệu ghi: " + "; ".join(absent) + "."
+            obj["covered_points"] = []
     usage = getattr(response, "usage", None)
     return {
         **result,

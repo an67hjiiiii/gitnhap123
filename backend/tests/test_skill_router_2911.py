@@ -37,3 +37,17 @@ def test_left_to_pipeline(question):
 
 def test_chat_skill_names_match_skills_page():
     assert SKILLS["quiz"][0] == "Tạo câu hỏi ôn tập" and SKILLS["approver"][0] == "Duyệt đơn từ"
+
+
+def test_compose_a_guide_goes_to_orchestration_not_procedure_skill():
+    # 12/12: "soạn bản hướng dẫn … các bước theo thứ tự" là soạn tài liệu nhiều phần, kỹ năng quy trình chỉ trả danh sách bước
+    from app.analysis.skill_router import route_skill
+    assert route_skill("Dựa trên tài liệu công ty, hãy soạn bản hướng dẫn cho thực tập sinh: các bước theo thứ tự và cách tính tiền.", []) is None
+    assert route_skill("Các bước xử lý khiếu nại của khách", [])["skill"] == "procedure"
+
+
+def test_danh_sach_viec_danh_so_khong_gom_vao_mot_ky_nang():
+    from app.analysis.skill_router import route_skill
+    q = "Lập giúp tôi báo giá nháp. Tôi cần ba việc:\n1. Tính tổng tiền hàng.\n2. Đơn này có được miễn phí giao hàng không, vì sao.\n3. Phải xác nhận việc gì."
+    assert route_skill(q, []) is None
+    assert route_skill("Đơn này có được miễn phí giao hàng không", [])["skill"] == "conditions"

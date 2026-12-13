@@ -16,7 +16,11 @@ export const NOT_SUPPORTED = 'Chức năng này chưa có trong backend CAP1.';
 let orgScope: string | null = null;
 export const isOrgId = (ws?: number | string | null): ws is string => typeof ws === 'string' && ws.startsWith('sp_');
 let personalWs: string | null = null;
-export function setOrgScope(ws?: number | string | null) { orgScope = isOrgId(ws) ? ws : null; personalWs = typeof ws === 'string' && ws.startsWith('ws_') ? ws : null; }
+export function setOrgScope(ws?: number | string | null) {
+  const before = orgScope || personalWs;
+  orgScope = isOrgId(ws) ? ws : null; personalWs = typeof ws === 'string' && ws.startsWith('ws_') ? ws : null;
+  if (before !== (orgScope || personalWs)) queueMicrotask(() => window.dispatchEvent(new Event('oq-memory-scope-changed')));
+}
 
 // Đội tác tử mặc định thống nhất: 11 Agent 3D thật (bộ `office` trong backend app/research/registry.py).
 // Giữ export DOMAIN_PACKS để tương thích kiểu dữ liệu cũ của các công cụ nội bộ.
@@ -36,6 +40,9 @@ export function setDomainPack(_p?: string | null) { domainPack = 'office'; }
 // (tệp vào kho cá nhân trước rồi mới được nộp vào tổ chức kèm mức mật).
 const UNSCOPED = /^\/(auth|org)\/|^\/studio\/workspaces|^\/sources\/(file|text|remote)$|^\/integrations\/google-drive|^\/shared-folder/;  // thư mục chung luôn nạp vào kho cá nhân
 function scoped(path: string): string {
+  if (personalWs && /^\/(memories|chat)(\/|\?|$)/.test(path)) {
+    path = `${path}${path.includes('?') ? '&' : '?'}workspace_id=${encodeURIComponent(personalWs)}`;
+  }
   if (!orgScope || UNSCOPED.test(path)) return path;
   return `${path}${path.includes('?') ? '&' : '?'}space_id=${encodeURIComponent(orgScope)}`;
 }
@@ -93,7 +100,17 @@ function viError(detail: string): string {
   const min = detail.match(/^password must be at least (\d+) characters$/);
   if (min) return `Mật khẩu cần ít nhất ${min[1]} ký tự.`;
   // OCR (đợt 10): ảnh chụp, PDF scan cần Tesseract có gói tiếng Việt trên máy chủ
-  if (detail.startsWith('OCR_UNAVAILABLE')) return `Chưa nhận dạng được chữ trong ảnh/bản scan: ${detail.split(': ').slice(1).join(': ')} Quản trị cần cài Tesseract OCR kèm gói tiếng Việt.`;
+  if (detail.startsWith('OCR_UNAVAILABLE')) return 'Bộ OCR đã chọn chưa sẵn sàng. Kiểm tra Tesseract tiếng Việt và mô hình VietOCR trong phần chọn OCR.';
+  if (detail === 'OCR_PAGE_LIMIT') return 'Tài liệu vượt giới hạn 50 trang mỗi lượt OCR. Hãy chia thành các tệp nhỏ hơn.';
+  if (detail === 'OCR_IMAGE_LIMIT') return 'Ảnh vượt giới hạn 25 triệu điểm ảnh. Hãy giảm kích thước ảnh.';
+  if (detail === 'OCR_MULTI_FRAME') return 'Ảnh TIFF có nhiều trang. Hãy chuyển thành PDF scan hoặc tách từng trang để đọc đủ nội dung.';
+  if (detail === 'OCR_INVALID_IMAGE') return 'Ảnh bị hỏng hoặc không đúng định dạng. Hãy chọn lại ảnh PNG, JPG hoặc TIFF.';
+  if (detail === 'OCR_LINE_LIMIT') return 'Trang vượt giới hạn 500 dòng OCR. Hãy chia ảnh thành các phần nhỏ hơn.';
+  if (detail === 'OCR_PAGE_UNREADABLE') return 'Có trang có nội dung nhưng chưa đọc được chữ. Hãy dùng VietOCR cho chữ viết tay hoặc tải bản scan rõ hơn; tài liệu chưa được nhập thiếu trang.';
+  if (detail === 'OCR_LINE_TOO_LONG') return 'Dòng vượt giới hạn nhận dạng VietOCR. Hãy chọn Tesseract để giữ đủ nội dung dòng dài.';
+  if (detail === 'OCR_TIMEOUT') return 'OCR vượt thời gian cho phép. Hãy chia tài liệu thành các phần nhỏ hơn.';
+  if (detail === 'OCR_BUSY') return 'Hai lượt OCR đang xử lý. Vui lòng thử lại sau.';
+  if (detail.startsWith('OCR_REVIEW_')) return detail === 'OCR_REVIEW_PAGES' ? 'Hãy giữ nguyên các mốc [Trang n] để trích dẫn đúng trang.' : 'Phiếu kiểm tra OCR hết hạn hoặc không khớp tệp. Hãy chọn tệp để nhận dạng lại.';
   if (detail.startsWith('OCR_FAILED')) return 'Nhận dạng chữ không thành công. Thử ảnh rõ nét hơn hoặc bản scan có độ phân giải cao hơn.';
   if (detail === 'OCR_NO_TEXT') return 'Không nhận dạng được chữ nào trong ảnh/bản scan.';
   // Nạp tài liệu từ URL / Google Drive: backend trả dạng "MA_LOI: Thông điệp tiếng Việt"
@@ -317,25 +334,21 @@ export async function getDocumentChunks(docId: number | string): Promise<ChunkIn
   }) as unknown as ChunkInfo[];
 }
 
-// Ảnh chụp nhỏ: phóng 2 lần trước khi máy chủ đọc chữ (Tesseract đọc sai dấu ở chữ nhỏ: "chi trước" → "chỉ trước", 21/11).
-// TIFF trình duyệt không giải mã được thì gửi nguyên.
-async function sharpenForOcr(file: File): Promise<File> {
-  if (!/^image\/(png|jpe?g|webp|bmp)$/i.test(file.type)) return file;
-  try {
-    const bmp = await createImageBitmap(file);
-    if (bmp.width >= 1600) return file;
-    const c = document.createElement('canvas'); c.width = bmp.width * 2; c.height = bmp.height * 2;
-    const g = c.getContext('2d')!; g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height); g.imageSmoothingQuality = 'high';
-    g.drawImage(bmp, 0, 0, c.width, c.height);
-    const blob = await new Promise<Blob | null>(ok => c.toBlob(ok, 'image/png'));
-    return blob ? new File([blob], file.name.replace(/\.[^.]+$/, '') + '.png', { type: 'image/png' }) : file;
-  } catch { return file; }
-}
 export const MAX_UPLOAD_MB = 20;  // khớp MAX_DOCUMENT_BYTES ở backend
 export async function uploadDocument(file: File, ws?: WorkspaceId, publish?: { classification: Classification; department_id?: string | null }): Promise<{ filename: string; chunks_created: number; status: string; message: string; source_id?: string }> {
   if (file.size > MAX_UPLOAD_MB * 1_000_000) throw new Error(`Tệp vượt quá ${MAX_UPLOAD_MB} MB.`);
   const form = new FormData();
-  form.append('file', await sharpenForOcr(file));
+  form.append('file', file);
+  if (getOcrEngine()) form.append('ocr_engine', getOcrEngine());
+  if (/\.(pdf|png|jpe?g|tiff?)$/i.test(file.name)) {
+    const preview = await call<OcrPreview>('/ocr-preview', { method: 'POST', body: form });
+    if (preview.engine !== 'text') {
+      const text = await reviewOcr(preview, file, file.name);
+      if (text === null) throw new Error('Đã hủy nhập tệp; chưa lưu tài liệu vào kho.');
+      form.append('ocr_preview_id', preview.preview_id!);
+      form.append('ocr_text', text);
+    }
+  }
   const data = await call<any>('/sources/file', { method: 'POST', body: form });
   // trong không gian tổ chức: nộp ngay với mức mật đã chọn trước khi tải (tài liệu Mật không lộ dù một khoảnh khắc)
   if (data.source_id && isOrgId(ws)) await publishSource(ws, data.source_id, publish ?? { classification: 'DEPARTMENT' });
@@ -385,15 +398,30 @@ async function ocrInBrowser(file: Blob): Promise<string> {
   }
 }
 
+import { reviewOcr, type OcrPreview } from './ocrReview';
+export type OcrEngine = '' | 'tesseract' | 'vietocr';
+// 10/12: bỏ ô chọn bộ đọc chữ; máy chủ luôn tự chọn (Tesseract + nhận bảng kẻ ô). Xóa lựa chọn cũ còn lưu trong tab.
+try { sessionStorage.removeItem('oq-ocr-engine'); } catch { /* bỏ qua */ }
+export function getOcrEngine(): OcrEngine { return ''; }
+export const getOcrStatus = () => call<{ default_engine: string; engines: Record<string, { available: boolean; reason?: string }> }>('/ocr-status');
+
 export async function ocrImage(file: Blob): Promise<string> {
   const form = new FormData();
   form.append('file', file, 'anh-dan.png');
+  const engine = getOcrEngine();
+  if (engine) form.append('ocr_engine', engine);
   try {
-    return (await call<{ text: string }>('/ocr-image', { method: 'POST', body: form })).text;
+    const result = await call<{ text: string; provenance?: { ocr_warnings?: string[]; ocr_pages?: number } }>('/ocr-image', { method: 'POST', body: form });
+    const reviewed = await reviewOcr({ text: result.text, engine: engine || 'tesseract', pages: result.provenance?.ocr_pages || 1, warnings: result.provenance?.ocr_warnings || [] }, file, 'Ảnh đính kèm');
+    if (reviewed === null) throw new Error('Đã hủy đọc ảnh.');
+    return reviewed;
   } catch (err: any) {
     // máy chủ chưa cài / đọc lỗi (thông báo đã dịch ở viError) hoặc backend cũ chưa có /ocr-image: đọc trong trình duyệt
-    if (!/Chưa nhận dạng được chữ|Nhận dạng chữ không thành công|HTTP 404|Not Found/i.test(String(err?.message))) throw err;
-    return ocrInBrowser(file);
+    if (engine || !/Bộ OCR đã chọn chưa sẵn sàng|Nhận dạng chữ không thành công|HTTP 404|Not Found/i.test(String(err?.message))) throw err;
+    const text = await ocrInBrowser(file);
+    const reviewed = await reviewOcr({ text, engine: 'tesseract-browser', pages: 1, warnings: ['Văn bản do trình duyệt nhận dạng. Hãy đối chiếu ảnh gốc.'] }, file, 'Ảnh đính kèm');
+    if (reviewed === null) throw new Error('Đã hủy đọc ảnh.');
+    return reviewed;
   }
 }
 
@@ -596,8 +624,10 @@ export interface UserMemoryItem {
   expires_at: string | null;
   created_at: string | null;
   updated_at: string | null;
+  provenance?: { origin?: string; conversation_id?: string; previous_contents?: string[] };
 }
-export const listMemories = () => call<{ enabled: boolean; scope_id: string | null; items: UserMemoryItem[] }>('/memories');
+export const memoryScopeKey = () => orgScope || personalWs || '';
+export const listMemories = () => call<{ enabled: boolean; scope_id: string | null; scope_name?: string | null; items: UserMemoryItem[] }>('/memories');
 export const createMemory = (body: { content: string; kind?: UserMemoryItem['kind']; scope_type?: 'USER' | 'SPACE'; ttl_days?: number }) =>
   post<UserMemoryItem>('/memories', body);
 export const updateMemory = (id: string, body: { content?: string; status?: 'ACTIVE' | 'DISABLED' }) =>
@@ -609,6 +639,7 @@ export const setMemoryEnabled = (enabled: boolean) =>
 
 // Ô chat sản phẩm: /api/chat/stream gửi từng dòng JSON (bước đang làm, chữ trả lời đang viết) rồi kết quả cuối.
 export type ChatStreamEvent =
+  | { type: 'memory'; status: 'saved' | 'error'; message: string }
   | { type: 'progress'; stage: string; run_id?: string; task_id?: string; domain?: string; classification?: string; mode_requested?: string; route_effective?: string; agents?: string[] }
   | { type: 'answer'; text: string }
   | { type: 'queue'; position: number };
@@ -624,8 +655,21 @@ async function postStream(payload: Record<string, unknown>, onEvent: (e: ChatStr
   }
   const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
   let buf = '';
+  let runId = '';
+  // 10/12: mạng/tunnel cắt luồng giữa chừng thì lượt chạy vẫn chạy xong trên máy chủ: chờ và lấy kết quả theo run_id
+  const recover = async (): Promise<Cap1Run> => {
+    if (runId) {
+      for (let i = 0; i < 60; i++) {
+        await new Promise(r => setTimeout(r, 5000));
+        const run = await call<Cap1Run>(`/runs/${encodeURIComponent(runId)}`).catch(() => null);
+        if (run) return run;
+      }
+    }
+    throw new Error('Kết nối bị ngắt trước khi có câu trả lời. Câu hỏi vẫn được giữ, bạn thử gửi lại nhé.');
+  };
   for (;;) {
-    const { value, done } = await reader.read();
+    let value: string | undefined, done: boolean;
+    try { ({ value, done } = await reader.read()); } catch { return recover(); }
     if (value) buf += value;
     let nl: number;
     while ((nl = buf.indexOf('\n')) >= 0) {
@@ -634,9 +678,11 @@ async function postStream(payload: Record<string, unknown>, onEvent: (e: ChatStr
       const item = JSON.parse(line);
       if (item.type === 'done') return item.run as Cap1Run;
       if (item.type === 'error') throw new Error(viError(typeof item.detail === 'string' ? item.detail : '') || `Lỗi máy chủ (HTTP ${item.status})`);
+      if (item.type === 'ping') continue; // nhịp giữ kết nối của máy chủ
+      if (item.type === 'progress' && item.run_id) runId = item.run_id;
       onEvent(item);
     }
-    if (done) throw new Error('Kết nối bị ngắt trước khi có câu trả lời. Câu hỏi vẫn được giữ, bạn thử gửi lại nhé.');
+    if (done) return recover();
   }
 }
 
@@ -738,10 +784,12 @@ export const consistencyJudge = (a: ConsistencyStatement, b: ConsistencyStatemen
 // ---------------- Đèn báo độ tin cậy, phản hồi
 export type GroundLevel = 'supported' | 'weak' | 'unsupported';
 export interface GroundingResult {
-  sentences: { text: string; level: GroundLevel; score: number; missing_numbers: string[]; chunk_id: string | null; source_name: string | null }[];
+  sentences: { text: string; level: GroundLevel; score: number; missing_numbers: string[]; chunk_id: string | null; source_name: string | null; by?: 'lexical' | 'model' | 'calculation' }[];
   counts: Record<GroundLevel, number>; evidence_chunks: number;
+  model_status?: 'not_needed' | 'completed' | 'timeout' | 'unavailable';
 }
-export const groundRun = (runId: string) => post<GroundingResult>('/studio/grounding', { run_id: runId });
+export const groundRun = (runId: string, signal?: AbortSignal) =>
+  call<GroundingResult>('/studio/grounding', { method: 'POST', body: JSON.stringify({ run_id: runId }), signal });
 export type Rating = -1 | 0 | 1;
 export const sendFeedback = (runId: string, rating: Rating, note = '') => post<{ run_id: string; rating: Rating }>('/studio/feedback', { run_id: runId, rating, note });
 export const listFeedback = () => call<Record<string, { rating: Rating; note: string }>>('/studio/feedback');
@@ -1284,7 +1332,7 @@ export async function streamOfficeWorkSession(
 
 // ---- Trang Soạn thảo AI đa tài liệu (11 Agent thật, NDJSON stream) ----
 export type ComposerTemplateId = 'briefing' | 'announcement' | 'comparison' | 'plan' | 'report' | 'compliance' | 'custom'
-  | 'official_letter' | 'decision' | 'minutes' | 'email' | 'proposal' | 'progress' | 'guide' | 'faq' | 'lesson';
+  | 'official_letter' | 'decision' | 'minutes' | 'email' | 'application' | 'proposal' | 'progress' | 'guide' | 'faq' | 'lesson';
 export type ComposerLayout = 'numbered' | 'letter';
 export type ComposerLength = 'short' | 'standard' | 'long';
 export type ComposerToneId = 'formal' | 'concise' | 'technical';
@@ -1541,3 +1589,6 @@ export async function streamGoogleDriveImport(
   }
   if (buf.trim()) await handleLine(buf.trim());
 }
+
+// ---------------- Phòng đối chứng: kết quả đo đối chứng (chỉ đọc); measured=false khi chưa đo
+export const getDoiChung = <T>(name: 'summary' | 'cases' | 'summary_pilot' | 'cases_pilot') => call<T & { measured: boolean }>(`/studio/doi-chung/${name}`);

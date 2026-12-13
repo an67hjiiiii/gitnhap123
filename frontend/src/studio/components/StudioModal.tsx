@@ -1,4 +1,5 @@
 import React, { useEffect, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
 
 interface StudioModalProps {
@@ -34,7 +35,8 @@ export function StudioModal({ title, subtitle, icon, onClose, footer, toolbar, a
     window.addEventListener('keydown', onKey);
     return () => { window.removeEventListener('keydown', onKey); opener?.focus(); };
   }, []);
-  return (
+  // gắn thẳng vào khung ứng dụng: nằm trong trang thì bị thanh bên đè lên ở màn hình hẹp
+  return createPortal(
     <div className="mo-backdrop" onMouseDown={e => { if (e.target === e.currentTarget) onClose(); }}>
       <div ref={box} className={`mo-box is-${size}`} role="dialog" aria-modal="true" aria-labelledby={labelId} tabIndex={-1}>
         <header className="mo-head">
@@ -46,6 +48,7 @@ export function StudioModal({ title, subtitle, icon, onClose, footer, toolbar, a
         <div className="mo-body">{children}</div>
         {footer && <footer className="mo-foot">{footer}</footer>}
       </div>
-    </div>
+    </div>,
+    document.querySelector('.st-app') ?? document.body,
   );
 }

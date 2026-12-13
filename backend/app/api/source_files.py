@@ -39,6 +39,12 @@ def build_router(*, current_principal: Callable, owner_source_store: Callable, l
             if page != 1:
                 raise HTTPException(404, "page not found")
             data, media = path.read_bytes(), _IMAGE[path.suffix]
+        elif path.suffix in {'.tif', '.tiff'}:
+            from app.ingestion.ocr_review import page_png as tiff_page
+            try:
+                data, media = tiff_page(path.read_bytes(), page), 'image/png'
+            except (ValueError, OSError) as exc:
+                raise HTTPException(404, 'page not found') from exc
         elif (path := source_files.view(source_id)) is not None:
             try:
                 data = cover_png(path, source_files.cover_path(source_id)) if size == "cover" else page_png(path, page)

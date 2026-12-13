@@ -39,3 +39,49 @@
 .st-app .ws-offer{display:inline-flex;align-items:center;gap:10px;min-height:40px;margin:10px 0 4px;padding:0 15px;border:0;border-radius:13px;background:rgba(29,102,201,.08);color:#1d66c9;font:inherit;font-size:13.5px;cursor:pointer}
 .st-app .ws-offer:hover{background:rgba(29,102,201,.15)}.st-app .ws-offer:focus-visible{outline:2px solid #1d66c9;outline-offset:2px}
 .st-app[data-theme="dark"] .ws-offer{color:#8fbcf7}
+
+/* 12/12: khối trích dẫn trong câu trả lời (gợi ý, cảnh báo chưa thấy nguồn) */
+.md blockquote{margin:10px 0 0;padding:8px 12px;border-left:3px solid var(--primary,#1D4ED8);border-radius:0 10px 10px 0;background:rgba(29,78,216,.06);font-size:.94em}
+
+/* 13/12: thanh công cụ dưới câu trả lời chỉ còn biểu tượng; tên hiện khi di chuột hoặc focus bàn phím (lấy từ aria-label) */
+.st-app .ws-msg.is-bot footer{--ic:color-mix(in srgb,var(--accent) 42%,var(--muted));gap:4px}
+.st-app .ws-msg.is-bot footer button[aria-label]{position:relative;justify-content:center;width:38px;height:38px;padding:0;border:0;border-radius:12px;background:transparent;color:var(--ic);transition:background-color .18s,color .18s}
+.st-app .ws-msg.is-bot footer button[aria-label]:hover,.st-app .ws-msg.is-bot footer button[aria-expanded=true]{background:var(--accent-soft);color:var(--accent)}
+.st-app .ws-msg.is-bot footer button[aria-label]:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+.st-app .ws-msg.is-bot footer .af{gap:4px;margin-left:10px;padding:0;border:0}
+.st-app .ws-msg.is-bot footer .af button.is-up{background:var(--ok-soft);color:var(--ok-ink)}
+.st-app .ws-msg.is-bot footer .af button.is-down{background:var(--no-soft);color:var(--no-ink)}
+.st-app .ws-msg.is-bot footer button[aria-label]::after{content:attr(aria-label);position:absolute;bottom:calc(100% + 6px);left:50%;z-index:30;transform:translateX(-50%);padding:5px 10px;border-radius:8px;background:#14233b;color:#fff;font-size:12.5px;font-weight:500;line-height:1.5;white-space:nowrap;pointer-events:none;opacity:0;visibility:hidden;transition:opacity .12s}
+.st-app .ws-msg.is-bot footer .af button::after{left:auto;right:0;transform:none}
+.st-app .ws-msg.is-bot footer button[aria-label]:focus-visible::after{opacity:1;visibility:visible}
+@media (hover:hover){.st-app .ws-msg.is-bot footer button[aria-label]:hover::after{opacity:1;visibility:visible}}
+
+/* "Bước tiếp theo" cùng một kiểu với thanh biểu tượng: không viền, biểu tượng hai lớp */
+.st-app .ws-next{gap:4px;margin-top:4px;padding-top:0;border-top:0}
+.st-app .ws-next>span:first-child{margin-right:6px;font-weight:500}
+.st-app .ws-next button{gap:7px;min-height:38px;padding:5px 12px;border:0;border-radius:12px;background:transparent;font-weight:500;color:var(--text)}
+.st-app .ws-next button>svg{color:color-mix(in srgb,var(--accent) 42%,var(--muted))}
+.st-app .ws-next button:hover:not(:disabled),.st-app .ws-next button[aria-expanded=true]{background:var(--accent-soft);color:var(--accent)}
+.st-app .ws-next button:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+
+/* "Ai làm gì": gấp sẵn một dòng, bấm để mở chuỗi bước */
+.st-app .ws-tlx{margin:6px 0 2px;font-size:13px}
+.st-app .ws-tlx summary{display:flex;align-items:center;gap:8px;width:fit-content;min-height:36px;padding:0 14px 0 11px;border-radius:999px;background:color-mix(in srgb,var(--accent) 5%,transparent);color:var(--muted);cursor:pointer;list-style:none;transition:background-color .2s,color .2s}
+.st-app .ws-tlx summary::-webkit-details-marker{display:none}
+.st-app .ws-tlx summary b{font-weight:500;color:var(--text)}
+.st-app .ws-tlx summary em{font-style:normal;color:var(--no-ink)}
+.st-app .ws-tlx summary svg{flex:none;color:color-mix(in srgb,var(--accent) 42%,var(--muted))}
+.st-app .ws-tlx .ws-tlx-caret{opacity:.7;transition:transform .25s var(--ease,ease)}
+.st-app .ws-tlx[open] .ws-tlx-caret{transform:rotate(180deg)}
+.st-app .ws-tlx summary:hover{background:var(--accent-soft)}
+.st-app .ws-tlx summary:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+@media (prefers-reduced-motion:no-preference){.st-app .ws-tlx[open] .ws-tl{animation:ws-say .3s var(--ease,ease)}}
+.st-app .ws-tlx .ws-tl{margin:8px 0 6px}
+.st-app .ws-tlx .ws-tl button:not(.is-fail){border-color:transparent;background:var(--accent-soft)}
+.st-app .ws-tlx .ws-tl button b{font-weight:600}
+.st-app .ws-tlx .ws-tl button:hover{border-color:var(--accent)}
+@media (max-width:720px){
+  .st-app .ws-msg.is-bot footer{gap:0}
+  .st-app .ws-msg.is-bot footer button[aria-label]{flex:1 1 34px;width:auto;min-width:0;max-width:52px}
+  .st-app .ws-msg.is-bot footer .af{flex:2 1 68px;gap:0;margin-left:0;max-width:104px}
+}

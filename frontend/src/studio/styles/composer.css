@@ -488,3 +488,15 @@
   .cmp-outline-row{grid-template-columns:22px minmax(0,1fr) auto}
   .cmp-outline-row select{grid-column:2 / -1;max-width:none}
 }
+.ocr-choice { display: grid; gap: 5px; padding: 10px 0; min-width: 0; font-size: 12px; }
+.ocr-choice label { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.ocr-choice select { max-width: 100%; border: 1px solid #cbd5e1; border-radius: 7px; background: #fff; color: #24384b; padding: 6px 9px; font: inherit; }
+.ocr-choice small { color: #627181; line-height: 1.5; }
+.ocr-choice select:focus-visible { outline: 2px solid #237a8b; outline-offset: 2px; }
+.ocr-review-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; min-width: 0; }
+.ocr-review-grid section { min-width: 0; max-height: 55vh; overflow: auto; background: #f0f4f8; }
+.ocr-review-grid img { width: 100%; height: auto; display: block; }
+.ocr-review-grid label { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.st-app .mo-box .ocr-review-grid textarea { width: 100%; min-height: 45vh; resize: vertical; font: inherit; font-size: 14px; line-height: 1.7; padding: 12px; border: 1px solid #cbd5e1; border-radius: 8px; }
+.ocr-review-nav { display: flex; justify-content: space-between; align-items: center; padding: 8px; gap: 8px; position: sticky; top: 0; background: #fff; font-size: 12px; }
+@media (max-width: 680px) { .ocr-review-grid { grid-template-columns: 1fr; } .ocr-review-grid section { max-height: 28vh; } .st-app .mo-box .ocr-review-grid textarea { min-height: 25vh; } }

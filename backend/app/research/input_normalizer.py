@@ -114,6 +114,15 @@ _TYPO_FIXES: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\b(gồm|gom|những|nhung|là|la|cần|can|làm|lam|có|co|xem|hỏi|hoi|biết|biet)\s+j\b", re.IGNORECASE), r"\1 gì"),
     (re.compile(r"(^|\b(?:cho|giúp|giup|gửi|gui|bảo|bao)\s+)(?:t|mk)\b"), r"\1tôi"),
     (re.compile(r"\b(cho|xem|tôi|giúp|lấy|đọc|tìm)\s+\1\b", re.IGNORECASE), r"\1"),
+    # 10/12: viết tắt nghiệp vụ hay gặp khi chat; giữ chữ gốc (tài liệu có thể viết tắt y vậy), thêm nghĩa trong ngoặc
+    (re.compile(r"\bLTT\b"), "LTT (lương tối thiểu)"),
+    (re.compile(r"\bLNST\b"), "LNST (lợi nhuận sau thuế)"),
+    (re.compile(r"\bLNTT\b"), "LNTT (lợi nhuận trước thuế)"),
+    (re.compile(r"\bDTT\b"), "DTT (doanh thu thuần)"),
+    (re.compile(r"\bHĐLĐ\b"), "HĐLĐ (hợp đồng lao động)"),
+    (re.compile(r"\b(là|được|có|hết|mất|tốn|lương|giá)\s+bn\b", re.IGNORECASE), r"\1 bao nhiêu"),
+    # "vùng 3" ↔ bảng lương tối thiểu ghi "Vùng III"
+    (re.compile(r"\b([Vv]ùng)\s+([1-4])\b(?![.,]\d)"), lambda m: f"{m.group(1)} {('I', 'II', 'III', 'IV')[int(m.group(2)) - 1]}"),
 )
 
 # Điều người dùng nói rõ là KHÔNG lấy: bỏ khỏi câu truy xuất, nếu không số Điều đó lại kéo đúng đoạn cần tránh về.
@@ -122,6 +131,16 @@ _EXCLUDED_ARTICLE_RE = re.compile(
 
 # Chữ kéo dài cuối từ tiếng Việt: "giúppp" -> "giúp", "nhanhhhh" -> "nhanh"
 _STRETCHED_CHAR_RE = re.compile(r"([a-zà-ỹđ])\1{2,}", re.IGNORECASE)
+_ROMAN_WORD_RE = re.compile(r"^[IVXLCDM]+$|^[ivx]+$")
+
+
+def _collapse_stretched(text: str) -> str:
+    """"nhiềuuuu" → "nhiều", nhưng giữ số La Mã / chữ viết tắt in hoa.
+    09/12: "vùng III" bị thu thành "vùng I" nên Hỏi nhanh trả lương vùng I cho câu hỏi vùng III."""
+    def keep_or_collapse(m: re.Match[str]) -> str:
+        word = re.search(r"[\wÀ-ỹ]*$", text[:m.start()]).group(0) + m.group(0) + re.match(r"[\wÀ-ỹ]*", text[m.end():]).group(0)
+        return m.group(0) if _ROMAN_WORD_RE.match(word) or word.isupper() else m.group(1)
+    return _STRETCHED_CHAR_RE.sub(keep_or_collapse, text)
 _MULTI_PUNCT_RE = re.compile(r"([?!])\1+")
 
 
@@ -271,7 +290,8 @@ def normalize_user_input(raw_text: str, *, has_conversation_context: bool = Fals
             ),
             untrusted_quote_sanitized=sanitized_quote,
         )
-    if _OT_CALC_RE.search(text) and not _SALARY_PRESENT_RE.search(text):
+    # 10/12: lượt trước có thể đã nêu lương ("lương tôi 12 triệu" rồi "làm thêm 5 giờ thì được bao nhiêu"): không hỏi lại
+    if _OT_CALC_RE.search(text) and not _SALARY_PRESENT_RE.search(text) and not has_conversation_context:
         return NormalizedInput(
             raw=raw,
             normalized=text,
@@ -325,7 +345,7 @@ def normalize_user_input(raw_text: str, *, has_conversation_context: bool = Fals
     masked = _PROTECT_PATTERNS.sub(_mask, text)
 
     # 7. Chuẩn hóa chữ kéo dài, dấu câu lặp, lỗi gõ & từ viết tắt đời thường
-    work = _STRETCHED_CHAR_RE.sub(r"\1", masked)
+    work = _collapse_stretched(masked)
     if work != masked:
         changes.append("collapse_stretched_chars")
     work2 = _MULTI_PUNCT_RE.sub(r"\1", work)

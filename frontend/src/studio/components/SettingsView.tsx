@@ -5,6 +5,7 @@ import {
   AuthSessionItem,
   changePassword,
   listMemories,
+  memoryScopeKey,
   listSessions,
   revokeOtherSessions,
   setMemoryEnabled,
@@ -65,17 +66,29 @@ export const SettingsView: React.FC<Props> = ({
   const [memCount, setMemCount] = useState<number | null>(null);
   const [memActiveCount, setMemActiveCount] = useState(0);
   const [memMsg, setMemMsg] = useState('');
+  const [memLoading, setMemLoading] = useState(true);
+  const [memPending, setMemPending] = useState(false);
   useEffect(() => {
     let alive = true;
-    listMemories()
-      .then(r => {
-        if (!alive) return;
-        setMemEnabled(r.enabled);
-        setMemCount(r.items.length);
-        setMemActiveCount(r.items.filter(it => it.status === 'ACTIVE').length);
-      })
-      .catch(() => { if (alive) setMemCount(null); });
-    return () => { alive = false; };
+    let revision = 0;
+    const reload = () => {
+      const ownRevision = ++revision;
+      const scopeKey = memoryScopeKey();
+      setMemLoading(true);
+      void listMemories()
+        .then(r => {
+          if (!alive || ownRevision !== revision || scopeKey !== memoryScopeKey()) return;
+          setMemEnabled(r.enabled);
+          setMemCount(r.items.length);
+          setMemActiveCount(r.items.filter(it => it.status === 'ACTIVE' && (!it.expires_at || new Date(it.expires_at).getTime() > Date.now())).length);
+        })
+        .catch(() => { if (alive && ownRevision === revision) setMemCount(null); })
+        .finally(() => { if (alive && ownRevision === revision) setMemLoading(false); });
+    };
+    reload();
+    window.addEventListener('oq-memory-changed', reload);
+    window.addEventListener('oq-memory-scope-changed', reload);
+    return () => { alive = false; window.removeEventListener('oq-memory-changed', reload); window.removeEventListener('oq-memory-scope-changed', reload); };
   }, [user.username, memoryRev]);
 
   // ---- Cập nhật họ tên hiển thị ----
@@ -287,36 +300,38 @@ export const SettingsView: React.FC<Props> = ({
           </section>
 
           <section className="dz-card set-card">
-            <header><h3><Brain size={16} />Bộ nhớ dài hạn</h3></header>
-            <p>Lưu tùy chọn định dạng, ngôn ngữ và ngữ cảnh công việc qua nhiều cuộc trò chuyện. Tắt chỉ tạm ngưng áp dụng, không xóa mục đã lưu.</p>
+            <header><h3><Brain size={16} />Trí nhớ cá nhân hóa</h3></header>
+            <p>Nhớ cách xưng hô, cách trả lời và những điều đã thống nhất trong từng dự án.</p>
             <label className="set-switch">
               <input
                 type="checkbox"
                 checked={memEnabled}
+                disabled={memLoading || memPending || memCount === null}
                 onChange={e => {
                   const next = e.target.checked;
-                  setMemEnabled(next);
+                  setMemPending(true);
                   setMemMsg('');
                   void setMemoryEnabled(next)
                     .then(() => {
-                      const msg = next ? 'Đã bật bộ nhớ dài hạn.' : 'Đã tạm tắt bộ nhớ dài hạn.';
+                      setMemEnabled(next);
+                      const msg = next ? 'Đã bật cá nhân hóa.' : 'Đã tạm ngừng. Các ghi nhớ vẫn được giữ.';
                       setMemMsg(msg);
-                      studioToast.success('Bộ nhớ dài hạn', msg);
+                      studioToast.success('Trí nhớ cá nhân hóa', msg);
                     })
                     .catch((err: Error) => {
                       setMemEnabled(!next);
                       setMemMsg(err.message);
                       studioToast.error('Không cập nhật được bộ nhớ', err.message);
-                    });
+                    }).finally(() => setMemPending(false));
                 }}
               />
-              <span>{memEnabled ? 'Đang bật bộ nhớ dài hạn' : 'Đang tạm tắt bộ nhớ dài hạn'}</span>
+              <span>{memLoading ? 'Đang tải trạng thái…' : memCount === null ? 'Chưa tải được trạng thái' : memEnabled ? 'Áp dụng ghi nhớ' : 'Đang tạm ngừng'}</span>
             </label>
             <small className="set-note">
-              {memCount === null
+              {memLoading ? 'Đang tải ghi nhớ…' : memCount === null
                 ? 'Không tải được số lượng mục nhớ.'
                 : memCount === 0
-                  ? 'Chưa có mục nhớ nào.'
+                  ? 'Chưa có ghi nhớ. Bắt đầu bằng cách bạn muốn được gọi.'
                   : `Đang lưu ${memCount} mục nhớ (${memActiveCount} đang hoạt động).`}
             </small>
             {memMsg && <p className="set-note">{memMsg}</p>}
@@ -326,7 +341,7 @@ export const SettingsView: React.FC<Props> = ({
                 className="btn btn-ghost is-sm"
                 onClick={() => (onOpenMemory ? onOpenMemory() : window.dispatchEvent(new Event('oq-open-memory')))}
               >
-                <Brain size={14} />Quản lý bộ nhớ
+                <Brain size={14} />Quản lý ghi nhớ
               </button>
             </div>
           </section>

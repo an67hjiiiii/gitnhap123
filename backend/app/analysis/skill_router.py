@@ -65,7 +65,7 @@ SKILLS: dict[str, tuple[str, str, frozenset[str] | None]] = {
 
 # yêu cầu soạn nội dung mới (câu hỏi ôn tập, tóm tắt, văn bản) không phải tra quy định: nhắc tới "quy trình" hay
 # "hợp đồng" trong đó chỉ là chủ đề, nên để pipeline trả lời thay vì ép vào kỹ năng tra cứu
-COMPOSE = r"\b(tao|soan|viet|lap)\b.{0,30}\b(cau hoi|de thi|bai kiem tra|trac nghiem|van ban|email|thu|bao cao|tom tat)\b|\b(trac nghiem|on tap|tom tat|tom luoc)\b"
+COMPOSE = r"\b(tao|soan|viet|lap)\b.{0,30}\b(cau hoi|de thi|bai kiem tra|trac nghiem|van ban|email|thu|bao cao|ban huong dan|tom tat)\b|\b(trac nghiem|on tap|tom tat|tom luoc)\b"
 
 
 # Đợt 8 Văn phòng 3D: câu có từ hai vế hỏi trở lên ("ai duyệt … và được trả bao nhiêu") để bộ điều phối chia việc;
@@ -75,7 +75,8 @@ _ASKS = (r"\bbao nhieu\b", r"\bai\b", r"\bbao lau\b", r"\bthe nao\b", r"\bnhung 
          r"\b(?:hang muc|khoan|muc|co che|loai|truong hop|dieu khoan|bang|kenh|phuong an|cach|tai lieu)\s+(?:[a-z0-9]+\s+){0,2}nao\b")
 
 
-_ENUM_PARTS = re.compile(r"(?:^|\s)(?:\(\s*[1-9]\s*\)|[1-9]\))\s+")
+# 13/12: cả kiểu "1. …" đầu dòng; trước đây báo giá ba việc bị gom vào kỹ năng "Kiểm tra điều kiện" vì việc 2 hỏi "có được … không"
+_ENUM_PARTS = re.compile(r"(?:^|\s)(?:\(\s*[1-9]\s*\)|[1-9]\))\s+|^\s*[1-9]\.\s+", re.M)
 
 
 def is_multi_part(text: str) -> bool:

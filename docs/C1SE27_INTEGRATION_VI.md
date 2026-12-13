@@ -430,3 +430,19 @@ Quyết định thay nhóm (chủ dự án ủy quyền 20/11): khi phải chọ
 - Ảnh dán vào ô chat (Ctrl+V): máy chủ có Tesseract thì đọc ở máy chủ như cũ; chưa có thì tự đọc ngay trong trình duyệt bằng `tesseract.js` 6.0.1 (bộ máy Tesseract dạng WebAssembly). Bộ máy (`tesseract.js-core`) và dữ liệu tiếng Việt `frontend/public/tessdata/vie.traineddata.gz` (3,8 MB, lấy từ Tesseract 5.4) nằm sẵn trong dự án: thành viên chỉ cần `npm install`, không cài thêm, không cần mạng, ảnh không rời máy.
 - Đo 22/11 trên 5 ảnh mẫu (đã phóng 2 lần như ô chat): giống bản máy chủ 89–99% ký tự, phần khác chủ yếu là dấu và bản trình duyệt thường đúng dấu hơn ("rồi hỏi" thay vì "rôi hoi"). Lần đầu khoảng 2,2 giây (nạp bộ máy), các lần sau khoảng 0,7 giây.
 - Giới hạn: tải tài liệu ảnh/PDF scan vào kho vẫn cần Tesseract trên máy chủ (hoặc chạy bằng Docker, ảnh Docker đã có sẵn).
+
+### Văn phòng Agent 3D và bộ Agent "office" (23/11)
+- Trang "Văn phòng Agent" (`frontend/src/studio/office3d/`, three.js 0.187, tải riêng khi mở) dựng 11 nhân vật: Điều phối, Tìm tài liệu, Số liệu, Kiểm định, Tổng hợp và 6 chuyên gia ngành (Phần mềm, Kinh doanh, Marketing, Nhân sự, Tài chính, Giáo dục). Trong ô chat có nút "Xem văn phòng" khi câu hỏi đang qua các Agent và "Văn phòng" để xem lại một lượt đã chạy. Nhân vật thức hoặc ngủ theo sự kiện thật của lượt chạy (`agent_selection`, `task_started`, `synthesis_started`, `review_*`), không diễn kịch bản giả.
+- **Mặc định ô chat Tự động từ 23/11 là bộ `office`** (`research/registry.py`, chủ dự án duyệt sau đo). Quay về bộ `work` (4 tác tử theo loại việc) bằng `PRODUCT_AGENT_PACK=work`. Thực nghiệm A/B/C vẫn dùng bộ Phần mềm, không đổi.
+- Đo tự động (`data/research/office-eval-v1`, `scripts/research/office_eval.py`; đáp án do Claude Code soạn, không phải điểm người chấm): trên 82 câu khóa chưa dùng để sửa, office đúng 72/82 và work 74/82, coi như ngang nhau; office nhanh hơn (trung vị 4,8 so với 5,2 giây ở bộ khóa 2) và ít hơn khoảng 25% token; giao đúng chuyên gia 71/75. Lỗi còn lại chủ yếu do mô hình qwen3:4b (tính nhầm, lẫn tài liệu, câu tiếng Anh trên tài liệu tiếng Việt).
+- Tùy chọn chưa bật mặc định: `PRODUCT_REVIEWER=on` (Kiểm định đối chiếu câu trả lời với tài liệu, thêm khoảng 1,6 giây mỗi câu nhiều ý); `PRODUCT_TASK_PARALLEL=2` kèm Ollama `OLLAMA_NUM_PARALLEL=2` (chạy việc con độc lập song song; trung vị 26,5 xuống 22,5 giây nhưng chưa có ý nghĩa thống kê, n=6, p=0,06).
+
+### Bước điều phối "chọn nguồn tri thức" (23/11, chỉ ô chat Tự động)
+- Trước đây ô chat chỉ trả lời từ tài liệu: không gửi tài liệu thì mọi câu (kể cả "Thủ đô của Úc là gì?") báo "không tìm thấy bằng chứng". Thử 23/11: 0/12 câu phổ thông.
+- Nay Orchestrator chọn nguồn cho từng việc (`research/knowledge_source.py`, sự kiện `knowledge_source_policy` và `knowledge_source`):
+  - **Tài liệu**: câu gắn với tài liệu ("theo nội quy…", nêu tên tài liệu) chỉ được trả lời từ tài liệu; tài liệu không có thì nói rõ là không có, không chuyển sang kiến thức chung.
+  - **Kiến thức chung**: không có tài liệu, hoặc tài liệu không nói tới: Agent trả lời bằng hiểu biết của mô hình, mã gắn nhãn "Kiến thức chung" (hoặc "Tài liệu bạn gửi không có thông tin này. Theo kiến thức chung…"), không có trích dẫn.
+  - **Cả hai**: câu có phần giải thích ("vì sao", "là gì") mà tài liệu không có: phần đó được bổ sung ở đoạn "Kiến thức chung:".
+- Chọn Agent (bộ office): câu không khớp từ khóa ngành nào và điểm so nghĩa thấp hoặc sát nhau thì giao Chuyên viên tổng hợp, không đoán (trước: "Thủ đô của Úc" giao Giáo dục, Nhân sự).
+- Thực nghiệm A/B/C không đi qua bước này, prompt giữ nguyên (`test_knowledge_source.py`).
+- Giới hạn: kiến thức chung là của qwen3:4b, có thể sai (thử 23/11: "hành tinh lớn nhất là Sao Hải Vương", không biết sự kiện mới như sáp nhập tỉnh 2025). Bật chế độ suy nghĩ của Qwen3 không đúng thêm câu nào (5/8 cả hai) mà chậm khoảng 16 lần, nên không bật.

@@ -321,7 +321,7 @@ export const Topbar: React.FC<TopbarProps> = ({
                   <button type="button" aria-pressed={theme === 'dark'} onClick={e => onThemeChange('dark', { x: e.clientX, y: e.clientY })}><Moon size={13} />Tối</button>
                 </span></div>}
               <button role="menuitem" className="pop-item" onClick={() => go('settings')}><Settings2 size={15} />Cài đặt</button>
-              <button role="menuitem" className="pop-item" onClick={() => { setMenu(null); window.dispatchEvent(new Event('oq-open-memory')); }}><Brain size={15} />Bộ nhớ dài hạn</button>
+              <button role="menuitem" className="pop-item" onClick={() => { setMenu(null); window.dispatchEvent(new Event('oq-open-memory')); }}><Brain size={15} />Trí nhớ cá nhân hóa</button>
               {onUserChange && <button role="menuitem" className="pop-item" onClick={() => { setMenu(null); setAvatarOpen(true); }}><ImageUp size={15} />Đổi ảnh đại diện</button>}
               <div className="pop-sep" />
               <Link to="/login" role="menuitem" className="pop-item" onClick={() => setMenu(null)}><UserCheck size={15} />Đổi tài khoản</Link>
@@ -343,7 +343,7 @@ export const Topbar: React.FC<TopbarProps> = ({
                   <button type="button" aria-pressed={theme === 'dark'} onClick={e => onThemeChange('dark', { x: e.clientX, y: e.clientY })}><Moon size={13} />Tối</button>
                 </span></div>}
               <button role="menuitem" className="pop-item" onClick={() => go('settings')}><Settings2 size={15} />Cài đặt</button>
-              <button role="menuitem" className="pop-item" onClick={() => { setMenu(null); window.dispatchEvent(new Event('oq-open-memory')); }}><Brain size={15} />Bộ nhớ dài hạn</button>
+              <button role="menuitem" className="pop-item" onClick={() => { setMenu(null); window.dispatchEvent(new Event('oq-open-memory')); }}><Brain size={15} />Trí nhớ cá nhân hóa</button>
               {onUserChange && <button role="menuitem" className="pop-item" onClick={() => { setMenu(null); setAvatarOpen(true); }}><ImageUp size={15} />Đổi ảnh đại diện</button>}
               <div className="pop-sep" />
               <Link to="/login" role="menuitem" className="pop-item" onClick={() => setMenu(null)}><UserCheck size={15} />Đổi tài khoản</Link>

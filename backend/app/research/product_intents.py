@@ -110,7 +110,21 @@ _IDENTITY_RE = re.compile(
     r"\b(ban la ai|ban la gi|ban ten gi|gioi thieu ve ban|who are you|what are you|introduce yourself)\b"
 )
 _CAPABILITY_RE = re.compile(
-    r"\b(ban lam duoc gi|ban co the giup|ban giup duoc gi|toi co the hoi gi|he thong nay lam duoc gi|what can you do|how can you help)\b"
+    r"\b(ban lam duoc gi|ban co the giup|ban giup duoc gi|toi co the hoi gi|he thong nay lam duoc gi|what can you do|how can you help|"
+    # 10/12: "Bạn có thể làm được những gì", "bạn giúp được những việc gì", "chức năng của bạn"
+    r"ban (?:co the )?lam (?:duoc )?(?:nhung )?(?:gi|viec gi)|ban (?:co the )?giup (?:duoc )?(?:toi |minh )?(?:nhung )?(?:gi|viec gi)|"
+    r"ban co (?:nhung )?(?:chuc nang|tinh nang|kha nang) (?:gi|nao)|(?:chuc nang|kha nang|tinh nang) cua ban)\b"
+)
+# câu hỏi khả năng có thể nhắc "tài liệu" ("làm được gì với tài liệu tôi tải lên"): chỉ dạng hỏi "những gì/chức năng nào",
+# và chặn khi có yêu cầu việc/nội dung thật ("có thể giúp tôi tóm tắt tài liệu X không" phải đi tóm tắt)
+_CAPABILITY_ASK = re.compile(
+    r"\b(ban (?:co the )?lam (?:duoc )?(?:nhung )?(?:gi|viec gi)|ban (?:co the )?giup (?:duoc )?(?:toi |minh )?(?:nhung )?(?:gi|viec gi)|"
+    r"ban co (?:nhung )?(?:chuc nang|tinh nang|kha nang) (?:gi|nao)|(?:chuc nang|kha nang|tinh nang) cua ban|what can you do)\b"
+)
+_CAP_BLOCKERS = re.compile(
+    r"\b(doanh thu|loi nhuan|nghi phep|phu cap|luong|thuong|kpi|bao nhieu|la gi|dieu khoan|muc phat|dieu \d|khoan \d|"
+    r"tom tat|so sanh|phan tich|giai thich|viet|lap|tinh|liet ke|tra cuu|kiem tra|dich|soan|cho (?:toi|minh) biet|"
+    r"revenue|profit|salary|how many|what is|summarize|compare)\b"
 )
 _THANKS_RE = re.compile(
     r"\b(cam on|thank you|thanks|tks|tam biet|hen gap lai|bye|goodbye|merci|au revoir)\b"
@@ -204,6 +218,9 @@ def product_help_response(message: str) -> tuple[str, str] | None:
     for intent, phrases in _INTENT_RESPONSES.items():
         if normalized in phrases:
             return intent, resp_map.get(intent, _RESPONSES[intent])
+    if (len(normalized) <= 140 and _CAPABILITY_ASK.search(normalized) and not _IDENTITY_RE.search(normalized)
+            and not _CAP_BLOCKERS.search(normalized) and _SOCIAL_BLOCKERS.search(normalized)):
+        return "capabilities", resp_map.get("capabilities", _RESPONSES["capabilities"])  # 10/12: "...với tài liệu tôi tải lên"
     # Nhận diện câu xã giao / hỏi danh tính tự nhiên ngắn (<= 110 ký tự, không dính từ khóa nghiệp vụ/tài liệu)
     if len(normalized) <= 110 and not _SOCIAL_BLOCKERS.search(normalized):
         if _IDENTITY_RE.search(normalized):
@@ -245,6 +262,45 @@ _LIB_DIRECT_LIST = re.compile(
 # "liệt kê <X> (có) trong tài liệu": hỏi nội dung bên trong tài liệu
 _LIB_CONTENT_OF = re.compile(r"\b(?:liet ke|danh sach|bao nhieu)\b(?!\s+(?:cac |nhung )?(?:tai lieu|van ban|file|tep|nguon)\b).{1,40}\b(?:co )?trong (?:cac |nhung |hai |ca )?(?:tai lieu|van ban|file|tep|nguon)\b")
 _ENUM_PARTS = re.compile(r"(?:^|\s)(?:\(\s*[1-9]\s*\)|[1-9]\))\s+")
+
+
+# 10/12: "thông tin đó bạn lấy ở tài liệu nào, trang mấy?" hỏi về NGUỒN của câu trả lời trước, không phải hỏi nội dung mới.
+# Cần cả vế hỏi nơi chốn và vế chỉ ngược về câu trả lời trước, để "Tài liệu nào quy định về lương?" vẫn đi truy xuất.
+_SRC_WHERE = re.compile(r"\b(?:tai lieu|van ban|nguon|trang|file|tep|muc|dieu|phan) (?:nao|may|bao nhieu|so may)\b|\b(?:o|tu) dau\b|"
+                        r"\bwhich (?:page|document|source|file)\b|\bwhere did you\b")
+_SRC_BACKREF = re.compile(r"\b(?:thong tin|so lieu|cau tra loi|noi dung|con so|so|y|du lieu) (?:do|nay|tren|vua roi|vua neu|ban vua)\b|"
+                          r"\bban (?:vua )?(?:lay|tim|dung|trich|doc|tham khao|can cu)\b|\b(?:lay|trich|tim) (?:o|tu) (?:dau|tai lieu|trang)\b|"
+                          r"\bnguon (?:cua )?(?:cau tra loi|thong tin|so lieu)\b|\bwhere did you\b|\b(?:that|this) (?:information|answer|number)\b")
+
+
+def is_source_question(message: str) -> bool:
+    t = _normalize_intent_text(message)
+    return bool(t) and len(t) <= 160 and bool(_SRC_WHERE.search(t)) and bool(_SRC_BACKREF.search(t))
+
+
+def source_answer(citations: list[dict]) -> str:
+    """Trả lời "lấy ở đâu" từ đúng các đoạn lượt trước đã trích (tên tài liệu, trang, trích ngắn); không gọi mô hình."""
+    if not citations:
+        return ("Câu trả lời trước không trích đoạn tài liệu nào (có thể là câu chào hỏi, giới thiệu hoặc tài liệu không có thông tin), "
+                "nên không có trang nguồn để chỉ ra.")
+    by_doc: dict[str, list[dict]] = {}
+    for c in citations:
+        by_doc.setdefault(str(c.get("source_name") or "Tài liệu"), []).append(c)
+    lines = ["Thông tin trong câu trả lời trước được lấy từ:", ""]
+    for name, items in by_doc.items():
+        pages = sorted({int(c["page"]) for c in items if c.get("page")})
+        where = f", trang {', '.join(map(str, pages))}" if pages else ""
+        lines.append(f"- **{name}**{where}")
+        for c in items[:3]:
+            text = str(c.get("text") or "")
+            nums = [n for n in c.get("answer_numbers") or () if len(n) >= 3]
+            # dòng chứa đúng con số đã trả lời ("102(VJJ) … 18.560.000"), không phải đầu đoạn
+            hit = next((ln for ln in text.splitlines() if nums and any(n in re.sub(r"\D", "", ln) for n in nums)), "")
+            quote = " ".join((hit or text).split())[:200 if hit else 160]
+            if quote:
+                lines.append(f"  - {'tr. ' + str(c['page']) + ': ' if c.get('page') else ''}«{quote}…»")
+    lines += ["", "Bạn có thể bấm vào nguồn bên dưới để mở đúng đoạn trong tài liệu."]
+    return "\n".join(lines)
 
 
 def is_library_question(message: str) -> bool:

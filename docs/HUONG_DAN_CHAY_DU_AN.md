@@ -1,5 +1,7 @@
 # Hướng dẫn lấy code, cài và chạy (bản tích hợp C1SE.27 vào CAP1)
 
+> **Bản chia sẻ 13/12/2026:** dùng [Cài đặt máy mới](CAI_DAT_MAY_MOI.md) và nhánh `codex/ban-chay-day-du-2026-12-13`. Tài liệu đó bổ sung Node 22, OCR/LibreOffice và cách dựng dữ liệu trống. Các tên nhánh/phiên bản cài đặt ở phần lịch sử bên dưới không thay thế hướng dẫn mới.
+
 Code nằm ở nhánh `tich-hop/studio-c1se27` của repo `an67hjiiiii/gitnhap123`. Nhánh `main` không bị đổi.
 
 ## 1. Cần cài trước (một lần)

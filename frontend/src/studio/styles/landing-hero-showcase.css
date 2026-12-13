@@ -586,7 +586,7 @@
    Hero 02/12: tiêu đề nhấn, khung vòm chất lỏng, khung chat lơ lửng, thẻ vai trò
    ========================================================================== */
 .lp .hs-h1 {
-  font-family: 'Archivo', 'Be Vietnam Pro', system-ui, sans-serif;
+  font-family: 'Archivo Variable', 'Be Vietnam Pro', system-ui, sans-serif;
   font-stretch: 75%;
   font-weight: 900;
   font-size: clamp(42px, 4.85vw, 80px);
@@ -1624,7 +1624,7 @@
 }
 
 .lp .hs-callout-badge b {
-  font-family: 'Archivo', 'Be Vietnam Pro', system-ui, sans-serif;
+  font-family: 'Archivo Variable', 'Be Vietnam Pro', system-ui, sans-serif;
   font-stretch: 75%;
   font-size: 30px;
   color: #fff;
@@ -1705,7 +1705,7 @@
   gap: 26px;
   padding-right: 26px;
   white-space: nowrap;
-  font-family: 'Archivo', 'Be Vietnam Pro', system-ui, sans-serif;
+  font-family: 'Archivo Variable', 'Be Vietnam Pro', system-ui, sans-serif;
   font-stretch: 75%;
   font-size: 23px;
   font-weight: 800;

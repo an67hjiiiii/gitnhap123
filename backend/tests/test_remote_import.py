@@ -232,6 +232,8 @@ def test_remote_endpoint_respects_airgap_flag(monkeypatch: pytest.MonkeyPatch, t
     health = client.get("/api/health")
     assert health.status_code == 200
     assert health.json()["remote_import_enabled"] is False
+    # khách chưa đăng nhập không thấy mã build/cấu hình
+    assert not {"build", "config_hash", "allowed_conditions"} & health.json().keys()
 
     resp = client.post("/api/sources/remote", json={"url": "https://example.com/doc"})
     assert resp.status_code == 403

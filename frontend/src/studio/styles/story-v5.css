@@ -39,7 +39,7 @@
 .sv-num-wrap { display: inline-block; overflow: hidden; line-height: 0.85; }
 .sv-num {
   display: inline-block;
-  font-family: 'Archivo', 'Be Vietnam Pro', sans-serif;
+  font-family: 'Archivo Variable', 'Be Vietnam Pro', sans-serif;
   font-stretch: 75%;
   font-size: clamp(64px, 6vw, 96px);
   font-weight: 900;
@@ -49,7 +49,7 @@
 }
 .sv-tag { padding-bottom: 8px; font-size: 13px; font-weight: 800; letter-spacing: 0.2em; text-transform: uppercase; color: var(--blue); }
 .sv h2 {
-  font-family: 'Archivo', 'Be Vietnam Pro', sans-serif;
+  font-family: 'Archivo Variable', 'Be Vietnam Pro', sans-serif;
   font-stretch: 75%;
   font-size: clamp(40px, 4.3vw, 70px);
   font-weight: 900;

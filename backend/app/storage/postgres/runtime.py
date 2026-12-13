@@ -713,7 +713,7 @@ def page_fields(source: KnowledgeSourceRecord, pages: dict[str, list[int]]) -> d
     meta = source.display_metadata or {}
     kept = source_files.find(source.source_id)
     out = {"page_count": meta.get("page_count"), "page_of": pages.get(source.source_id),
-           "file_kind": None if kept is None else "pdf" if kept.suffix == ".pdf" else "image" if kept.suffix in {".png", ".jpg", ".jpeg"} else "other"}
+           "file_kind": None if kept is None else "pdf" if kept.suffix == ".pdf" else "image" if kept.suffix in {".png", ".jpg", ".jpeg", ".tif", ".tiff"} else "other"}
     if kept is not None and kept.suffix in office_pdf.OFFICE and office_pdf.soffice():
         info = source_files.view_info(source.source_id)
         if info.get("pages"):

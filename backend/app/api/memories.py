@@ -13,6 +13,7 @@ from app.research.long_term_memory import (
     save_memory,
     set_memory_enabled,
     update_memory,
+    resolve_memory_scope,
 )
 
 
@@ -45,15 +46,30 @@ def build_router(*, current_user: Callable, session_factory: Callable) -> APIRou
             raise HTTPException(503, "Bộ nhớ dài hạn yêu cầu APP_STORAGE_BACKEND=postgres.")
         return f
 
+    def _scope(request, user, f):
+        try:
+            return resolve_memory_scope(f, str(user["user_id"]), space_id=user.get("space_id"),
+                                        workspace_id=request.query_params.get("workspace_id"))
+        except LookupError as exc:
+            raise HTTPException(404, "Không tìm thấy dự án.") from exc
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+
+    def _visible(request, user, f, memory_id):
+        scope_id, _ = _scope(request, user, f)
+        if not any(item["memory_id"] == memory_id for item in list_memories(f, str(user["user_id"]), scope_id=scope_id)):
+            raise HTTPException(404, "Không tìm thấy ghi nhớ trong phạm vi này.")
+
     @router.get("")
     def api_list_memories(request: Request):
         user = current_user(request)
         f = _factory()
         uid = str(user["user_id"])
-        space_id = user.get("space_id")
+        space_id, scope_name = _scope(request, user, f)
         return {
             "enabled": is_memory_enabled(f, uid),
             "scope_id": space_id,
+            "scope_name": scope_name,
             "items": list_memories(f, uid, scope_id=space_id, include_disabled=True),
         }
 
@@ -62,9 +78,11 @@ def build_router(*, current_user: Callable, session_factory: Callable) -> APIRou
         user = current_user(request)
         f = _factory()
         uid = str(user["user_id"])
-        space_id = user.get("space_id")
+        space_id, _ = _scope(request, user, f)
+        if body.kind != "preference" and body.scope_type != "SPACE":
+            raise HTTPException(400, "Bối cảnh, quyết định và mốc công việc cần lưu trong dự án hiện tại.")
         if body.scope_type == "SPACE" and not space_id:
-            raise HTTPException(400, "Cần mở một không gian tổ chức để lưu bộ nhớ phạm vi SPACE.")
+            raise HTTPException(400, "Hãy mở dự án hoặc không gian tổ chức cần ghi nhớ.")
         prov = {"origin": "user_manual", "verified": True}
         if body.source_ids:
             prov["source_ids"] = list(body.source_ids)
@@ -86,6 +104,7 @@ def build_router(*, current_user: Callable, session_factory: Callable) -> APIRou
     def api_patch_memory(memory_id: str, body: MemoryPatch, request: Request):
         user = current_user(request)
         f = _factory()
+        _visible(request, user, f, memory_id)
         try:
             return update_memory(f, str(user["user_id"]), memory_id, content=body.content, status=body.status)
         except LookupError as exc:
@@ -97,6 +116,7 @@ def build_router(*, current_user: Callable, session_factory: Callable) -> APIRou
     def api_delete_memory(memory_id: str, request: Request):
         user = current_user(request)
         f = _factory()
+        _visible(request, user, f, memory_id)
         try:
             return delete_memory(f, str(user["user_id"]), memory_id)
         except LookupError as exc:

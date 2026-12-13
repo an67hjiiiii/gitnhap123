@@ -10,7 +10,7 @@ import { Activity, Network, Save, Upload, Layers, Cpu } from 'lucide-react';
 import '../styles/studio-shell.css';
 import { PortalSwitch } from './admin/AdminPortal';
 import { BrandLogo } from './BrandLogo';
-import { Bot, ChevronLeft, ChevronRight, FilePenLine, FileText, FolderOpen, Inbox } from 'lucide-react';
+import { Bot, Scale, ChevronLeft, ChevronRight, FilePenLine, FileText, FolderOpen, Inbox } from 'lucide-react';
 
 export const MODES: Record<ExecutionMode, { key: string; title: string; badge: string; desc: string }> = {
   proposed_adaptive: { key: 'C', title: 'Điều phối đầy đủ', badge: 'Đề xuất', desc: 'Điều kiện C: lập kế hoạch có kiểm tra, chuẩn hóa nhiệm vụ, tối ưu ngữ cảnh.' },
@@ -166,9 +166,11 @@ export const Header: React.FC<SidebarProps> = ({
     { id: 'overview', label: 'Tổng quan', Icon: BarChart3, show: true },
     { id: 'organization', label: 'Tổ chức', Icon: Building2, show: !!user },
     // Nhóm 3: Nghiên cứu C1SE.27
-    { id: 'evaluation', label: 'Phòng đánh giá', Icon: ClipboardCheck, show: showResearch, group: 'Nghiên cứu' },
-    { id: 'benchmarks', label: 'Thực nghiệm', Icon: FlaskConical, show: showResearch },
-    { id: 'rating', label: 'Chấm mù', Icon: EyeOff, show: showResearch },
+    { id: 'doi-chung', label: 'Phòng đối chứng', Icon: Scale, show: showResearch, group: 'Nghiên cứu' },
+    // 09/12: ba trang đánh giá cũ (số liệu 14/11, đối chứng A/B/C tự dựng) cất vào Lưu trữ, chỉ ADMIN thấy
+    { id: 'evaluation', label: 'Phòng đánh giá (cũ)', Icon: ClipboardCheck, show: user?.role === 'admin', group: 'Lưu trữ' },
+    { id: 'benchmarks', label: 'Thực nghiệm (cũ)', Icon: FlaskConical, show: user?.role === 'admin' },
+    { id: 'rating', label: 'Chấm mù (cũ)', Icon: EyeOff, show: user?.role === 'admin' },
   ];
   const go = (id: NavigationTab) => { onTabChange(id); if (isMobileDrawerOpen) onToggleMobileDrawer?.(); };
 

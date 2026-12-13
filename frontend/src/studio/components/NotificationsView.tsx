@@ -17,7 +17,7 @@ const PAGE = 12, GAP = 45 * 60_000; // 45 phút: cùng thao tác liền nhau tro
 const RAW_ID = /^(usr|sp|src|inv|shr|dep|rs|rpt|ws|run|req|conv)_[A-Za-z0-9_-]+$/;
 const FILE = /\.(pdf|docx?|xlsx?|csv|md|txt|sql|png|jpe?g|pptx?)$/i;
 
-type Item = { id: string; kind: 'org' | 'activity'; title: string; sub?: string; go?: NavigationTab; Icon: React.ComponentType<{ size?: number }>; tone: string; at: Date; unread: boolean; bad?: boolean; invite?: string };
+type Item = { id: string; kind: 'org' | 'activity'; title: string; sub?: string; sourceName?: string; conflictCount?: number; go?: NavigationTab; Icon: React.ComponentType<{ size?: number }>; tone: string; at: Date; unread: boolean; bad?: boolean; invite?: string };
 type Row = Item & { more: Item[] };
 type Filter = 'all' | 'unread' | 'org' | 'activity' | 'bad';
 
@@ -74,7 +74,7 @@ export const NotificationsView: React.FC<{ workspaces: Workspace[]; onGo: (tab: 
   useEffect(() => { void load(true); }, []);
 
   const items = useMemo<Item[]>(() => [
-    ...org.map(n => ({ id: n.notification_id, kind: 'org' as const, ...orgKind(n), at: serverDate(n.created_at), unread: !n.read, title: orgNoteText(n, orgTerms(workspaces.find(w => w.id === n.space_id))), invite: n.kind === 'invite' ? n.payload.invite_id : undefined })),
+    ...org.map(n => ({ id: n.notification_id, kind: 'org' as const, ...orgKind(n), at: serverDate(n.created_at), unread: !n.read, title: orgNoteText(n, orgTerms(workspaces.find(w => w.id === n.space_id))), sourceName: n.kind === 'doc_watch' ? n.payload.source_name : undefined, conflictCount: n.kind === 'doc_watch' ? n.payload.conflicts : undefined, invite: n.kind === 'invite' ? n.payload.invite_id : undefined })),
     ...acts.map((a, i) => ({ id: `a${i}-${a.created_at}`, kind: 'activity' as const, Icon: a.status >= 400 ? AlertTriangle : noteIcon(a.action), tone: a.status >= 400 ? 'pink' : toneOf(a.action), at: serverDate(a.created_at), unread: !!seenAt && a.created_at > seenAt, bad: a.status >= 400, title: a.action, sub: a.target && a.target.length > 1 && !RAW_ID.test(a.target) ? a.target : undefined })),
   ].sort((x, y) => y.at.getTime() - x.at.getTime()), [org, acts, workspaces, seenAt]);
 
@@ -128,7 +128,9 @@ export const NotificationsView: React.FC<{ workspaces: Workspace[]; onGo: (tab: 
       </section>
 
       <aside className="ib-r">
-        <section className={`ib-todo${todo.length ? '' : ' is-none'}`}><h2>{todo.length ? 'Cần bạn xử lý' : 'Không có việc nào chờ'}</h2>{todo.length ? <ul>{todo.slice(0, 4).map(i => <li key={i.id}><p>{i.title}</p>{i.invite ? inviteBtns(i) : <button type="button" className="ib-b is-main" onClick={() => onGo(i.go!)}>Kiểm tra</button>}</li>)}</ul> : <p>Lời mời và tài liệu cần kiểm tra sẽ hiện ở đây.</p>}</section>
+        <section className={`ib-todo${todo.length ? '' : ' is-none'}`}><h2>{todo.length ? 'Cần bạn xử lý' : 'Không có việc nào chờ'}</h2>{todo.length ? <ul>{todo.slice(0, 4).map(i => <li key={i.id}>
+          {i.sourceName && i.conflictCount ? <div className="ib-todo-copy"><span className="ib-todo-label">Tài liệu mới</span><p className="ib-todo-name">{i.sourceName}</p><p className="ib-todo-detail">{i.conflictCount} cặp câu có thể mâu thuẫn với tài liệu cũ. Kiểm tra để xác nhận.</p></div> : <p>{i.title}</p>}
+          {i.invite ? inviteBtns(i) : <button type="button" className="ib-b is-main" onClick={() => onGo(i.go!)}>Kiểm tra</button>}</li>)}</ul> : <p>Lời mời và tài liệu cần kiểm tra sẽ hiện ở đây.</p>}</section>
         <section className="ib-wk"><h2>Bảy ngày qua</h2><div>{week.map((w, i) => <button key={w.k} type="button" aria-pressed={day === w.k} disabled={!w.n} onClick={() => { setDay(day === w.k ? null : w.k); setPage(1); }} aria-label={`${dayName(w.d)}: ${w.n} thông báo`} style={{ ['--i' as string]: i }}><em>{w.n || ''}</em><span><i style={{ height: w.n ? `${12 + w.n / peak * 88}%` : 0 }} /></span><small>{i === 6 ? 'Nay' : WD[w.d.getDay()]}</small></button>)}</div></section>
         <button type="button" className="ib-log" onClick={() => onGo('overview')}>Nhật ký đầy đủ<ChevronRight size={18} /></button>
       </aside>

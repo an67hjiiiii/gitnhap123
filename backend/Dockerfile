@@ -11,8 +11,18 @@ RUN apt-get update && apt-get install -y --no-install-recommends libreoffice-wri
 # OCR ảnh và PDF scan (ingestion/ocr.py gọi chương trình tesseract): kèm gói tiếng Việt. Đợt 10, 20/11.
 RUN apt-get update && apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-vie && rm -rf /var/lib/apt/lists/*
 
-COPY requirements.txt .
-RUN python -m pip install --upgrade "pip>=26.2" && pip install -r requirements.txt
+COPY requirements.txt requirements-ocr-vietocr.txt ./
+RUN pip install -r requirements.txt \
+    && pip install torch==2.6.0 torchvision==0.21.0 --index-url https://download.pytorch.org/whl/cpu \
+    && pip install 'https://github.com/pbcquoc/vietocr/archive/ebd1a86d1d26ca65306e97b72779563e76e00dd8.zip'
+
+# Tải khi build để clone sạch không phụ thuộc mô hình/cache trên máy tác giả.
+ADD https://github.com/pbcquoc/vietocr/releases/download/v0.3.2/vgg-seq2seq.pth /opt/ocr/vgg_seq2seq.pth
+ADD https://raw.githubusercontent.com/pbcquoc/vietocr/ebd1a86d1d26ca65306e97b72779563e76e00dd8/config/base.yml /opt/ocr/base.yml
+ADD https://raw.githubusercontent.com/pbcquoc/vietocr/ebd1a86d1d26ca65306e97b72779563e76e00dd8/config/vgg-seq2seq.yml /opt/ocr/vgg-seq2seq.yml
+RUN chmod 644 /opt/ocr/*
+RUN python -c "import hashlib,pathlib; p=pathlib.Path('/opt/ocr'); assert hashlib.sha256((p/'vgg_seq2seq.pth').read_bytes()).hexdigest()=='0921503a41375a0584268e23ef3d414ea478a8fe8777865c7745d38f2d0bc5db', 'Sai SHA model VietOCR'; assert all((p/n).is_file() for n in ['base.yml','vgg-seq2seq.yml']), 'Thieu cau hinh VietOCR'"
+ENV VIETOCR_WEIGHTS=/opt/ocr/vgg_seq2seq.pth OCR_CPU_THREADS=2 OCR_ENGINE=tesseract
 
 COPY alembic.ini .
 COPY migrations ./migrations

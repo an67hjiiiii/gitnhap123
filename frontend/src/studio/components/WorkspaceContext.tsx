@@ -2,8 +2,10 @@
 // (kiểu bảng nguồn của các trợ lý có trích dẫn): mỗi đoạn được dùng là một thẻ có số, tên tài liệu, loại và 2 dòng trích;
 // bấm thẻ mở đoạn đầy đủ (có tô từ khóa, chuyển qua lại giữa các nguồn). Tab "Quá trình" gộp các bước thật thành 4 giai đoạn.
 // Điện thoại: ngăn kéo từ dưới lên (giữ như cũ).
+import { Hint, TOKEN_TIP } from './ui/Hint';
 import { canView, lengthLabel, pageInfo, pageOf, partLabel } from '../utils/pages';
 import { pageUrl } from '../services/api';
+import { durationParts } from '../utils/time';
 import React, { useEffect, useMemo, useState } from 'react';
 import { Check, ChevronDown, ChevronLeft, ChevronRight, Clock, Copy, Cpu, ExternalLink, FolderCog, Play, Plus, Sparkles, Upload, Users, X } from 'lucide-react';
 import { DOC_TYPES, DocValidity, documentValidity, getChunk, SKILL_LIST, SkillKey } from '../services/api';
@@ -366,8 +368,8 @@ export const WorkspaceContext: React.FC<Props> = ({ tab, onTab, docs, chunk, que
               right={live ? <small className="cx-sect-r is-live"><i />Trực tiếp</small>
                 : (run as any)?.mode_requested ? <small className="cx-sect-r">{(run as any).mode_requested === 'quick' ? 'Hỏi nhanh' : 'Điều phối'}</small> : undefined}>
               <dl className="cx-metrics cx-card">
-                <div><dt><Clock size={13} />Thời gian</dt><dd>{live ? <>{live.elapsed}<small>giây</small></> : trace!.ms == null ? <span className="is-na">Chưa đo</span> : <>{(trace!.ms / 1000).toLocaleString('vi-VN', { maximumFractionDigits: 1 })}<small>giây</small></>}</dd></div>
-                <div><dt><Cpu size={13} />Token</dt><dd>{live || trace!.tokens == null ? <span className="is-na">Chưa đo</span> : trace!.tokens.toLocaleString('vi-VN')}</dd></div>
+                <div><dt><Clock size={13} />Thời gian</dt><dd>{live || trace!.ms != null ? durationParts(live ? live.elapsed * 1000 : trace!.ms!).map(([n, u], i) => <React.Fragment key={u}>{i ? ' ' : ''}{n}<small>{u}</small></React.Fragment>) : <span className="is-na">Chưa đo</span>}</dd></div>
+                <div><dt><Hint tip={TOKEN_TIP} side="bottom"><Cpu size={13} />Token</Hint></dt><dd>{live || trace!.tokens == null ? <span className="is-na">Chưa đo</span> : trace!.tokens.toLocaleString('vi-VN')}</dd></div>
                 <div><dt><Users size={13} />Nhiệm vụ</dt><dd>{live ? <span className="is-na">…</span> : trace!.tasks}</dd></div>
               </dl>
               {!live && run && ((run as any).route_effective || (run as any).effective_config?.effective_num_ctx) && <div className="cx-mode-meta">

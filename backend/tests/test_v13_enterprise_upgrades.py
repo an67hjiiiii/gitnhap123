@@ -3,6 +3,7 @@ Decoding Guard, Reasoning-First Schema và Sandboxed PAL Verification/Simulation
 from __future__ import annotations
 
 import asyncio
+import json
 from types import SimpleNamespace
 
 from app.core.answer_checks import (
@@ -74,6 +75,16 @@ def test_same_page_continue_articles_and_multi_aspect_subqueries():
     assert len(sqs) >= 4
     q_aspects = _extract_quick_aspects("Phân biệt 3 kiểu arrival pattern; nêu 4 đầu vào Queueing Model và Schedulability Model")
     assert len(q_aspects) >= 2
+
+
+def test_quick_aspects_add_content_query_without_document_numbers():
+    q = ("Mức lương tối thiểu tháng của vùng I thay đổi như thế nào qua Nghị định 74/2024/NĐ-CP, "
+         "Nghị định 293/2025/NĐ-CP và Nghị định 399/2026/NĐ-CP? Mỗi mức áp dụng từ ngày nào?")
+    aspects = _extract_quick_aspects(q)
+    assert aspects[0] == q and len(aspects) >= 2
+    assert "Mức lương tối thiểu tháng của vùng I" in aspects[1] and "/20" not in aspects[1]
+    assert _extract_quick_aspects("Nghị định 74/2024/NĐ-CP quy định mức lương vùng I là bao nhiêu?") == [
+        "Nghị định 74/2024/NĐ-CP quy định mức lương vùng I là bao nhiêu?"]
 
 
 def test_degeneration_equation_check_and_sandboxed_pal_engine():
@@ -161,3 +172,74 @@ def test_ollama_provider_reasoning_first_and_repeat_penalty_optional():
     assert "reasoning" not in p_old["format"]["properties"]
     assert p_new["options"]["repeat_penalty"] == 1.15
     assert list(p_new["format"]["properties"].keys())[0] == "reasoning"
+
+
+def test_pin_named_document_content_keeps_content_chunk_per_named_document():
+    from app.core.types import SourceChunk
+    from app.research.pipeline import _pin_named_document_content
+
+    def ch(sid, i, text):
+        return SourceChunk(chunk_id=f"{sid}_c{i:04d}", source_id=sid, source_name=sid, text=text, index=i, score=0.0)
+
+    a = [ch("A", 0, "Điều 3. Mức lương tối thiểu tháng vùng I 5.310.000 đồng/tháng"),
+         ch("A", 1, "Hiệu lực từ ngày 01 tháng 01 năm 2026, thay thế Nghị định 74/2024/NĐ-CP")]
+    b = [ch("B", 0, "Điều 3. Mức lương tối thiểu tháng vùng I 4.960.000 đồng/tháng"),
+         ch("B", 1, "Hiệu lực từ ngày 01 tháng 7 năm 2024")]
+    q = "Mức lương tối thiểu tháng vùng I qua Nghị định 74/2024/NĐ-CP và Nghị định 293/2025/NĐ-CP?"
+    trace = {"source_focus": ["A", "B"]}
+    out = _pin_named_document_content(q, [a[1]], a + b, trace, per_source=1)
+    ids = {c.chunk_id for c in out}
+    assert {"A_c0000", "B_c0000"} <= ids and set(trace["source_coverage_pinned"]) == {"A_c0000", "B_c0000"}
+    # một số hiệu: không đổi gì
+    assert _pin_named_document_content("Mức lương theo Nghị định 74/2024/NĐ-CP?", [a[1]], a + b, {"source_focus": ["A", "B"]}) == [a[1]]
+
+
+def test_task_subqueries_add_vietnamese_part_for_english_task_goal():
+    q = ("Trường ký hợp đồng điện tử. (1) Theo Bộ luật Lao động 2019, hợp đồng giao kết qua phương tiện điện tử có giá trị không? "
+         "(2) Hợp đồng lao động phải có những nội dung chủ yếu nào? (3) Dữ liệu sức khỏe có phải dữ liệu nhạy cảm không?")
+    t2 = SimpleNamespace(task_id="T2", goal="Identify essential contents of labor contracts",
+                         evidence_needs=["Bộ luật Lao động 2019 labor contract essential contents"])
+    sqs = _task_subqueries(t2, q, 3)
+    assert sqs[0] == "Hợp đồng lao động phải có những nội dung chủ yếu nào?"
+    assert _task_subqueries(t2, q, 5)[1] == q  # số nhiệm vụ khác số vế: dùng cả câu hỏi
+    t_vi = SimpleNamespace(task_id="T1", goal="Xác định nội dung chủ yếu của hợp đồng lao động", evidence_needs=[])
+    assert q not in _task_subqueries(t_vi, q, 3)
+
+
+def test_clean_removes_internal_task_label():
+    from app.core.answer_checks import clean
+    assert "TASK" not in clean("Theo kết quả từ TASK T1, hợp đồng điện tử có giá trị như văn bản.")
+
+
+def test_short_follow_up_keeps_previous_topic_for_retrieval():
+    from app.research.pipeline import _follow_up_keeps_new_focus
+    assert not _follow_up_keeps_new_focus("Còn công việc khác thì sao?")
+    assert _follow_up_keeps_new_focus("còn làm thêm cuối tuần thì tính hệ số sao?")
+
+
+def test_synth_evidence_includes_source_name_so_document_number_is_not_flagged():
+    from app.core.answer_checks import unsupported_numbers
+    from app.research.pipeline import _evidence_with_source
+    c = SimpleNamespace(text="Mức lương tối thiểu vùng I: 5.310.000 đồng/tháng.", source_name="C06 Nghi dinh 293-2025-ND-CP")
+    answer = "Theo Nghị định 293/2025/NĐ-CP, vùng I là 5.310.000 đồng."
+    assert unsupported_numbers(answer, c.text)  # trước sửa: 293, 2025 bị báo nhầm
+    assert not unsupported_numbers(answer, _evidence_with_source(c))
+    assert _evidence_with_source(SimpleNamespace(text="x", source_name=None)) == "x"
+
+
+def test_pal_prompt_has_no_placeholder_value_and_runs_returned_code():
+    from app.research import worker
+
+    seen = {}
+
+    class P:
+        supports_per_call_output_tokens = True
+
+        async def generate_structured(self, *, system, user, response_schema, max_output_tokens=None, repeat_penalty=None):
+            seen["system"] = system
+            code = "rate = 12000000 / 26 / 8; regular = rate * 1.5 * 10; weekly = rate * 2.0 * 6".replace("; ", chr(10))
+            return SimpleNamespace(text=json.dumps({"code": code}), usage=Usage())
+
+    block, known = asyncio.run(worker._run_pal_verification(P(), "Tính lương làm thêm", "lương 12.000.000, 26 ngày, 8 giờ", "", RunMetrics()))
+    assert '"<' not in seen["system"]  # giá trị mẫu "<...>" làm qwen3:4b trả code rỗng (08/12/2026)
+    assert "865.384,62" in block and "692.307,69" in block

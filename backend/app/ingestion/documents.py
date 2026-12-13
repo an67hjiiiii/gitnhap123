@@ -132,7 +132,7 @@ def extract_document(
     if isinstance(content_type, str) and content_type.strip():
         provenance["declared_content_type"] = content_type.strip().lower()
     if suffix == ".pdf":
-        provenance.update({"page_count": page_count, "page_unit": page_unit, "parser": "pypdf-text-v1", **page_notes})
+        provenance.update({"page_count": page_count, "page_unit": page_unit, "parser": "pypdf-text-v2-tables", **page_notes})
     elif suffix in (".docx", ".xlsx"):
         provenance["parser"] = f"stdlib-ooxml-{suffix.lstrip('.')}-v1"
     elif suffix == ".csv":
@@ -183,6 +183,10 @@ def _extract_pdf_text(data: bytes) -> tuple[str, int, str, dict[str, list[int]]]
             except Exception:
                 is_landscape = False
             raw_pages.append((txt, is_landscape))
+        # bảng số bị pypdf đọc theo cột: dựng lại theo dòng (chỉ tiêu | năm: số), bỏ mục lục lề lặp lại giữa các trang
+        from app.ingestion.pdf_tables import boilerplate_lines, table_aware_page_text
+        bp = boilerplate_lines([t for t, _ in raw_pages])
+        raw_pages = [(table_aware_page_text(reader.pages[i], t, bp), ls) for i, (t, ls) in enumerate(raw_pages)]
     except Exception as exc:
         raise DocumentTypeError("PDF text extraction failed") from exc
 

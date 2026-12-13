@@ -23,7 +23,7 @@ from app.core.secret_audit import log_secret_access
 from app.providers.factory import get_provider
 
 TemplateId = Literal["briefing", "announcement", "comparison", "plan", "report", "compliance", "custom",
-                     "official_letter", "decision", "minutes", "email", "proposal", "progress", "guide", "faq", "lesson"]
+                     "official_letter", "decision", "minutes", "email", "application", "proposal", "progress", "guide", "faq", "lesson"]
 LengthId = Literal["short", "standard", "long"]
 Details = dict[Annotated[str, StringConstraints(max_length=32)], Annotated[str, StringConstraints(max_length=300)]]
 ToneId = Literal["formal", "concise", "technical"]
@@ -308,7 +308,8 @@ def build_router(
                         grounded_complete += 1
                     first_line = (result.get("content") or "").splitlines()[0][:180] if result.get("content") else ""
                     if first_line:
-                        previous_summaries.append(f"{sec.title}: {first_line}")
+                        # thư ngắn, các mục nối liền nhau: đưa cả đoạn trước để mục sau không giới thiệu lại
+                        previous_summaries.append(f"{sec.title}: {result['content'][:2500] if template['layout'] == 'letter' else first_line}")
                     yield _ndjson({
                         "type": "section_done",
                         "index": idx,

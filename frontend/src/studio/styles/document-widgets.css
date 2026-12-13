@@ -97,7 +97,7 @@
   align-items: center;
   gap: 14px;
   min-height: 54px;
-  padding: 0 4px 0 12px;
+  padding: 8px 4px 8px 12px;
   border-radius: 12px;
   transition: background 0.12s;
 }
@@ -115,27 +115,53 @@
 .st-app .lx-list > li.dw-lx-item .lx-row-grid .lx-askr:hover {
   background: #1857ab !important;
 }
-.st-app .lx-hd.has-del {
+.st-app .lx-hd {
   grid-template-columns: 28px minmax(0, 1fr) minmax(0, 178px) 76px 106px;
+  padding-inline: 20px 12px;
+}
+/* Tên co lại trước nhãn phiên bản khi zoom làm vùng nội dung hẹp hơn. */
+.st-app .lx-row-grid .lx-nm {
+  flex-wrap: nowrap;
+  gap: 8px;
+}
+.st-app .lx-row-grid .lx-name {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+.st-app .lx-row-grid .lx-nm > :is(.lib-flag, .lib-cls) {
+  flex: 0 0 auto;
+}
+.st-app .lx-row-grid .lx-nm:has(small:not(:empty)) {
+  flex-wrap: wrap;
+}
+.st-app .lx-row-grid .lx-nm:has(small:not(:empty)) .lx-name {
+  flex-basis: 60%;
 }
 .st-app .lx-act .dw-del-btn {
   width: 34px;
   height: 34px;
 }
 @media (max-width: 1023px) {
-  .st-app .lx-hd.has-del,
+  .st-app .lx-hd,
   .st-app .lx-list > li.dw-lx-item .lx-row-grid {
     grid-template-columns: 28px minmax(0, 1fr) minmax(0, 150px) 76px 106px;
   }
 }
 @media (min-width: 1024px) and (max-width: 1239px) {
-  .st-app .lx-hd.has-del,
+  .st-app .lx-hd,
   .st-app .lx-list > li.dw-lx-item .lx-row-grid {
     grid-template-columns: 28px minmax(0, 1fr) minmax(0, 132px) 106px;
     gap: 10px;
   }
 }
 @media (max-width: 639px) {
+  .st-app .lx-row-grid .lx-nm {
+    flex-wrap: wrap;
+    gap: 4px 8px;
+  }
+  .st-app .lx-row-grid .lx-nm .lx-name {
+    flex-basis: 100%;
+  }
   .st-app .lx-list > li.dw-lx-item .lx-row-grid {
     grid-template-columns: 26px minmax(0, 1fr) auto;
     gap: 0 12px;

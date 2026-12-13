@@ -18,6 +18,7 @@ class ProviderResult:
     request_id: str = ""
     model: str = ""
     num_ctx: int | None = None
+    done_reason: str = ""  # Ollama: "stop" | "length" (cắt vì hết num_predict/num_ctx)
 
 @dataclass
 class SourceChunk:

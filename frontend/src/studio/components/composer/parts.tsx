@@ -18,6 +18,7 @@ export function inferTemplate(text: string): ComposerTemplateId | null {
   const t = text.toLowerCase();
   const rules: [RegExp, ComposerTemplateId][] = [
     [/công văn/, 'official_letter'], [/quyết định/, 'decision'], [/biên bản (?:cuộc )?họp|họp giao ban/, 'minutes'],
+    [/xin (?:việc|(?:vào |đi |được )?thực tập)|ứng tuyển|thư xin/, 'application'],
     [/email|e-mail|thư (?:gửi|mời|điện tử)|viết thư/, 'email'], [/thông báo/, 'announcement'], [/tiến độ|báo cáo (?:tuần|tháng)/, 'progress'],
     [/rà soát|tuân thủ|biên bản/, 'compliance'], [/so sánh|ưu nhược|đối chiếu phương án/, 'comparison'], [/kế hoạch|lộ trình/, 'plan'],
     [/tờ trình|báo cáo/, 'report'], [/đề xuất/, 'proposal'], [/hướng dẫn|quy trình từng bước/, 'guide'], [/hỏi đáp|faq/, 'faq'],

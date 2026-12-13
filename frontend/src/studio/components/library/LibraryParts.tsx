@@ -21,12 +21,17 @@ export const titleOf = (name: string) => name.replace(/\.[a-z0-9]{1,5}$/i, '');
 
 const ARC = 'M 22 122 A 100 100 0 0 1 222 122';
 /** Nửa vòng: phần ổn định, phần cần xem, phần lỗi. Số lấy từ máy chủ; chưa có thì để trống. */
-export function Gauge({ total, warn, bad, state }: { total: number; warn: number; bad: number; state: 'ready' | 'wait' | 'error' }) {
+type GaugeDoc = { name: string; text?: string };
+const GAUGE_LABEL: Record<string, string> = { ok: 'Dùng tốt', warn: 'Nên xem lại', bad: 'Có lỗi' };
+/** 10/12: rê chuột (hoặc focus chú giải) vào từng phần để thấy đúng tài liệu nào thuộc phần đó và vì sao. */
+export function Gauge({ total, warn, bad, state, groups }: { total: number; warn: number; bad: number; state: 'ready' | 'wait' | 'error'; groups?: Record<'ok' | 'warn' | 'bad', GaugeDoc[]> }) {
   const ok = Math.max(0, total - warn - bad);
+  const [hov, setHov] = React.useState<'ok' | 'warn' | 'bad' | null>(null);
+  const shown = hov && groups ? groups[hov] : [];
   const parts = state !== 'ready' || !total ? [] : [{ k: 'ok', n: ok }, { k: 'warn', n: warn }, { k: 'bad', n: bad }].filter(p => p.n);
   const gap = parts.length > 1 ? 7 : 0;
   let at = 0;
-  return <div className="lx-gauge">
+  return <div className="lx-gauge-wrap"><div className="lx-gauge">
     <svg viewBox="0 0 244 136" aria-hidden="true">
       <defs><linearGradient id="lx-ok" x1="0" x2="1"><stop offset="0" stopColor="#1d66c9" /><stop offset=".55" stopColor="#4a9bf2" /><stop offset="1" stopColor="#4ad9c7" /></linearGradient></defs>
       {Array.from({ length: 41 }, (_, i) => { const a = Math.PI * (1 - i / 40), c = Math.cos(a), s = Math.sin(a); return <line key={i} className="lx-tick" x1={122 + 81 * c} y1={122 - 81 * s} x2={122 + (i % 10 ? 77 : 73) * c} y2={122 - (i % 10 ? 77 : 73) * s} />; })}
@@ -34,10 +39,20 @@ export function Gauge({ total, warn, bad, state }: { total: number; warn: number
       {parts.map((p, i) => {
         const left = i ? gap / 2 : 0, right = i < parts.length - 1 ? gap / 2 : 0, len = p.n / total * 100, from = at;
         at += len;
-        return <path key={p.k} d={ARC} pathLength={100} className={`lx-arc is-${p.k}`} style={{ strokeDasharray: `${Math.max(.5, len - left - right)} 200`, strokeDashoffset: -(from + left) }} />;
+        return <path key={p.k} d={ARC} pathLength={100} className={`lx-arc is-${p.k}${hov === p.k ? ' is-hov' : ''}`} style={{ strokeDasharray: `${Math.max(.5, len - left - right)} 200`, strokeDashoffset: -(from + left) }}
+          onPointerEnter={() => setHov(p.k as 'ok')} onPointerLeave={() => setHov(null)} />;
       })}
     </svg>
     <div className="lx-gauge-n"><b>{state === 'ready' ? ok : state === 'error' ? '–' : '…'}</b><small>{total ? `/ ${total} dùng tốt` : 'Chưa có tài liệu'}</small></div>
+    </div>
+    {groups && parts.length > 1 && <ul className="lx-gauge-key" aria-label="Chú giải">{parts.map(p => <li key={p.k}>
+      <button type="button" className={`is-${p.k}`} aria-pressed={hov === p.k} onPointerEnter={() => setHov(p.k as 'ok')} onPointerLeave={() => setHov(null)} onFocus={() => setHov(p.k as 'ok')} onBlur={() => setHov(null)}>
+        <i aria-hidden="true" />{GAUGE_LABEL[p.k]}<b>{p.n}</b></button></li>)}</ul>}
+    {hov && shown.length > 0 && <div className={`lx-gauge-pop is-${hov}`} role="status">
+      <b>{GAUGE_LABEL[hov]} · {shown.length} tài liệu</b>
+      <ul>{shown.slice(0, 6).map((d, i) => <li key={i}><span>{titleOf(d.name)}</span>{d.text && <small>{d.text}</small>}</li>)}</ul>
+      {shown.length > 6 && <small className="lx-gauge-more">và {shown.length - 6} tài liệu khác</small>}
+    </div>}
   </div>;
 }
 

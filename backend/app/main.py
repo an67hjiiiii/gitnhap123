@@ -13,7 +13,7 @@ from sqlalchemy.exc import DataError as _DataError
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from sqlalchemy import text as sql_text
 from sqlalchemy.exc import OperationalError
 from app.core.uploads import read_limited
@@ -28,8 +28,8 @@ from app.ingestion.documents import (
     DOCUMENT_INGESTION_VERSION,
     DocumentTypeError,
     MAX_DOCUMENT_BYTES,
-    extract_document,
 )
+from app.ingestion.document_ocr import extract_document
 from app.providers.ollama import OllamaProvider
 from app.retrieval.candidate_index import CandidateIndex, IndexingError
 from app.retrieval.embeddings import make_embedder
@@ -38,7 +38,7 @@ from typing import Literal
 from app.research.cancellation import request_cancel
 from app.research.checkpoint import load_run_checkpoints, mark_interrupted_runs
 from app.research.learning import load_examples, record_example
-from app.research.long_term_memory import maybe_capture_explicit_memory, retrieve_relevant_memories
+from app.research.long_term_memory import maybe_capture_explicit_memory, retrieve_relevant_memories, resolve_memory_scope
 from app.research.pipeline import ResearchPipeline
 from app.research.progress import bound_emit, ndjson_run
 from app.research.run_queue import QueueFullError, QueueTimeoutError, product_runs
@@ -46,9 +46,14 @@ from app.core.secret_audit import log_secret_access, run_read_source_ids, source
 from app.analysis.watch import notify_findings, watch_findings
 from app.ingestion.shared_folder import list_shared_files, shared_root
 from app.ingestion.remote import RemoteImportError, fetch_remote_document, is_remote_import_enabled
-from app.ingestion.ocr import IMAGE_EXTENSIONS, LANGS, ocr_image, ocr_pdf, ocr_status
+from app.ingestion.ocr import IMAGE_EXTENSIONS, LANGS, OcrResult, resolve_engine, ocr_image, ocr_pdf, ocr_status
+from app.ingestion.ocr_bounded import recognize_image, recognize_pdf
+from app.ingestion import ocr_review
 from app.research.registry import PACKS, product_agent_pack
 from app.research.conversation_context import build_conversation_context
+from app.research.product_intents import is_source_question
+from dataclasses import replace
+import re
 from app.storage import source_files
 from app.storage.run_store import RunStore
 from app.storage.source_store import SourceStore
@@ -171,6 +176,27 @@ def owner_run_store(user: dict, conversation_id: str | None = None):
         )
     root = Path(RUNS_DIR) / "owners" / str(user["user_id"])
     return RunStore(str(root))
+
+def _previous_citations(user: dict, run_id: str) -> tuple[dict, ...]:
+    """Đoạn tài liệu câu trả lời trước đã trích (tên, trang, trích ngắn); đọc qua kho của chính người dùng nên không lộ tài liệu khác."""
+    try:
+        run = owner_run_store(user).get(run_id) or {}
+        store = owner_source_store(user)
+        ids = list(dict.fromkeys(str(c) for r in run.get("task_results") or [] for c in r.get("citations") or []))
+        # 10/12: số trong câu trả lời trước để trích đúng dòng chứa số đó (không phải đầu đoạn)
+        answer_numbers = sorted({re.sub(r"\D", "", n) for n in re.findall(r"\d[\d.,]{2,}\d", str(run.get("answer") or ""))})
+        out = []
+        for cid in ids[:8]:
+            ch = store.chunk(cid)
+            if ch:
+                prov = ch.get("provenance") or {}
+                out.append({"chunk_id": cid, "source_name": ch.get("source_name"), "page": prov.get("page_start"),
+                            "text": re.sub(r"\[Trang \d+\]", " ", str(ch.get("text") or "")), "answer_numbers": answer_numbers})
+        return tuple(out)
+    except Exception:
+        logging.getLogger(__name__).warning("Không đọc được trích dẫn lượt trước", exc_info=True)
+        return ()
+
 
 def owner_pipeline(user: dict, conversation_id: str | None = None) -> ResearchPipeline:
     sources = owner_source_store(user)
@@ -314,20 +340,27 @@ def index():
     return FileResponse(BASE / "app" / "static" / "index.html")
 
 @app.get("/api/health")
-def health():
-    cfg = RuntimeConfig.from_env()
-    return {
+def health(request: Request):
+    public = {
         "ok": True,
         "app": "local-multi-agent-rag",
         "version": "0.2.0-m0",
+        "storage_backend": STORAGE_BACKEND,
+        "remote_import_enabled": is_remote_import_enabled(),
+    }
+    try:
+        current_user(request)
+    except HTTPException:
+        return public  # khách chưa đăng nhập: không lộ mã build, mã cấu hình, điều kiện nghiên cứu
+    cfg = RuntimeConfig.from_env()
+    return {
+        **public,
         "build": os.getenv("GIT_SHA") or "không rõ",
         "implementation_profile": cfg.implementation_profile,
         "allowed_conditions": cfg.allowed_conditions(),
         "default_provider": os.getenv("PROVIDER", "fake"),
         "source_snapshot_id": None if source_store is None else source_store.snapshot_id(),
-        "storage_backend": STORAGE_BACKEND,
         "config_hash": cfg.config_hash(),
-        "remote_import_enabled": is_remote_import_enabled(),
     }
 
 @app.get("/api/ready")
@@ -533,6 +566,9 @@ async def import_file(
     file: UploadFile = File(...),
     classification: str | None = Form(default=None),
     department_id: str | None = Form(default=None),
+    ocr_engine: Literal['tesseract', 'vietocr'] | None = Form(default=None),
+    ocr_preview_id: str | None = Form(default=None),
+    ocr_text: str | None = Form(default=None),
 ):
     user = current_user(request)
     # DS-06: chấp nhận cả query ?space_id= lẫn header X-Org-Space (đường streamOfficeWorkSession)
@@ -547,15 +583,23 @@ async def import_file(
     source_name = file.filename or "upload.txt"
     request.state.audit_target = "(tài liệu tổ chức)" if space_id else source_name
     suffix = os.path.splitext(source_name)[1].lower()
+    if ocr_preview_id or ocr_text is not None:
+        try:
+            reviewed, review_meta = ocr_review.confirm(str(user['user_id']), ocr_preview_id or '', data, ocr_text or '')
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        imported = _keep_original(await asyncio.to_thread(_import_ocr, user, source_name, lambda: reviewed, review_meta=review_meta), source_name, data)
+        return _attach_source_to_space(user, space_id, imported, *space_spec) if (space_id and space_spec) else imported
     if suffix in IMAGE_EXTENSIONS:  # ảnh chụp văn bản: nhận dạng chữ (OCR) rồi mới đọc
-        imported = _keep_original(_import_ocr(user, source_name, lambda: ocr_image(data, suffix)), source_name, data)
+        imported = _keep_original(await asyncio.to_thread(_import_ocr, user, source_name, lambda: recognize_image(data, suffix, engine=ocr_engine)), source_name, data)
         return _attach_source_to_space(user, space_id, imported, *space_spec) if (space_id and space_spec) else imported
     try:
-        document = extract_document(
+        document = await asyncio.to_thread(extract_document,
             data,
             source_name,
             origin="upload",
             content_type=file.content_type,
+            ocr_engine=ocr_engine,
         )
     except DocumentTypeError as exc:
         detail = (
@@ -563,14 +607,17 @@ async def import_file(
             if "no extractable text" in str(exc)
             else "PDF_EXTRACTION_UNAVAILABLE"
         )
-        if detail == "PDF_NO_TEXT" and ocr_status()["available"]:  # PDF scan không có lớp chữ: thử OCR
-            imported = _keep_original(_import_ocr(user, source_name, lambda: ocr_pdf(data)), source_name, data)
+        if detail == "PDF_NO_TEXT":
+            imported = _keep_original(_import_ocr(user, source_name, lambda: recognize_pdf(data, engine=ocr_engine)), source_name, data)
             return _attach_source_to_space(user, space_id, imported, *space_spec) if (space_id and space_spec) else imported
         if source_name.lower().endswith((".docx", ".xlsx")):
             detail = "OFFICE_EXTRACTION_FAILED"
         elif not source_name.lower().endswith(".pdf"):
             detail = "UNSUPPORTED_DOCUMENT_TYPE"
         raise HTTPException(415 if detail != "PDF_NO_TEXT" else 422, detail) from exc
+    except RuntimeError as exc:
+        code = str(exc).split(':', 1)[0]
+        raise HTTPException(422, code if code.startswith('OCR_') else 'OCR_FAILED') from exc
     except UnicodeError as exc:
         raise HTTPException(415, "UTF8_TEXT_REQUIRED") from exc
     except ValueError as exc:
@@ -633,11 +680,11 @@ async def import_remote_source(body: RemoteSourceRequest, request: Request):
     if fetched.kind == "html":
         final_text = fetched.text or ""
     elif suffix in IMAGE_EXTENSIONS:
-        imported = _keep_original(_import_ocr(user, source_name, lambda: ocr_image(fetched.data, suffix)), source_name, fetched.data)
+        imported = _keep_original(await asyncio.to_thread(_import_ocr, user, source_name, lambda: recognize_image(fetched.data, suffix)), source_name, fetched.data)
         return _attach_source_to_space(user, space_id, imported, *space_spec) if (space_id and space_spec) else imported
     else:
         try:
-            document = extract_document(
+            document = await asyncio.to_thread(extract_document,
                 fetched.data,
                 source_name,
                 origin=fetched.origin,
@@ -651,14 +698,17 @@ async def import_remote_source(body: RemoteSourceRequest, request: Request):
                 if "no extractable text" in str(exc)
                 else "PDF_EXTRACTION_UNAVAILABLE"
             )
-            if detail == "PDF_NO_TEXT" and ocr_status()["available"]:
-                imported = _keep_original(_import_ocr(user, source_name, lambda: ocr_pdf(fetched.data)), source_name, fetched.data)
+            if detail == "PDF_NO_TEXT":
+                imported = _keep_original(_import_ocr(user, source_name, lambda: recognize_pdf(fetched.data)), source_name, fetched.data)
                 return _attach_source_to_space(user, space_id, imported, *space_spec) if (space_id and space_spec) else imported
             if source_name.lower().endswith((".docx", ".xlsx")):
                 detail = "OFFICE_EXTRACTION_FAILED"
             elif not source_name.lower().endswith(".pdf"):
                 detail = "UNSUPPORTED_DOCUMENT_TYPE"
             raise HTTPException(415 if detail != "PDF_NO_TEXT" else 422, detail) from exc
+        except RuntimeError as exc:
+            code = str(exc).split(':', 1)[0]
+            raise HTTPException(422, code if code.startswith('OCR_') else 'OCR_FAILED') from exc
         except UnicodeError as exc:
             raise HTTPException(415, "UTF8_TEXT_REQUIRED") from exc
         except ValueError as exc:
@@ -692,20 +742,49 @@ def _keep_original(imported: dict, source_name: str, data: bytes | None) -> dict
     return imported
 
 
-def _import_ocr(user: dict, source_name: str, run_ocr) -> dict:
+def _import_ocr(user: dict, source_name: str, run_ocr, *, review_meta: dict | None = None) -> dict:
     """Nạp văn bản nhận dạng từ ảnh/PDF scan (đợt 10). Thiếu Tesseract thì báo rõ cần cài gì."""
-    status = ocr_status()
-    if not status["available"]:
-        raise HTTPException(422, f"OCR_UNAVAILABLE: {status['reason']}")
     try:
-        text = run_ocr()
+        result = run_ocr()
     except (RuntimeError, OSError, subprocess.TimeoutExpired) as exc:
-        raise HTTPException(422, f"OCR_FAILED: {type(exc).__name__}") from exc
+        code = str(exc).split(':', 1)[0]
+        raise HTTPException(422, code if code.startswith('OCR_') else f'OCR_FAILED: {type(exc).__name__}') from exc
+    if isinstance(result, str):
+        result = OcrResult(result, resolve_engine())
+    text = result.text
     if not text.strip():
         raise HTTPException(422, "OCR_NO_TEXT")
     store = owner_source_store(user)
-    imported = store.import_text(source_name, text, provenance={"origin": "upload", "ocr": "tesseract", "ocr_langs": LANGS})
+    imported = store.import_text(source_name, text, provenance={"origin": "upload", **result.provenance(), **(review_meta or {})})
     return _watch_new_source(user, store, _index_imported_source(user, store, imported))
+
+
+@app.post('/api/ocr-preview')
+async def preview_ocr(request: Request, file: UploadFile = File(...), ocr_engine: Literal['tesseract', 'vietocr'] | None = Form(default=None)):
+    user = current_user(request)
+    data = await read_limited(file, MAX_DOCUMENT_BYTES, 'Tệp vượt quá 20 MB.')
+    suffix = Path(file.filename or '').suffix.lower()
+    if suffix not in IMAGE_EXTENSIONS and suffix != '.pdf':
+        raise HTTPException(415, 'UNSUPPORTED_DOCUMENT_TYPE')
+    try:
+        result = await asyncio.to_thread(recognize_pdf, data, engine=ocr_engine) if suffix == '.pdf' else await asyncio.to_thread(recognize_image, data, suffix, engine=ocr_engine)
+        if not result.text.strip():
+            raise RuntimeError('OCR_NO_TEXT')
+        return ocr_review.create(str(user['user_id']), data, result)
+    except (RuntimeError, OSError, ValueError) as exc:
+        code = str(exc).split(':', 1)[0]
+        raise HTTPException(422, code if code.startswith('OCR_') else 'OCR_FAILED') from exc
+
+
+@app.get('/api/ocr-preview/{preview_id}/pages/{page}')
+async def preview_ocr_page(preview_id: str, page: int, request: Request):
+    user = current_user(request)
+    try:
+        data = ocr_review.original(str(user['user_id']), preview_id)
+        png = await asyncio.to_thread(ocr_review.page_png, data, page)
+        return Response(png, media_type='image/png', headers={'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff'})
+    except (ValueError, RuntimeError, OSError) as exc:
+        raise HTTPException(404, 'Không tìm thấy trang xem trước.') from exc
 
 
 @app.get("/api/ocr-status")  # không đặt dưới /api/sources/ để khỏi trùng /api/sources/{source_id}
@@ -715,20 +794,20 @@ def ocr_status_endpoint(request: Request):
 
 
 @app.post("/api/ocr-image")  # ảnh dán vào ô chat: chỉ đọc chữ để hỏi, không lưu vào kho
-async def ocr_image_endpoint(request: Request, file: UploadFile = File(...)):
+async def ocr_image_endpoint(request: Request, file: UploadFile = File(...), ocr_engine: Literal['tesseract', 'vietocr'] | None = Form(default=None)):
     current_user(request)
     data = await read_limited(file, 10_000_000, "Ảnh vượt quá 10 MB.")
     suffix = os.path.splitext(file.filename or "")[1].lower()
     if suffix not in IMAGE_EXTENSIONS:
         raise HTTPException(415, "UNSUPPORTED_DOCUMENT_TYPE")
-    status = ocr_status()
-    if not status["available"]:
-        raise HTTPException(422, f"OCR_UNAVAILABLE: {status['reason']}")
     try:
-        text = ocr_image(data, suffix)
+        result = await asyncio.to_thread(recognize_image, data, suffix, engine=ocr_engine)
     except (RuntimeError, OSError, subprocess.TimeoutExpired) as exc:
-        raise HTTPException(422, f"OCR_FAILED: {type(exc).__name__}") from exc
-    return {"text": text.strip()}
+        code = str(exc).split(':', 1)[0]
+        raise HTTPException(422, code if code.startswith('OCR_') else f'OCR_FAILED: {type(exc).__name__}') from exc
+    if not result.text.strip():
+        raise HTTPException(422, 'OCR_NO_TEXT')
+    return {"text": result.text.strip(), "provenance": result.provenance()}
 
 
 @app.get("/api/shared-folder")  # không đặt dưới /api/sources/ để khỏi trùng /api/sources/{source_id}
@@ -767,7 +846,7 @@ def shared_folder_sync(request: Request):
             item = _keep_original(store.import_text(document.source_name, document.text, provenance=document.provenance), name, raw)
             _watch_new_source(user, store, _index_imported_source(user, store, item))
             imported.append(name)
-        except (DocumentTypeError, UnicodeError, ValueError, IndexingError) as exc:
+        except (DocumentTypeError, UnicodeError, ValueError, IndexingError, RuntimeError) as exc:
             skipped.append({"name": name, "reason": f"không đọc được ({type(exc).__name__})"})
     return {"imported": imported, "skipped": skipped}
 
@@ -845,6 +924,10 @@ async def _chat(body: ChatRequest, request: Request):
             conversations.get(conversation_id),
             query=body.message.strip(),
         )
+        if body.product_mode and conversation_context.last_run_id and is_source_question(body.message):
+            # 10/12: "lấy ở tài liệu nào, trang mấy?": đọc đúng trích dẫn của câu trả lời trước (cùng hội thoại, cùng chủ sở hữu)
+            conversation_context = replace(conversation_context,
+                                           last_citations=_previous_citations(user, conversation_context.last_run_id))
         selected_source_ids = None if body.source_ids is None else [str(source_id) for source_id in body.source_ids]
         validator = getattr(owner_source_store(user), "validate_source_selection", None)
         if callable(validator) and selected_source_ids is not None:
@@ -861,23 +944,31 @@ async def _chat(body: ChatRequest, request: Request):
                 record_example(factory, str(user["user_id"]), _space(user), body.message.strip(), body.agent, "clarify")
             examples = load_examples(factory, str(user["user_id"]), _space(user))
             try:
-                maybe_capture_explicit_memory(
+                memory_scope, _ = resolve_memory_scope(factory, str(user["user_id"]), space_id=_space(user),
+                                                       workspace_id=request.query_params.get("workspace_id"))
+                saved_memory = maybe_capture_explicit_memory(
                     factory,
                     str(user["user_id"]),
                     message=body.message.strip(),
-                    space_id=_space(user),
+                    space_id=memory_scope,
                     conversation_id=conversation_id,
                 )
+                if saved_memory:
+                    bound_emit()({"type": "memory", "status": "saved", "message": "Đã ghi nhớ: " + saved_memory["content"]})
                 visible_sids = {str(s["source_id"]) for s in owner_source_store(user).list_sources()}
                 picked_ltm, ltm_block = retrieve_relevant_memories(
                     factory,
                     str(user["user_id"]),
                     query=body.message.strip(),
-                    space_id=_space(user),
+                    space_id=memory_scope,
                     visible_source_ids=visible_sids,
                 )
                 ltm_ids = [m["memory_id"] for m in picked_ltm]
+            except (ValueError, LookupError) as exc:
+                bound_emit()({"type": "memory", "status": "error", "message": str(exc)})
+                ltm_ids, ltm_block = [], ""
             except Exception:
+                bound_emit()({"type": "memory", "status": "error", "message": "Trí nhớ cá nhân hóa tạm thời không khả dụng. Câu hỏi vẫn được xử lý."})
                 ltm_ids, ltm_block = [], ""
         run_call = lambda: owner_pipeline(user, conversation_id).run(  # chỉ tạo lượt chạy khi tới lượt
             body.message.strip(),

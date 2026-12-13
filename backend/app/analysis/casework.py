@@ -16,6 +16,7 @@ from app.research.registry import profile
 from .traceability import _decode, _numbers, assign_agent
 
 VERDICTS = ("MET", "NOT_MET", "UNKNOWN")
+_VERDICT_VI = {"NOT_MET": "không đạt", "MET": "đạt", "UNKNOWN": "chưa xác định"}
 MAX_CONDITIONS = 12
 MAX_STEPS = 15
 
@@ -228,8 +229,9 @@ async def check_conditions(provider, question: str, case: str, evidence: list[So
         "properties": {
             "conditions": {"type": "array", "items": {"type": "object", "properties": {
                 "condition": {"type": "string"}, "citation": {"type": "string", "enum": ids},
-                "case_fact": {"type": "string"}, "verdict": {"type": "string", "enum": list(VERDICTS)},
-                "reason": {"type": "string"}}, "required": ["condition", "citation", "case_fact", "verdict", "reason"],
+                # 10/12: reason đứng TRƯỚC verdict: mô hình sinh theo thứ tự trường, lý luận trước rồi mới kết luận (nhãn hết trái lời giải thích)
+                "case_fact": {"type": "string"}, "reason": {"type": "string"},
+                "verdict": {"type": "string", "enum": list(VERDICTS)}}, "required": ["condition", "citation", "case_fact", "reason", "verdict"],
                 "additionalProperties": False}},
             "note": {"type": "string"},
         },
@@ -258,8 +260,11 @@ async def check_conditions(provider, question: str, case: str, evidence: list[So
         ruled = numeric_verdict(c["condition"], case)
         if ruled and ruled != c["verdict"]:  # phép so con số do luật cố định làm, thay nhận định của mô hình
             c["verdict"], c["flags"] = ruled, [*c["flags"], "numeric_rule"]
-            c["reason"] = (c["reason"] + " " if c["reason"] else "") + "(So con số theo luật cố định.)"
+            # 10/12: lời giải thích cũ của mô hình đi với kết luận cũ; giữ lại sẽ trái nhãn mới
+            c["reason"] = f"So con số theo luật cố định: «{c['case_fact']}» so với điều kiện «{c['condition']}»."
     note = _text(obj.get("note"), 500)
+    for code, vi in _VERDICT_VI.items():  # mô hình hay chép nguyên mã kết luận vào câu giải thích cho người đọc
+        note = re.sub(rf"\b{code}\b", vi, note)
     if skipped:
         note = (note + " " if note else "") + "Không áp dụng cho trường hợp này: " + "; ".join(skipped)
     return {**base, **usage, "conditions": conditions, "removed": removed, "overall": overall_verdict(conditions, removed) if conditions else "UNRESOLVED",  # có đoạn quy định mà không trích được điều kiện
@@ -311,6 +316,7 @@ def _grounded_conditions(obj: dict, case: str, evidence: list[SourceChunk]) -> t
             else:
                 item["verdict"] = "UNKNOWN"
                 item["flags"].append("numbers_not_in_source")
+                item["reason"] = "Chưa kết luận: con số của điều kiện không có trong đoạn tài liệu đã đọc."
         source = _rule_text(by_id[item["citation"]].text)
         in_case, in_rule = _coverage(item["condition"], case), _coverage(_rule_text(item["condition"]), source)
         if in_case >= 0.8 and in_case > in_rule:
@@ -320,9 +326,11 @@ def _grounded_conditions(obj: dict, case: str, evidence: list[SourceChunk]) -> t
         if item["verdict"] != "UNKNOWN" and not item["case_fact"]:
             item["verdict"] = "UNKNOWN"
             item["flags"].append("no_case_fact")
+            item["reason"] = "Chưa kết luận: tình huống không nêu dữ kiện cho điều kiện này."
         if item["verdict"] != "UNKNOWN" and _numbers(item["case_fact"]) - case_numbers:
             item["verdict"] = "UNKNOWN"  # dữ kiện mô hình tự thêm, không có trong tình huống
             item["flags"].append("fact_not_in_case")
+            item["reason"] = "Chưa kết luận: dữ kiện mô hình nêu không có trong tình huống."
         conditions.append(item)
         if len(conditions) == MAX_CONDITIONS:
             break

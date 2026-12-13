@@ -39,7 +39,7 @@ class CandidateIndex:
             records = [
                 VectorRecord(
                     id=f"{self.owner_user_id}:{chunk.chunk_id}",
-                    vector=self.embedder.embed(chunk.text),
+                    vector=self._embed_doc(chunk),
                     payload={
                         "owner_user_id": self.owner_user_id,
                         "source_id": chunk.source_id,
@@ -63,6 +63,18 @@ class CandidateIndex:
             "embedding_version": self.embedder.version,
         }
 
+    def _embed_doc(self, chunk) -> tuple[float, ...]:
+        """Đoạn kèm tên tài liệu và tiêu đề mục (khi embedder hỗ trợ tiền tố), để đoạn bảng/đoạn giữa mục vẫn khớp chủ đề."""
+        fn = getattr(self.embedder, "embed_document", None)
+        if not callable(fn):
+            return self.embedder.embed(chunk.text)
+        head = (chunk.provenance or {}).get("section_heading") or ""
+        return fn(chunk.text, " · ".join(x for x in (chunk.source_name, head) if x))
+
+    def _embed_query(self, query: str) -> tuple[float, ...]:
+        fn = getattr(self.embedder, "embed_query", None)
+        return fn(query) if callable(fn) else self.embedder.embed(query)
+
     def candidates(
         self,
         query: str,
@@ -74,7 +86,7 @@ class CandidateIndex:
         scope_reader = getattr(self.source_store, "scope_source_ids", None)
         if not callable(scope_reader):  # kho tệp cũ (không có không gian tổ chức): giữ nguyên hành vi
             return self.vector_store.search(
-                self.embedder.embed(query), limit=limit, owner_user_id=self.owner_user_id, source_ids=selected,
+                self._embed_query(query), limit=limit, owner_user_id=self.owner_user_id, source_ids=selected,
             )
         allowed = scope_reader()
         if selected is not None:
@@ -84,7 +96,7 @@ class CandidateIndex:
         # không gian tổ chức đọc cả tài liệu người khác tải lên nên chỉ lọc theo danh sách được phép
         personal = getattr(self.source_store, "space_id", None) is None
         return self.vector_store.search(
-            self.embedder.embed(query),
+            self._embed_query(query),
             limit=limit,
             owner_user_id=self.owner_user_id if personal else None,
             source_ids=sorted(allowed),

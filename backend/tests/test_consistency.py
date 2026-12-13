@@ -82,3 +82,26 @@ def test_only_numeric_same_scope_conflicts_are_confirmed():
     assert unconfirmed_reason("200 yêu cầu mỗi giây", "100 yêu cầu/giây", "Đỉnh 200 yêu cầu tạo đơn mỗi giây",
                               "Tạo đơn 100 yêu cầu/giây cho mỗi merchant") == "different_scope"
     assert unconfirmed_reason("5 lần", "5 lần", "Khóa sau 5 lần", "Khóa sau 5 lần") == "unverified_values"
+
+
+def test_extract_statements_filters_curly_quotes_http_codes_and_sql():
+    noisy = SourceChunk(
+        "e_c0",
+        "e",
+        "api.md",
+        (
+            '{ \u201camount\u201d: 450000, \u201creason\u201d: \u201cKhach tra lai 1 san pham\u201d }\n'
+            '\u201cpayment_id\u201d: \u201cpay_8f2kQ1x9LmZ0aB7c\u201d,\n'
+            '```\n'
+            'POST /payments · Tạo đơn thanh toán\n'
+            '422 REFUND_EXCEEDS_AMOUNT\n'
+            '```\n'
+            '| 422 | REFUND_EXCEEDS_AMOUNT | Tổng hoàn vượt số đã thanh toán |\n'
+            '| merchant_order_id đã có đơn khác | 409 DUPLICATE_ORDER |\n'
+            '| approved_by | VARCHAR(24) | Người duyệt thuộc vai trò Finance |\n'
+            'Từ 10.000.000 VND trở lên cần Finance duyệt.\n'
+        ),
+        0,
+    )
+    texts = [s.text for s in extract_statements([noisy])]
+    assert texts == ["Từ 10.000.000 VND trở lên cần Finance duyệt."]

@@ -8,7 +8,7 @@ export const NAV_ORDER: NavigationTab[] = [
   // Nhóm 2: Tri thức & Quản lý
   'library', 'documents', 'consistency', 'compare', 'results', 'tasks', 'overview', 'organization',
   // Nhóm 3: Nghiên cứu (Phòng thí nghiệm)
-  'evaluation', 'benchmarks', 'rating',
+  'doi-chung', 'evaluation', 'benchmarks', 'rating',
   // Tiện ích mở từ thanh trên (Thông báo, Hướng dẫn nhanh, Cài đặt)
   'notifications', 'guide', 'settings',
   // Cổng quản trị (dự phòng tương thích)

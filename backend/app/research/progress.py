@@ -64,5 +64,16 @@ async def ndjson_run(run_factory: Callable[[], Awaitable[Any]]) -> AsyncIterator
     task = asyncio.create_task(work())
     _running.add(task)
     task.add_done_callback(_running.discard)
-    while (item := await queue.get()) is not None:
+    while True:
+        try:
+            item = await asyncio.wait_for(queue.get(), timeout=HEARTBEAT_SECONDS)
+        except asyncio.TimeoutError:
+            # 10/12: lượt dài (Điều phối ~160 s) im lặng quá lâu thì proxy/tunnel cắt kết nối: gửi nhịp giữ kết nối
+            yield '{"type":"ping"}\n'
+            continue
+        if item is None:
+            break
         yield json.dumps(item, ensure_ascii=False, default=str) + "\n"
+
+
+HEARTBEAT_SECONDS = 15.0

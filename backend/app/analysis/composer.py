@@ -229,6 +229,17 @@ COMPOSER_TEMPLATES: list[dict[str, Any]] = [
         ],
     },
     {
+        "id": "application", "group": "work", "layout": "letter",
+        "name": "Thư xin việc, thực tập", "short_desc": "Giới thiệu bản thân theo hồ sơ, nêu chỗ phù hợp và xin phỏng vấn.",
+        "docx_kind": "thong_bao", "default_title": "Thư ứng tuyển",
+        "fields": [{"key": "recipient", "label": "Gửi tới", "hint": "Phòng, công ty"}, {"key": "signer", "label": "Người gửi", "hint": "Tên của bạn"}],
+        "sections": [
+            {"title": "Lý do viết thư", "guidance": "Hai đến ba câu: em là ai, học ngành gì, xin vào vị trí nào. Không kể kinh nghiệm hay kỹ năng."},
+            {"title": "Kinh nghiệm và kỹ năng phù hợp", "guidance": "Một đến hai đoạn, kể kinh nghiệm và kỹ năng có trong hồ sơ, nói vì sao hợp với nơi nhận. Không giới thiệu lại tên, trường, ngành. Không xin phỏng vấn ở mục này."},
+            {"title": "Nguyện vọng", "guidance": "Hai đến ba câu: số ngày đi làm mỗi tuần nếu hồ sơ có ghi, xin một buổi phỏng vấn, lời cảm ơn. Không đặt hạn trả lời cho nơi nhận, không tự thêm ngày."},
+        ],
+    },
+    {
         "id": "proposal", "group": "work", "layout": "numbered",
         "name": "Đề xuất", "short_desc": "Vấn đề, giải pháp, chi phí, lợi ích và bước tiếp theo.",
         "docx_kind": "to_trinh", "default_title": "Đề xuất thực hiện",
@@ -805,6 +816,32 @@ def drop_replaced(source_ids: list[str], chunks: list[SourceChunk], text: str, t
     return [s for s in source_ids if s not in old] or source_ids
 
 
+def strip_letter_frame(content: str) -> str:
+    """Thư đã in sẵn lời kính gửi và chữ ký: bỏ phần mô hình viết lại ở đầu và cuối mục."""
+    text = re.sub(r"(?i)\A\s*(?:\**)(?:kính gửi|thân gửi|gửi|dear)\b[^\n]{0,160}(?:\n+|\Z)", "", content)
+    text = re.sub(r"(?i)\n\s*\**(?:trân trọng|kính thư|thân mến)\**\s*[,.!]?[^\n]{0,60}(?:\n[^\n]{0,60}){0,2}\s*\Z", "", text)
+    return text.strip() or content
+
+
+def keep_em_pronoun(content: str, instruction: str) -> str:
+    """Người dùng xưng "em" trong yêu cầu thì cả thư xưng "em", không đoạn "em" đoạn "tôi"."""
+    if not re.search(r"(?i)\bem\b", instruction):
+        return content
+    return re.sub(r"\b([Tt])ôi\b", lambda m: "Em" if m[1] == "T" else "em", content)
+
+
+def drop_repeated_sentences(content: str, previous: str) -> str:
+    """Thư nối liền các mục: bỏ câu gần như chép lại câu đã có ở mục trước."""
+    split = lambda t: [s.strip() for s in re.split(r"(?<=[.!?])\s+", t) if len(s.split()) >= 8]  # noqa: E731
+    words = lambda s: set(re.findall(r"\w+", s.casefold()))  # noqa: E731
+    seen = [words(s) for s in split(previous)]
+    for s in split(content):
+        w = words(s)
+        if any(len(w & old) >= 0.7 * len(w) for old in seen):
+            content = content.replace(s, "", 1)
+    return re.sub(r"[ \t]{2,}", " ", content).strip()
+
+
 def _review_section(
     *,
     section_title: str = "",
@@ -825,6 +862,7 @@ def _review_section(
         allow_grounded_fallback=True,
     )
     cleaned = _split_inline_bullets(_strip_inline_chunk_tags(cleaned))
+    cleaned = re.sub(r"(?i)\b(được|là|của|và|cho|với) \1\b", r"\1", cleaned)  # qwen3:4b hay lặp chữ: "xin được được"
     bad_nums = unsupported_numbers(cleaned, evidence_text)
     bad_ids = unsupported_identifiers(cleaned, evidence_text)
     bad_arts = unsupported_articles(cleaned, evidence_text)
@@ -861,6 +899,7 @@ def _review_section(
         "warnings": warnings,
         "unsupported_numbers": bad_nums[:8],
         "unsupported_articles": bad_arts[:6],
+        "unsupported_identifiers": bad_ids[:6],
         "evidence_chunks": len(evidence),
     }
 
@@ -974,7 +1013,7 @@ async def draft_section(
         f"Bạn là {agent['agent_name']} ({agent['agent_title_vi']}) thuộc đội 11 Agent của OrchestrIQ Studio.\n"
         f"Chuyên môn cốt lõi: {agent['agent_focus']}.\n"
         f"Phong cách biên soạn: {tone['instruction']} {size['rule']}\n"
-        + ("Đây là thư: viết thành đoạn văn liền mạch, không đặt tiêu đề mục.\n" if template["layout"] == "letter" else "")
+        + ("Đây là thư: viết thành đoạn văn liền mạch, không đặt tiêu đề mục. Lời kính gửi và chữ ký đã in sẵn trên giấy nên không viết lại. Không lặp ý đã có ở mục trước.\n" if template["layout"] == "letter" else "")
         +         "QUY TẮC TRUNG THỰC KHOA HỌC BẮT BUỘC:\n"
         "1. Chỉ viết dựa trên các đoạn tài liệu gốc được cung cấp dưới đây. TUYỆT ĐỐI KHÔNG tự bịa số liệu, ngày tháng, tên điều khoản hay tên người.\n"
         "2. Nếu yêu cầu của mục có phần tài liệu không đề cập, hãy ghi rõ phần thiếu đó vào mảng `missing_info`, KHÔNG bịa để lấp chỗ trống.\n"
@@ -1010,7 +1049,22 @@ async def draft_section(
         evidence=evidence,
         extra_text=extra,
     )
+    if made_up := reviewed["unsupported_identifiers"]:  # ngày, mã số mô hình tự đặt: viết lại một lần, chỉ nhận bản sạch hơn
+        again, again_raw, _ms, more = await _generate_json(
+            provider, system=system, schema=_SECTION_SCHEMA, max_tokens=size["tokens"],
+            user=f"{user}\n\nBẢN NHÁP TRƯỚC:\n{reviewed['content']}\n\nBản nháp có chi tiết KHÔNG có trong tài liệu: {', '.join(made_up)}. "
+                 "Viết lại mục này, bỏ hẳn các chi tiết đó, không thay bằng ngày hay số khác.")
+        tokens += more
+        content2, cites2, missing2 = _extract_section_payload(again, again_raw)
+        if content2.strip():
+            second = _review_section(section_title=section_title, content=content2, raw_citations=cites2 or raw_cites,
+                                     missing_info=missing2, evidence=evidence, extra_text=extra)
+            if second["status"] != "NO_EVIDENCE" and len(second["unsupported_identifiers"]) < len(made_up):
+                reviewed = second
     reviewed, extra_tokens = await _llm_review(provider, system, user, reviewed, raw_cites, section_title, evidence, extra)
+    if template["layout"] == "letter":
+        body = keep_em_pronoun(strip_letter_frame(reviewed["content"]), instruction)
+        reviewed["content"] = drop_repeated_sentences(body, "\n".join(previous_summaries or [])) or body
     tokens += extra_tokens
 
     return (

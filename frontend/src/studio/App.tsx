@@ -1,4 +1,5 @@
 import { motionAllowed } from './utils/motion';
+import { OcrReviewHost } from './components/OcrReviewHost';
 import { flushSync } from 'react-dom';
 import { percent } from './utils/measurement';
 import { safeNext, searchForTab, tabFromSearch } from './utils/tabUrl';
@@ -14,7 +15,7 @@ import gsap from 'gsap';
 import { Bell, BookOpen, Bot, Brain, FilePenLine, FolderOpen, Inbox, Users, BarChart3, ClipboardCheck, Shield, EyeOff, FileSearch, FlaskConical, GitCompareArrows, MessageSquarePlus, MessagesSquare, Sparkles } from 'lucide-react';
 import React, { useState, useEffect, useRef, lazy, Suspense } from 'react';
 import { Routes, Route, Navigate, Link, useLocation, useNavigate } from 'react-router-dom';
-import { Wrench } from 'lucide-react';
+import { Scale, Wrench } from 'lucide-react';
 import { PageBoundary } from '../PageBoundary';
 import type { SavedReport } from './services/api';
 import { REPORT_TOOL, setPendingReport } from './utils/pendingReport';
@@ -47,6 +48,7 @@ const BenchmarkLab = lazy(() => import('./components/BenchmarkLab').then(m => ({
 const DatabaseExplorer = lazy(() => import('./components/DatabaseExplorer').then(m => ({ default: m.DatabaseExplorer })));
 const ToolkitView = lazy(() => import('./components/ToolkitView').then(m => ({ default: m.ToolkitView })));
 const EvaluationView = lazy(() => import('./components/EvaluationView').then(m => ({ default: m.EvaluationView })));
+const DoiChungView = lazy(() => import('./components/doichung/DoiChungView').then(m => ({ default: m.DoiChungView })));
 const BlindRatingView = lazy(() => import('./components/BlindRatingView').then(m => ({ default: m.BlindRatingView })));
 const UsersAdminView = lazy(() => import('./components/UsersAdminView').then(m => ({ default: m.UsersAdminView })));
 const ConsistencyView = lazy(() => import('./components/ConsistencyView').then(m => ({ default: m.ConsistencyView })));
@@ -564,9 +566,9 @@ function DashboardWorkspace({
           ['notifications', 'Thông báo', Bell],
           ['guide', 'Hướng dẫn nhanh', BookOpen],
           ['settings', 'Cài đặt', Wrench],
-          ['evaluation', 'Phòng đánh giá', ClipboardCheck],
-          ['benchmarks', 'Thực nghiệm', FlaskConical],
-          ['rating', 'Chấm mù', EyeOff],
+          ['doi-chung', 'Phòng đối chứng', Scale],
+          ...(user?.role === 'admin' ? [['evaluation', 'Phòng đánh giá (cũ)', ClipboardCheck], ['benchmarks', 'Thực nghiệm (cũ)', FlaskConical],
+            ['rating', 'Chấm mù (cũ)', EyeOff]] : []),
         ] as [NavigationTab, string, Command['Icon']][]).map(([id, label, Icon]) => ({ id: `go-${id}`, label, group: 'Đi đến', Icon, run: () => setActiveTab(id) })),
         ...(user?.role === 'admin' ? [{ id: 'go-admin-portal', label: 'Mở Cổng quản trị hệ thống (AdminPortal)', group: 'Quản trị', Icon: Shield, run: () => switchPortal('admin') }] : []),
         { id: 'new-chat', label: 'Cuộc trò chuyện mới', group: 'Thao tác', Icon: MessageSquarePlus, run: () => { setActiveConversationId(null); setActiveTab('orchestration'); } },
@@ -575,6 +577,7 @@ function DashboardWorkspace({
         ...conversations.slice(0, 12).map(c => ({ id: `conv-${c.conversation_id}`, label: c.title || 'Không tên', group: 'Cuộc trò chuyện gần đây', Icon: MessagesSquare,
           run: () => { setActiveConversationId(c.conversation_id); setActiveTab('orchestration'); } })),
       ]} />
+      <OcrReviewHost />
       <Header
         health={health}
         activeTab={activeTab}
@@ -655,6 +658,7 @@ function DashboardWorkspace({
         {activeTab === 'notifications' && user && <NotificationsView workspaces={workspaces} onGo={setActiveTab} onOrgChanged={() => { void refreshState(); }} />}
         {activeTab === 'compare' && <CompareView key={`cmp-${currentWorkspaceId}`} docs={documents} workspaceId={currentWorkspaceId} initial={comparePair} />}
         {activeTab === 'consistency' && <ConsistencyView key={`cons-${currentWorkspaceId}`} workspaceId={currentWorkspaceId} docs={documents} initialIds={conflictIds} />}
+        {activeTab === 'doi-chung' && <DoiChungView />}
         {activeTab === 'rating' && <BlindRatingView />}
         {activeTab === 'evaluation' && <EvaluationView key={`eval-${currentWorkspaceId}`} docs={documents} />}
         {activeTab === 'benchmarks' && <div className="st-legacy"><BenchmarkLab resultsMap={resultsMap} telemetryLogs={telemetryLogs} onRefreshTelemetry={refreshTelemetry} onRunAblation={handleRunAblation} isAblationRunning={isAblationRunning} /></div>}

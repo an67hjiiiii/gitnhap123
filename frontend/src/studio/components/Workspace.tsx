@@ -1,5 +1,7 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { ArrowRight, ArrowUp, Bot, BookOpen, Check, ChevronDown, Wrench, Paperclip, PanelRight, Pencil, RotateCcw, Archive, ListChecks, CornerDownRight, Link2, X, FileDown, FileText, Footprints, Inbox, MessageSquareText, Mic, Microscope, RefreshCw, Sparkles, Square, Upload, Users, Volume2, Wand2, Zap } from 'lucide-react';
+import { Hint } from './ui/Hint';
+import { ArchiveIcon, ArrowCounterClockwiseIcon, BookOpenIcon, FileArrowDownIcon, FileTextIcon, ListChecksIcon, RobotIcon, SpeakerHighIcon, StepsIcon, StopCircleIcon, UsersIcon } from '@phosphor-icons/react';
+import { ArrowRight, ArrowUp, Bot, Check, Wrench, Paperclip, PanelRight, Pencil, RotateCcw, CornerDownRight, Link2, X, FileDown, FileText, MessageSquareText, Mic, Microscope, RefreshCw, Sparkles, Square, Upload, Wand2, Zap } from 'lucide-react';
 import { cancelRun, ChatStreamEvent, chatScope, ProductChatMode, resumeRun, saveSkillCard, routeSkill, runSkill, stopSkill, suggestSkill, SKILL_LIST, SkillKey, SkillOutput, SkillRoute, ConversationMessage, getChunk, getConversation, getRawRun, sendAnalysis, sendChat, explainFailure, getDocuments, GroundingResult, listFeedback, listReports, getReport, Rating, answerReport, saveReport, exportDocx, canSaveReports, ocrImage } from '../services/api';
 import { FileIcon } from './FileIcon';
 import { WorkspaceContext, CtxTab } from './WorkspaceContext';
@@ -9,7 +11,7 @@ import { ExportButtons } from './analysis/exporters';
 import { AnswerFeedback, GroundingButton, GroundingPanel } from './AnswerTools';
 import { adaptRun, answerText, Cap1Run, CONDITION_LABEL } from '../services/adapt';
 import { Markdown } from '../utils/markdown';
-import { serverDate } from '../utils/time';
+import { durationVi, serverDate } from '../utils/time';
 import { AssistantRobot } from './robot/AssistantRobot';
 import { useRobotAssistant } from './robot/RobotContext';
 import { RobotState } from './robot/robotEngine';
@@ -30,6 +32,7 @@ import { SkillCard } from './SkillCard';
 import { chatOffer, SKILL_NAME, skillHasDocs } from '../utils/skillNames';
 import { parseSkillMessage, summarizeSkill } from '../utils/skillMessage';
 import { progressLabel } from '../utils/progress';
+import { studioToast } from './ux/StudioToast';
 
 
 // Không gian làm việc duy nhất theo Hợp đồng 2 chế độ sản phẩm: Hỏi nhanh (đường ngắn) và Điều phối (thích ứng).
@@ -159,7 +162,9 @@ const firstName = (name?: string) => {
 const cleanLiveStream = (text: string) =>
   text
     .replace(/\[\[=\s*([^\]]*?)\s*\]\]/g, '…')
-    .replace(/\[\[=[^\]]*$/g, '…');
+    .replace(/\[\[=[^\]]*$/g, '…')
+    // mã đoạn đang gõ dở ở cuối luồng ("[src_ec16", "(chunk_id: src_") chưa đổi được thành nhãn nguồn: ẩn tới khi gõ xong
+    .replace(/\s*[[(]?(?:chunk(?:[_ ]?id)?\s*:?\s*)?\[?src_[0-9a-f]*(?:_c?\d*)?$/i, '');
 // Văn bản để đọc to: bỏ mã đoạn, ký hiệu markdown và dòng nguồn.
 const speakable = (t: string) => stripSources(t).replace(/\[?src_[0-9a-f]+_c\d+\]?/gi, '').replace(/^\s*[#>|*-]+\s*/gm, '').replace(/[*`|_]+/g, ' ').replace(/\s+/g, ' ').trim();
 const SKILL_STOPPED = 'Đã dừng theo yêu cầu. Máy chủ được báo hủy bước đang chạy; không có kết quả nào được lưu.';
@@ -304,7 +309,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({ workspaceId, conversationI
   }, []);
 
   useEffect(() => {
-    setError(null); setAgentsOf(null);
+    setError(null); setAgentsOf(null); setChunk(null);  // 10/12 (báo cáo P2): đổi phiên không giữ đoạn nguồn của phiên trước
     if (!conversationId) { setMessages([]); return; }
     if (skipLoad.current === conversationId) { skipLoad.current = null; return; }
     void load(conversationId); setOpen(true);
@@ -429,6 +434,11 @@ export const Workspace: React.FC<WorkspaceProps> = ({ workspaceId, conversationI
       if (pref === 'open' && narrow) pref = 'collapsed';
       if (pref !== 'closed') { setOfficeSrc({ kind: 'live' }); setOfficeMode(pref); }
       const onEvent = (e: ChatStreamEvent) => {
+        if (e.type === 'memory') {
+          studioToast[e.status === 'saved' ? 'success' : 'error']('Trí nhớ cá nhân hóa', e.message);
+          if (e.status === 'saved') window.dispatchEvent(new Event('oq-memory-changed'));
+          return;
+        }
         if (e.type === 'progress' && e.run_id) setActiveRunId(e.run_id);
         pushLive(e); setLive(prev => {
         if (e.type === 'answer') return { ...prev, answer: e.text };
@@ -462,7 +472,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({ workspaceId, conversationI
       if (run.status === 'FAILED') { setState('error'); speak('Lượt này không hoàn thành. Mình đã ghi lý do trong câu trả lời.'); }
       else if (run.status === 'CANCELLED') { setState('idle'); speak('Đã hủy lượt xử lý theo yêu cầu.'); }
       else {
-        setState('completed'); speak(`Xong sau ${((run.metrics?.latency_ms ?? 0) / 1000).toLocaleString('vi-VN', { maximumFractionDigits: 1 })} giây.`);
+        setState('completed'); speak(`Xong sau ${durationVi(run.metrics?.latency_ms ?? 0)}.`);
         if (isProd && run.status !== 'NO_EVIDENCE') void offerSkill(run.run_id, text);
         // Hỏi bằng giọng nói thì đọc to câu trả lời.
         if (spoken && run.status !== 'NO_EVIDENCE') readAloud(run.run_id, answerText(run.answer as any));
@@ -528,7 +538,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({ workspaceId, conversationI
     catch (err: any) { setSaved(s => ({ ...s, [runId]: err.message })); }
   };
   const wordOf = async (runId: string, question: string, markdown: string) => {
-    try { saveBlob(`tra-loi_${runId.slice(-8)}.docx`, await exportDocx(`# ${question}\n\n${markdown}`)); }
+    try { saveBlob(`tra-loi_${runId.slice(-8)}.docx`, await exportDocx(`# ${splitAsk(question).ask}\n\n${markdown.replace(/\[(src_[0-9a-f]+_c\d+)\]/g, (_, id) => `(${citeLabel(id, docsForCite)})`)}`)); }
     catch (err: any) { setError(`Không xuất được Word: ${err.message}`); }
   };
 
@@ -704,18 +714,18 @@ export const Workspace: React.FC<WorkspaceProps> = ({ workspaceId, conversationI
                   {!generalOnly && cites.length > 0 && <SourceList cites={cites} docs={allDocs.length ? allDocs : docs} onCite={id => showChunk(id, run?.run_id)} />}
                   {run && offerBtn(run.run_id)}
                   {run && <footer>
-                    <span className="ws-meta">{((run.metrics?.input_tokens ?? 0) + (run.metrics?.output_tokens ?? 0)).toLocaleString('vi-VN')} token · {((run.metrics?.latency_ms ?? 0) / 1000).toLocaleString('vi-VN', { maximumFractionDigits: 1 })} giây</span>
-                    <button type="button" onClick={() => { setFocusRun(run.run_id); setCtxTab('process'); setCtxOpen(true); }}><ListChecks size={13} />Quá trình</button>
-                    <button type="button" onClick={() => result && setTrace({ result, step: PIPELINE_STEPS[0] })}><Footprints size={13} />8 bước</button>
-                    {quick && Array.isArray(run.events) && run.events.length > 0 && <button type="button" onClick={() => setOffice({ kind: 'replay', question: splitAsk(String(run.query ?? '')).ask, events: run.events })} title="Diễn lại lượt này trong văn phòng 3D theo mốc thời gian đã lưu"><Bot size={13} />Văn phòng</button>}
-                    {hasAgents && <button type="button" aria-expanded={agentsOf === run.run_id} onClick={() => setAgentsOf(agentsOf === run.run_id ? null : run.run_id)}><Users size={13} />Theo tác tử</button>}
+                    <span className="ws-meta"><Hint tip={<><b>Chi tiết token</b><ul><li>Đầu vào: {run.metrics?.input_tokens == null ? 'Chưa đo' : run.metrics.input_tokens.toLocaleString('vi-VN')}</li><li>Đầu ra: {run.metrics?.output_tokens == null ? 'Chưa đo' : run.metrics.output_tokens.toLocaleString('vi-VN')}</li><li>Tổng token: {run.metrics?.input_tokens == null || run.metrics?.output_tokens == null ? 'Chưa đo' : (run.metrics.input_tokens + run.metrics.output_tokens).toLocaleString('vi-VN')}</li></ul></>}>{((run.metrics?.input_tokens ?? 0) + (run.metrics?.output_tokens ?? 0)).toLocaleString('vi-VN')} token</Hint> · {durationVi(run.metrics?.latency_ms ?? 0)}</span>
+                    <button type="button" onClick={() => { setFocusRun(run.run_id); setCtxTab('process'); setCtxOpen(true); }} aria-label="Quá trình"><ListChecksIcon size={21} weight="duotone" /></button>
+                    <button type="button" onClick={() => result && setTrace({ result, step: PIPELINE_STEPS[0] })} aria-label="8 bước xử lý"><StepsIcon size={21} weight="duotone" /></button>
+                    {quick && Array.isArray(run.events) && run.events.length > 0 && <button type="button" onClick={() => setOffice({ kind: 'replay', question: splitAsk(String(run.query ?? '')).ask, events: run.events })} aria-label="Xem lại trong văn phòng 3D"><RobotIcon size={21} weight="duotone" /></button>}
+                    {hasAgents && <button type="button" aria-expanded={agentsOf === run.run_id} onClick={() => setAgentsOf(agentsOf === run.run_id ? null : run.run_id)} aria-label="Theo tác tử"><UsersIcon size={21} weight="duotone" /></button>}
                     {(run.status === 'CANCELLED' || run.status === 'INTERRUPTED' || run.status === 'PARTIAL') && quick && (
-                      <button type="button" onClick={() => { void resumeRun(run.run_id).then(r2 => { setRuns(p => ({ ...p, [r2.run_id]: r2 })); if (r2.conversation_id) void load(r2.conversation_id); }).catch((e: Error) => setError(e.message)); }} title="Tiếp tục từ mốc checkpoint đã lưu"><RotateCcw size={13} />Tiếp tục</button>
+                      <button type="button" onClick={() => { void resumeRun(run.run_id).then(r2 => { setRuns(p => ({ ...p, [r2.run_id]: r2 })); if (r2.conversation_id) void load(r2.conversation_id); }).catch((e: Error) => setError(e.message)); }} aria-label="Tiếp tục từ chỗ đã dừng"><ArrowCounterClockwiseIcon size={21} weight="duotone" /></button>
                     )}
                     {!failed && !generalOnly && cites.length > 0 && run.status !== 'NO_EVIDENCE' && <GroundingButton open={groundOf === run.run_id} onToggle={() => setGroundOf(groundOf === run.run_id ? null : run.run_id)} />}
-                    {!failed && <button type="button" onClick={() => readAloud(run.run_id, m.content)} aria-pressed={speaking === run.run_id}
-                      title={viVoice ? 'Đọc to câu trả lời' : 'Máy chưa cài giọng đọc tiếng Việt; trình duyệt sẽ đọc bằng giọng mặc định'}>{speaking === run.run_id ? <><Square size={12} />Dừng đọc</> : <><Volume2 size={13} />Đọc to</>}</button>}
-                    {!failed && run.status !== 'NO_EVIDENCE' && <button type="button" onClick={() => openReport(run.run_id)} title="Viết thành báo cáo hoàn chỉnh, tải Word hoặc PDF"><FileDown size={13} />Báo cáo</button>}
+                    {!failed && <button type="button" onClick={() => readAloud(run.run_id, m.content)}
+                      aria-label={speaking === run.run_id ? 'Dừng đọc' : viVoice ? 'Đọc to' : 'Đọc to (máy chưa có giọng tiếng Việt)'}>{speaking === run.run_id ? <StopCircleIcon size={21} weight="duotone" /> : <SpeakerHighIcon size={21} weight="duotone" />}</button>}
+                    {!failed && run.status !== 'NO_EVIDENCE' && <button type="button" onClick={() => openReport(run.run_id)} aria-label="Viết thành báo cáo"><FileTextIcon size={21} weight="duotone" /></button>}
                     {!failed && <AnswerFeedback key={run.run_id} runId={run.run_id} initial={ratings[run.run_id]} onSaved={r => setRatings(p => ({ ...p, [run.run_id]: r }))} />}
                   </footer>}
                   {run && quick && Array.isArray(run.events) && run.events.length > 0 && <RunTimeline groups={timelineOf(run.events)}
@@ -724,10 +734,10 @@ export const Workspace: React.FC<WorkspaceProps> = ({ workspaceId, conversationI
                     const q = messages.slice(0, i).reverse().find(x => x.role === 'USER')?.content ?? '';
                     const md = stripSources(answerText(m.content));
                     return <div className="ws-next" aria-label="Bước tiếp theo"><span>Bước tiếp theo</span>
-                      {canSaveReports() && <button type="button" onClick={() => saveAnswer(run.run_id, q, md, cites)} disabled={!!saved[run.run_id]}><Archive size={13} />{saved[run.run_id] ?? 'Lưu vào Kết quả'}</button>}
-                      <button type="button" onClick={() => wordOf(run.run_id, q, md)}><FileDown size={13} />Xuất Word</button>
-                      {!generalOnly && cites.length > 0 && <button type="button" onClick={() => showChunk(cites[0], run.run_id)}><BookOpen size={13} />Mở nguồn</button>}
-                      {quick && <span className="ws-reask"><button type="button" aria-expanded={reask === run.run_id} onClick={() => setReask(reask === run.run_id ? null : run.run_id)}><RotateCcw size={13} />Hiểu sai? Chọn lại</button>
+                      {canSaveReports() && <button type="button" onClick={() => saveAnswer(run.run_id, q, md, cites)} disabled={!!saved[run.run_id]}><ArchiveIcon size={18} weight="duotone" />{saved[run.run_id] ?? 'Lưu vào Kết quả'}</button>}
+                      <button type="button" onClick={() => wordOf(run.run_id, q, md)}><FileArrowDownIcon size={18} weight="duotone" />Xuất Word</button>
+                      {!generalOnly && cites.length > 0 && <button type="button" onClick={() => showChunk(cites[0], run.run_id)}><BookOpenIcon size={18} weight="duotone" />Mở nguồn</button>}
+                      {quick && <span className="ws-reask"><button type="button" aria-expanded={reask === run.run_id} onClick={() => setReask(reask === run.run_id ? null : run.run_id)}><ArrowCounterClockwiseIcon size={18} weight="duotone" />Hiểu sai? Chọn lại</button>
                         {reask === run.run_id && <span className="ws-reask-menu" role="menu">{REASK.map(o => <button key={o.agent} role="menuitem" type="button" onClick={() => { setReask(null); void send(undefined, { text: q, agent: o.agent }); }}>{o.label}</button>)}</span>}</span>}
                     </div>;
                   })()}
@@ -757,7 +767,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({ workspaceId, conversationI
                   const reading = live.steps.filter(st => /đang đọc/i.test(st)).length, doneN = live.steps.filter(st => /xong$/i.test(st)).length;
                   const tag = phase === 1 && docs.length ? `${docs.length} tài liệu` : phase === 2 && reading ? `${doneN}/${Math.max(reading, doneN)} nhiệm vụ` : '';
                   return <section className="ws-run" aria-label="Quá trình xử lý">
-                    <div className="ws-run-head"><b>Đang xử lý yêu cầu</b><small>{elapsed} giây</small>
+                    <div className="ws-run-head"><b>Đang xử lý yêu cầu</b><small>{durationVi(elapsed * 1000)}</small>
                       {agentsLive && <button type="button" className="ws-run-office" onClick={() => setOffice({ kind: 'live' })} title="Xem các Agent nhận việc và làm việc trong văn phòng 3D, theo sự kiện thật"><Bot size={14} />Xem văn phòng</button>}</div>
                     <ol className="ws-run-steps">{PHASES.map((p, i) => (
                       <li key={p.t} className={i < phase ? 'is-done' : i === phase ? 'is-now' : 'is-wait'} aria-current={i === phase ? 'step' : undefined} title={p.d}>
@@ -780,7 +790,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({ workspaceId, conversationI
 
       {trace && <NodeTraceModal isOpen step={trace.step} result={trace.result} onClose={() => setTrace(null)} onSelectStep={s => setTrace({ ...trace, step: s })} docs={docsForCite} />}
       {report && <StudioModal labelId="ws-report" icon={<FileDown size={18} />} title={report.data?.title || 'Báo cáo từ câu trả lời'}
-        subtitle={report.data ? `Mô hình cục bộ biên soạn · ${report.data.tokens.toLocaleString('vi-VN')} token · ${(report.data.ms / 1000).toLocaleString('vi-VN', { maximumFractionDigits: 1 })} giây` : 'Viết thành báo cáo có cấu trúc từ câu trả lời và các đoạn tài liệu đã dùng'}
+        subtitle={report.data ? `Mô hình cục bộ biên soạn · ${report.data.tokens.toLocaleString('vi-VN')} token · ${durationVi(report.data.ms)}` : 'Viết thành báo cáo có cấu trúc từ câu trả lời và các đoạn tài liệu đã dùng'}
         onClose={() => setReport(null)}
         footer={<>{report.data && <ExportButtons title={report.data.title} markdown={report.data.markdown} filename={`bao-cao_${report.runId.slice(-8)}`} />}
           {(report.data || report.error) && <button className="btn btn-ghost" onClick={() => openReport(report.runId, true)}><RefreshCw size={14} />Viết lại</button>}

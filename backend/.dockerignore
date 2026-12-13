@@ -10,3 +10,5 @@ runs
 storage
 data
 *.log
+models
+.ocr-wheels

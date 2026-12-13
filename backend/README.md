@@ -1,5 +1,7 @@
 # Local Multi-Agent RAG — M0 Candidate / M1-M2 Base
 
+> **Hướng dẫn cài hiện hành:** [Cài đặt máy mới](../docs/CAI_DAT_MAY_MOI.md). Nội dung bên dưới là mô tả nền nghiên cứu ban đầu; không dùng các đường dẫn kế hoạch cũ để cài bản Studio tích hợp.
+
 Research codebase for:
 
 **Retrieval-Guided Task Decomposition and Overlap-Aware Context Allocation for Resource-Constrained Local Multi-Agent RAG**

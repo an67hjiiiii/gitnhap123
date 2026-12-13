@@ -8,8 +8,10 @@ Router được dựng bằng các hàm phụ thuộc của main.py để không
 """
 from __future__ import annotations
 
+import json
 import logging
 import os
+from pathlib import Path
 import secrets
 import time
 from datetime import datetime, timezone
@@ -79,6 +81,9 @@ class CompareRequest(BaseModel):
     conditions: list[str] = Field(default_factory=lambda: ["A", "B", "C"], min_length=1, max_length=6)
     source_ids: list[str] | None = None  # tài liệu của không gian đang mở, như ô hỏi đáp
     domain_pack: Literal[tuple(PACKS)] | None = None  # type: ignore[valid-type]  # mặc định office (11 Agent 3D)
+
+
+DOI_CHUNG_DIR = Path(os.getenv("DOI_CHUNG_DIR") or Path(__file__).resolve().parents[3] / "data/experiments/doi-chung")
 
 
 def _loopback(url: str | None) -> bool | None:
@@ -378,5 +383,15 @@ def build_router(
         return {"alembic_version": version, "tables_expected": len(ADMIN_TABLES), "tables_missing": missing,
                 "orphan_chunks": orphan_chunks, "orphan_messages": orphan_messages,
                 "ok": not missing and orphan_chunks == 0 and orphan_messages == 0}
+
+    # Phòng đối chứng: kết quả đo đối chứng (experiments/doi-chung/analyze.py) trên bộ dữ liệu công khai, chỉ đọc.
+    # Chưa có tệp kết quả thì trả measured=false để giao diện hiện "Chưa đo", không dựng số mặc định.
+    @router.get("/doi-chung/{name}")
+    def doi_chung(name: Literal["summary", "cases", "summary_pilot", "cases_pilot"], request: Request) -> dict:
+        current_user(request)
+        path = DOI_CHUNG_DIR / f"{name}.json"
+        if not path.is_file():
+            return {"measured": False}
+        return {"measured": True, **json.loads(path.read_text(encoding="utf-8"))}
 
     return router

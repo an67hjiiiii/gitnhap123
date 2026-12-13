@@ -21,6 +21,7 @@ export const PAGE_META: Record<NavigationTab, { title: string; desc: string }> =
   evaluation: { title: 'Phòng đánh giá', desc: 'Chạy các điều kiện A, B, C trên cùng bộ câu hỏi.' },
   benchmarks: { title: 'Thực nghiệm', desc: 'Nhật ký lượt chạy và so sánh ba phương pháp.' },
   rating: { title: 'Chấm mù', desc: 'Người chấm chấm câu trả lời mà không biết phương pháp.' },
+  'doi-chung': { title: 'Phòng đối chứng', desc: 'So Orchestrator của nhóm với code gốc LangChain, AutoGen, LangGraph trên bộ câu hỏi công khai.' },
   users: { title: 'Người dùng', desc: 'Cấp, khóa tài khoản và phân quyền.' },
   db_explorer: { title: 'Cơ sở dữ liệu', desc: 'Xem bảng và sức khỏe hệ thống.' },
 };

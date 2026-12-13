@@ -97,3 +97,24 @@ def test_ollama_synthesizer_uses_answer_schema_only_in_product(monkeypatch):
     asyncio.run(synthesize(provider, "q", _results(), RunMetrics(), max_output_tokens=1800))
     assert sent[0].get("format") == "json" and sent[0]["options"]["num_predict"] == 700  # thực nghiệm: như cũ
     assert sent[1]["format"]["required"] == ["answer"] and sent[1]["options"]["num_predict"] == 1800  # sản phẩm
+
+
+def test_synthesis_cannot_flip_yes_no_conclusion_of_workers():
+    """13/12 (demo C4): tác tử nói đúng "được miễn phí, 9 km dưới 20 km", bước tổng hợp viết "không, trên 5 km"."""
+    import json
+
+    class Flipping(RecordingProvider):
+        calls = 0
+
+        def __init__(self):
+            pass
+
+        async def generate_structured(self, *, system, user, response_schema, max_output_tokens=None):
+            return ProviderResult(text=json.dumps({"answer": "Đơn này không được miễn phí giao hàng vì cách kho 9 km (trên 5 km) [c1]."}),
+                                  usage=Usage(1, 1), request_id="r", model="m")
+
+    good = TaskResult(task_id="T2", domain="general", status="COMPLETE", answer="Đơn này được miễn phí giao hàng vì 9 km không quá 20 km.",
+                      citations=["c1"], evidence_ids=["c1"], missing_information=[])
+    text = asyncio.run(synthesize(Flipping(), "Trường cách kho 9 km, đơn này có được miễn phí giao hàng không?", [good], RunMetrics(),
+                                  max_output_tokens=1800, evidence_text="Từ 5.000.000 đồng; không quá 20 km | Miễn phí giao hàng tiêu chuẩn."))
+    assert "không được miễn phí" not in text and "không quá 20 km" in text

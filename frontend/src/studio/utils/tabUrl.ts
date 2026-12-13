@@ -2,7 +2,7 @@ import type { NavigationTab } from '../types';
 
 // trang mở được bằng liên kết; giá trị lạ quay về Không gian làm việc
 const TABS: NavigationTab[] = ['orchestration', 'composer', 'overview', 'documents', 'toolkit', 'consistency', 'evaluation', 'benchmarks',
-  'rating', 'users', 'db_explorer', 'organization', 'library', 'results', 'tasks', 'settings', 'compare', 'notifications', 'office', 'guide'];
+  'rating', 'users', 'db_explorer', 'organization', 'library', 'results', 'tasks', 'settings', 'compare', 'notifications', 'office', 'guide', 'doi-chung'];
 
 export function tabFromSearch(search: string): NavigationTab {
   const tab = new URLSearchParams(search).get('tab') as NavigationTab;

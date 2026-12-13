@@ -13,3 +13,5 @@ pypdf>=5,<7
 qdrant-client>=1.19,<2
 tokenizers==0.22.2
 pypdfium2>=5,<6
+opencv-python-headless>=4.11,<5
+pillow>=10.4,<13

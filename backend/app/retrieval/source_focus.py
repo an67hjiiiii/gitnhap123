@@ -62,6 +62,12 @@ def _lecture_focus(query: str, chunks, source_ids: list[str] | None) -> list[str
     return None
 
 
+_ACRONYM = re.compile(r"(?<![A-Za-z0-9])[A-Z][A-Z0-9]{2,5}(?![A-Za-z0-9])")
+# 12/12 (demo P01): vế mở đầu tự giới thiệu ("Em là sinh viên K29 ngành QTKD Marketing, …") tả người hỏi, không gọi tên
+# tài liệu; trước đây "K29"/"ngành …" khớp tên tệp học phí và gợi ý đề tài nên câu hỏi lịch tốt nghiệp bị khóa nhầm nguồn
+_SELF_INTRO = re.compile(r"^\s*(?:em|tôi|mình|con|cháu)\s+là\s+[^,.;:?!\n]*[,.;:]?", re.IGNORECASE)
+
+
 def _tokens(text: str) -> list[str]:
     return [t for t in re.findall(r"[a-z0-9]+", _fold(text)) if t not in _DROP]
 
@@ -94,7 +100,27 @@ def has_same_family_for_years(target_title: str, all_titles: dict[str, str], q_y
     return False
 
 
-_DOC_KIND = re.compile(r"\b(hop dong|phu luc|chinh sach|noi quy|quy che|quy dinh|quy trinh|thong tu|nghi dinh|bao cao|ke hoach|bien ban|dac ta|huong dan)\b")
+# 12/12 (demo P04/P06): "đợt tháng 12/2026" — KH Khoa 6-2026 cũng mang năm 2026 nên lọc theo năm không loại được
+_PERIOD = re.compile(r"thang\s*(\d{1,2})(?:\s*[-/]\s*|\s+nam\s+|\s+)((?:19|20)\d{2})\b")
+
+
+def _periods(text: str) -> set[tuple[int, str]]:
+    return {(int(m), y) for m, y in _PERIOD.findall(_fold(text or ""))}
+
+
+def has_same_family_for_period(target_title: str, all_titles: dict[str, str], q_periods: set, *, exclude_sid: str | None = None) -> bool:
+    """True khi có tài liệu khác CÙNG HỌ mang đúng tháng/năm được hỏi (như has_same_family_for_years, mức tháng)."""
+    target_stem = _family_stem(target_title) - {"thang"}
+    for sid, other in all_titles.items():
+        if sid == exclude_sid or not (_periods(other) & q_periods):
+            continue
+        overlap = target_stem & (_family_stem(other) - {"thang"})
+        if len(overlap) >= 2 and len(overlap) / max(1, min(len(target_stem), len(_family_stem(other)))) >= 0.45:
+            return True
+    return False
+
+
+_DOC_KIND = re.compile(r"\b(hop dong|phu luc|chinh sach|noi quy|quy che|quy dinh|quy trinh|thong tu|nghi dinh|bao cao|ke hoach|bien ban|dac ta|huong dan|thong bao|quyet dinh)\b")
 
 
 def asks_other_kind(query: str, chunks, focused: list[str]) -> bool:
@@ -111,6 +137,7 @@ def asks_other_kind(query: str, chunks, focused: list[str]) -> bool:
 
 
 def focus_sources(query: str, chunks, source_ids: list[str] | None, *, allow_multi_part: bool = False) -> list[str] | None:
+    query = _SELF_INTRO.sub("", query or "", count=1)
     if (lec_hits := _lecture_focus(query, chunks, source_ids)) is not None:
         return lec_hits
     titles: dict[str, str] = {}
@@ -132,18 +159,41 @@ def focus_sources(query: str, chunks, source_ids: list[str] | None, *, allow_mul
     q_tokens = _tokens(query)
     q_grams, q_words = _bigrams(q_tokens), set(q_tokens)
     q_years = set(_YEAR.findall(query)) and {m.group(0) for m in _YEAR.finditer(query)}
+    # 09/12: tên tác giả bài báo ("Lewis et al. (2020)") ngắn hơn 7 ký tự nên không được tính là tên riêng
+    authors = {a.lower() for a in re.findall(r"\b([A-Z][A-Za-z-]{2,})\s+et\s+al\b", query or "")}
+    # 10/12: viết tắt IN HOA 3–6 ký tự ("FPT", "ESG", "NIST") ngắn hơn 7 ký tự nên trước đây không được tính là tên riêng
+    q_acr = set(_ACRONYM.findall(query or ""))
+    acr = {sid: set(_ACRONYM.findall(t)) & q_acr for sid, t in titles.items()} if q_acr else {}
+    acr_df: dict[str, int] = defaultdict(int)
+    for found in acr.values():
+        for a in found:
+            acr_df[a] += 1
+    q_kinds = set(_DOC_KIND.findall(_fold(query or "")))
+    q_periods = _periods(query)
     scores: dict[str, float] = {}
     for sid in titles:
         words = sum(1 / df[g] for g in grams[sid] & q_grams) + sum(2.0 for w in uni[sid] & q_words if df[w] == 1)  # tên riêng (PayNhanh)
+        words += sum(2.0 for a in authors if a in _tokens(titles[sid]))
+        # có ở đúng một tài liệu: như tên riêng; ở vài tài liệu (cùng công ty): chỉ thu hẹp về nhóm đó
+        words += sum(2.0 if acr_df[a] == 1 else 1.0 if acr_df[a] < len(titles) else 0.0 for a in acr.get(sid, ()))
+        years = {m.group(0) for m in _YEAR.finditer(titles[sid])}
+        # 10/12 (HV11): "theo quy định 2021" — loại văn bản + năm cùng có trong tên tài liệu là dấu hiệu nhận diện mạnh;
+        # "quy định" thuộc _COMMON nên trước đây tài liệu này 0 điểm và câu bị lái sang kế hoạch tốt nghiệp
+        if q_kinds and q_years and (years & q_years) and q_kinds & set(_DOC_KIND.findall(_fold(titles[sid]))):
+            words += 2.0
         if words <= 0:
             continue
-        years = {m.group(0) for m in _YEAR.finditer(titles[sid])}
         if q_years and years:
             if not (years & q_years):
                 if has_same_family_for_years(titles[sid], titles, q_years, exclude_sid=sid):
                     continue  # chỉ loại bản cũ cùng họ (vd. Quy chế 2024 khi đã có Quy chế 2026)
             else:
                 words += 1.5
+        if q_periods and (periods := _periods(titles[sid])):
+            if periods & q_periods:
+                words += 1.5
+            elif has_same_family_for_period(titles[sid], titles, q_periods, exclude_sid=sid):
+                continue  # bản của đợt khác cùng họ (KH Khoa 6-2026 khi hỏi đợt 12/2026 và kho có KH 12-2026)
         scores[sid] = words
     if not scores:
         return None

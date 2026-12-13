@@ -25,7 +25,8 @@ from app.analysis.skill_suggest import suggest_skill
 from app.analysis.work_items import split_handled, work_items
 from app.analysis.skill_router import SKILLS, route_skill
 from app.research.registry import product_agent_pack
-from app.research.product_intents import is_library_question
+from app.research.product_intents import is_library_question, is_source_question, product_help_response
+from app.research.knowledge_source import doc_bound
 from app.analysis.watch import replacement_pairs
 from app.core.secret_audit import log_secret_access
 from app.research.agent_selection import PACK_CLARIFY, PACK_DESCRIPTIONS, clarify_options, select_agents
@@ -48,6 +49,8 @@ Domain = Literal["database", "api_architecture", "security"]
 PackName = Literal[tuple(PACKS)]  # type: ignore[valid-type]  # lĩnh vực của không gian; bỏ trống = Phần mềm
 MAX_PAYLOAD_BYTES = 2_000_000
 OVERVIEW_CITE_WINDOW = 120
+# Kiểm chứng là thao tác tương tác; không giữ HTTP chờ nhiều lượt suy luận nối tiếp.
+GROUNDING_MODEL_TIMEOUT_SECONDS = 25.0
 
 
 class ExtractBody(BaseModel):
@@ -513,6 +516,11 @@ def build_router(
         if hit is None:
             if is_library_question(body.message):  # hỏi về chính kho: không hỏi lại lĩnh vực, pipeline trả danh sách tài liệu
                 return {"route": "pipeline"}
+            # 10/12: câu chào/giới thiệu/khả năng, câu hỏi nguồn của câu trả lời trước, câu gọi đúng tên đơn vị/tài liệu trong kho
+            # đã rõ ý: hỏi lại "phần mềm hay kinh doanh" ở đây là thừa (Q003, Q008, Q009 Điều phối)
+            if (product_help_response(body.message) or is_source_question(body.message)
+                    or doc_bound(body.message, corpus_names=[str(s.get("source_name") or "") for s in rows])):
+                return {"route": "pipeline"}
             return _clarify_or_pipeline(user, body.message)
         need = set(hit.pop("doc_types") or [])
         # kỹ năng cần loại tài liệu: chỉ đưa tài liệu đúng loại (hợp đồng, văn bản pháp quy) vào kỹ năng
@@ -811,15 +819,34 @@ def build_router(
             raise HTTPException(404, "Không tìm thấy lượt chạy.")
         chunks = [SourceChunk(**item) for cid in grounding.run_evidence_ids(run)[:40] if (item := pipeline.source_store.chunk(cid))]
         out = grounding.ground_answer(re.sub(r"(?m)^> \*\*(?:Chưa thấy nguồn|No source found):.*$", "", evaluation.readable_answer(run.get("answer"))), chunks)
+        for row in out["sentences"]:
+            row["by"] = "lexical"
+        out["model_status"] = "not_needed"
         # so từ ngữ không hiểu được câu Việt với tài liệu Anh: hỏi mô hình cục bộ, lỗi thì giữ kết quả so từ ngữ
         rows = [r for r in out["sentences"] if r["level"] != "supported"][:attribution.MAX_SENTENCES]
         order = {c: k for k, c in enumerate(x for r in run.get("task_results") or [] for x in r.get("citations") or [])}
         ranked = sorted(chunks, key=lambda c: order.get(c.chunk_id, len(order)))
-        found = await attribution.match_sentences(provider_factory(), [r["text"].replace("**", "") for r in rows], ranked) if rows else None
+        methods: dict[int, str] = {}
+        found = None
+        if rows:
+            try:
+                found = await asyncio.wait_for(
+                    attribution.match_sentences(provider_factory(), [r["text"].replace("**", "") for r in rows],
+                                                ranked, max_single=0, methods=methods),
+                    timeout=GROUNDING_MODEL_TIMEOUT_SECONDS,
+                )
+                out["model_status"] = "unavailable" if found is None else "completed" if "model" in methods.values() else "not_needed"
+            except TimeoutError:
+                out["model_status"] = "timeout"
+            except Exception:
+                # Không mất kết quả tất định khi provider không khởi tạo được hoặc lỗi hạ tầng.
+                out["model_status"] = "unavailable"
+            if out["model_status"] in {"timeout", "unavailable"}:
+                logging.getLogger(__name__).warning("grounding_model_fallback reason=%s", out["model_status"])
         names = {c.chunk_id: c.source_name for c in chunks}
-        for r, ids in zip(rows, found or []):
+        for index, (r, ids) in enumerate(zip(rows, found or [])):
             if ids:
-                r.update(level="supported", chunk_id=ids[0], source_name=names[ids[0]], missing_numbers=[], by="model")
+                r.update(level="supported", chunk_id=ids[0], source_name=names[ids[0]], missing_numbers=[], by=methods.get(index, "lexical"))
         out["counts"] = {lv: sum(r["level"] == lv for r in out["sentences"]) for lv in ("supported", "weak", "unsupported")}
         return out
 

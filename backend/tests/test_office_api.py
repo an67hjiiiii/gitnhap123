@@ -72,3 +72,12 @@ def test_work_session_without_docs_still_runs_real_team_exchange() -> None:
     assert events[0]["has_docs"] is False
     assert events[-1]["type"] == "session_done"
     assert len([e for e in events if e["type"] == "agent_message"]) == 5
+
+
+def test_clean_json_field_recovers_truncated_reply_and_placeholder_is_detected():
+    from app.api.office import _PLACEHOLDER_ECHO, _clean_json_field
+    raw = '{\n  "reply": "Mình giao T1 cho Software\nvà T2 cho HR'
+    assert _clean_json_field(raw) == "Mình giao T1 cho Software\nvà T2 cho HR"
+    assert _clean_json_field('{"reply": "Xong."}') == "Xong."
+    assert _PLACEHOLDER_ECHO.fullmatch("nội dung tiếng Việt ngắn gọn")
+    assert not _PLACEHOLDER_ECHO.fullmatch("Mức lương tối thiểu vùng I năm 2026 là 5.310.000 đồng.")

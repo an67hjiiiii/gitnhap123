@@ -6,12 +6,14 @@ import os
 from contextvars import ContextVar
 import unicodedata
 import re
+from itertools import zip_longest
 import time
 
 import httpx
 import uuid
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from datetime import datetime, timezone
+from app.core.answer_checks import bracket_chunk_ids, expand_cross_refs, fix_doc_by_value, fix_doc_numbers, fix_law_numbers, numbers, restore_units, strip_question_echo, _verified_arithmetic_results
 from app.core.config import RuntimeConfig
 from app.core.graph import topological_order, validate_tasks
 from app.core.telemetry import cpu_busy_percent, cpu_times, model_rss_mb, process_rss_mb, gpu_memory_mb
@@ -20,7 +22,7 @@ from app.providers.factory import get_provider
 from app.research.context_controller import ContextController
 from app.research.provenance import build_provenance
 from app.research.token_context import TokenContextController, context_policy, plan_task_budgets
-from app.research.conversation_context import ConversationContext, resolve_follow_up
+from app.research.conversation_context import _ENTITY_CODE_RE, ConversationContext, resolve_follow_up
 from app.research.plan_anchoring import anchor_and_verify
 from app.research.decomposer import (
     canonicalize_task_plan,
@@ -41,6 +43,7 @@ from app.research.product_intents import (
     is_simple_project_question,
     library_answer,
     product_help_response,
+    source_answer,
 )
 from app.research.version_answer import answer as version_answer, is_version_compare_question, pick_pair
 from app.ingestion.doc_type import DOC_TYPES
@@ -62,7 +65,7 @@ from app.research.registry import OFFICE_PACK, SELECTION_PACKS, active_domains, 
 from app.research.worker import execute_task
 from app.research.progress import emit
 from app.research.synthesizer import synthesize
-from app.research.vanilla import answer_vanilla
+from app.research.vanilla import CURRENT_QUESTION_MARK, answer_vanilla
 from app.retrieval.text import retrieve, apply_token_budget, estimate_tokens, terms
 from app.retrieval.source_focus import asks_other_kind, focus_sources, has_same_family_for_years
 from app.retrieval.hybrid import POOL as HYBRID_POOL, continue_articles, fuse as hybrid_fuse
@@ -71,6 +74,17 @@ from app.storage.source_store import SourceStore
 from app.storage.run_store import RunStore
 
 _log = logging.getLogger(__name__)
+# 12/12: 20.000 token chỉ đủ lập kế hoạch + 2 việc (đo: O02 hết ở 26.431 token, việc thứ 3 bị bỏ); chỉ dùng cho ô chat sản phẩm
+PRODUCT_RUN_TOKEN_FLOOR = int(os.getenv("PRODUCT_RUN_TOKEN_FLOOR", "40000"))
+
+
+def budget_skipped_results(ordered, completed) -> list[TaskResult]:
+    """12/12 (demo O02): vượt ngân sách thì các việc còn lại từng bị bỏ im lặng mà lượt vẫn báo COMPLETE;
+    trả kết quả NO_EVIDENCE ghi rõ việc chưa xử lý để bước tổng hợp nói ra và trạng thái lượt không còn COMPLETE."""
+    return [TaskResult(task_id=t.task_id, domain=t.domain, status="NO_EVIDENCE",
+                       answer=f"Chưa xử lý việc này (\"{str(t.goal or '')[:160]}\") vì lượt đã dùng hết ngân sách token.",
+                       missing_information=["chưa chạy: hết ngân sách token của lượt"])
+            for t in ordered if t.task_id not in completed]
 
 CONDITIONS = {"A", "B", "C", "C-P", "C-N", "C-O"}
 # truy xuất (nhúng câu hỏi qua HTTP đồng bộ, chỉ mục vector nhúng) chạy ở luồng phụ trong ô chat sản phẩm để không giữ vòng lặp
@@ -125,12 +139,18 @@ def _ensure_source_coverage(
     from app.retrieval.hybrid import bm25_scores
 
     pool = [c for sid in missing_sids for c in by_src[sid]]
-    bm = bm25_scores(query or "", pool)
+    multi = bool(_MULTI_DOC_SIGNAL_RE.search(query or ""))
+    # 10/12: chấm chung với các đoạn đã tìm để so được điểm; câu không nêu nhiều tài liệu chỉ đệm nguồn có đoạn khớp ngang
+    # đoạn tốt nhất (trước đây mọi tài liệu khác trong kho 2–6 nguồn đều bị chèn một đoạn, kéo ESG vào câu hỏi BCTN)
+    bm = bm25_scores(query or "", pool if multi else [*pool, *found])
+    floor = 0.0 if multi else 0.6 * max((bm.get(c.chunk_id, 0.0) for c in found), default=0.0)
     out = list(found)
     seen_cids = {c.chunk_id for c in out}
     pinned = list((trace or {}).get("source_coverage_pinned") or [])
     for sid in missing_sids:
         best = max(by_src[sid], key=lambda c: (bm.get(c.chunk_id, 0.0), -c.index))
+        if not multi and bm.get(best.chunk_id, 0.0) < floor:
+            continue
         if best.chunk_id not in seen_cids:
             out.append(SourceChunk(**{**best.__dict__, "score": bm.get(best.chunk_id, 0.0) or best.score or 0.01}))
             seen_cids.add(best.chunk_id)
@@ -140,10 +160,170 @@ def _ensure_source_coverage(
         trace["source_coverage_pinned"] = pinned
     cap = min(12, max(top_k, len(by_src) + 3))
     return out[:cap]
+def _pin_named_document_content(
+    query: str, found: list[SourceChunk], all_chunks: list[SourceChunk], trace: dict, per_source: int = 2
+) -> list[SourceChunk]:
+    """Câu nêu ≥2 số hiệu văn bản: mỗi văn bản trong source_focus giữ `per_source` đoạn khớp nội dung nhất (BM25 trên
+    câu đã bỏ số hiệu), để bảng mức lương không thua các đoạn "thay thế Nghị định 74/2024…" chỉ nhờ trùng số hiệu."""
+    focus = list(trace.get("source_focus") or [])
+    # 09/12 (X13): câu so sánh hai văn bản gọi theo năm ("Luật GDĐT 2005 và 2023") cũng cần đoạn của từng văn bản
+    comparing = bool(re.search(r"\b(?:so sánh|đối chiếu|khác nhau|compare|versus|vs\.?)\b", query or "", re.I))
+    if len(focus) < 2 or (len(set(_DOC_NUMBER_IN_QUERY.findall(query or ""))) < 2 and not comparing):
+        return found
+    from app.retrieval.hybrid import bm25_scores
+
+    content = " ".join(_DOC_NUMBER_IN_QUERY.sub(" ", query).split())
+    out, seen = list(found), {c.chunk_id for c in found}
+    pinned = list(trace.get("source_coverage_pinned") or [])
+    for sid in focus:
+        pool = [c for c in all_chunks if c.source_id == sid]
+        bm = bm25_scores(content, pool)
+        for best in sorted(pool, key=lambda c: (-bm.get(c.chunk_id, 0.0), c.index))[:per_source]:
+            if bm.get(best.chunk_id, 0.0) <= 0:
+                continue
+            if best.chunk_id not in seen:
+                out.append(SourceChunk(**{**best.__dict__, "score": bm[best.chunk_id]}))
+                seen.add(best.chunk_id)
+            if best.chunk_id not in pinned:
+                pinned.append(best.chunk_id)
+    if pinned:
+        trace["source_coverage_pinned"] = pinned
+    return out
+
+
+def _pin_year_table_rows(query: str, found: list[SourceChunk], all_chunks: list[SourceChunk], trace: dict, limit: int = 2,
+                         label_query: str | None = None) -> list[SourceChunk]:
+    """Câu hỏi nêu năm + nhãn dòng bảng ("lương tối thiểu vùng I năm 2026"): ghim đoạn có dòng bảng đó của văn bản mang năm ấy.
+    09/12: câu tính lương S3 (Hỏi nhanh) lấy 10 đoạn nhưng thiếu bảng "Vùng I 5.310.000" của NĐ 293 (tệp …_2026) nên trả "không có thông tin"."""
+    from app.core.answer_checks import matching_table_rows
+
+    years = set(re.findall(r"\b(?:19|20)\d{2}\b", query or ""))
+    if not years:
+        return found
+    seen = {c.chunk_id for c in found}
+    # năm áp dụng trong tên tệp, bỏ năm thuộc số hiệu ("399-2026-ND-CP_…_2027" là văn bản cho năm 2027, không phải 2026)
+    def doc_years(c: SourceChunk) -> set[str]:
+        return set(re.findall(r"(?:19|20)\d{2}", re.sub(r"\d+-(?:19|20)\d{2}", " ", c.source_name or "")))
+
+    focus = set(trace.get("source_focus") or [])
+    # 10/12: tài liệu đang tập trung đã mang năm đó (BCTN FPT 2025) thì không ghim bảng của tài liệu khác cùng năm (ESG 2025);
+    # chưa mang (câu "Theo BLLĐ 2019 … lương tối thiểu năm 2026", R1 S3R1) thì vẫn ghim văn bản của năm ấy
+    focus_years = {y for c in all_chunks if c.source_id in focus for y in doc_years(c)}
+    hits = [c for c in all_chunks if c.chunk_id not in seen
+            and (hit_years := years & doc_years(c))
+            and (c.source_id in focus or not (hit_years & focus_years))
+            and matching_table_rows(label_query or query, c.text)]
+    if not hits:
+        return found
+    hits = sorted(hits, key=lambda c: (c.source_id, c.index))[:limit]
+    trace["source_coverage_pinned"] = list(dict.fromkeys([*(trace.get("source_coverage_pinned") or []), *(c.chunk_id for c in hits)]))
+    return [*found[:1], *hits, *found[1:]]
+
+
+_PAGE_MARK_AT = re.compile(r"^\s*\[(?:Trang|Page|Slide)\s+(\d+)\]")
+_ARTICLE_HEAD = re.compile(r"(?m)^\s*(?:\[(?:Trang|Page)\s+\d+\]\s*)?(?:#{1,6}\s*)?Điều\s+(\d{1,3})\s*[.:]")
+
+
+def _annotate_locators(chunks: list[SourceChunk], all_chunks: list[SourceChunk]) -> list[SourceChunk]:
+    """Gắn trang (kế thừa từ đoạn trước như nút xem trang) và Điều đang hiệu lực cho đoạn đưa vào lời nhắc.
+    10/12 (bộ HV, chấm khắt khe): đoạn giữa Điều 12 không có chữ "Điều 12" nên mô hình tự đặt "Điều 13"; đoạn không có mốc
+    "[Trang N]" thì lời nhắc không có trang nên mô hình ghi trang của đoạn khác."""
+    want = {c.source_id for c in chunks}
+    info: dict[str, tuple[int | None, list[str]]] = {}
+    by_src: dict[str, list[SourceChunk]] = {}
+    for c in all_chunks:
+        if c.source_id in want:
+            by_src.setdefault(c.source_id, []).append(c)
+    for sid, seq in by_src.items():
+        page, art = None, None
+        for c in sorted(seq, key=lambda x: x.index):
+            m = _PAGE_MARK_AT.match(c.text or "")
+            page = int(m.group(1)) if m else page
+            heads = _ARTICLE_HEAD.findall(c.text or "")
+            starts_with_head = bool(heads) and bool(re.match(r"\s*(?:\[(?:Trang|Page)\s+\d+\]\s*)?(?:#{1,6}\s*)?Điều\s+\d", c.text or ""))
+            arts = ([] if (starts_with_head or art is None) else [art]) + heads
+            info[c.chunk_id] = (page, list(dict.fromkeys(arts))[:4])
+            art = heads[-1] if heads else art
+    out = []
+    for c in chunks:
+        page, arts = info.get(c.chunk_id, (None, []))
+        prov = dict(c.provenance or {})
+        if page and not prov.get("page_start"):
+            prov["page_inherited"] = page
+        if arts:
+            prov["articles_in_effect"] = arts
+        out.append(replace(c, provenance=prov) if prov != (c.provenance or {}) else c)
+    return out
+
+
+def _pin_code_rows(query: str, found: list[SourceChunk], all_chunks: list[SourceChunk], trace: dict, limit: int = 3) -> list[SourceChunk]:
+    """Câu hỏi nêu "mã N" (mã ngành, mã học phần): ghim đoạn có dòng bảng đúng mã đó (chịu lỗi đọc chữ phần ngoặc).
+    10/12 (HV26 trên máy chủ): "102(VJJ)" bị đọc thành "102(VI])" nên tìm kiếm không thấy, trả "Không có thông tin"."""
+    from app.core.answer_checks import _ROW_CODE, _find_code_row, order_items
+    codes = list(dict.fromkeys(m.group(1).replace(" ", "") for m in _ROW_CODE.finditer(query or "")))
+    # 12/12: danh sách mua nhiều nhóm hàng nằm ở nhiều bảng giá; ghim đủ các bảng có món được hỏi
+    bought = {code for _q, code, *_ in order_items(query, "\n".join(c.text or "" for c in all_chunks if "|" in (c.text or "")))}
+    if bought:
+        have = {c.chunk_id for c in found}
+        tables = [c for c in all_chunks if c.chunk_id not in have and re.search(r"(?i)đơn giá|giá bán", c.text or "")
+                  and any(re.search(rf"(?m)^[ \t|]*{re.escape(code)}\s*\|", c.text or "") for code in bought)]
+        if tables:
+            trace["source_coverage_pinned"] = list(dict.fromkeys([*(trace.get("source_coverage_pinned") or []), *(c.chunk_id for c in tables)]))
+            found = [*found, *tables[:4]]
+    if not codes:
+        return found
+    seen = {c.chunk_id for c in found}
+    hits: list[SourceChunk] = []
+    for code in codes[:4]:
+        for c in all_chunks:
+            lines = [ln for ln in (c.text or "").splitlines() if ln.count("|") >= 2]
+            if lines and _find_code_row(code, lines):
+                if c.chunk_id not in seen:
+                    hits.append(c)
+                    seen.add(c.chunk_id)
+                break  # đoạn đầu tiên khớp; mã thường chỉ xuất hiện một lần trong bảng
+    hits = hits[:limit]
+    if not hits:
+        return found
+    trace["source_coverage_pinned"] = list(dict.fromkeys([*(trace.get("source_coverage_pinned") or []), *(c.chunk_id for c in hits)]))
+    return [*found, *hits]
+
+
+def _pin_quoted_dates(query: str, found: list[SourceChunk], all_chunks: list[SourceChunk], trace: dict, limit: int = 2) -> list[SourceChunk]:
+    """Câu hỏi nêu nguyên một ngày ("Có phải 25/02/2026 không?"): ghim đoạn tài liệu chứa đúng ngày đó (kể cả ghi bằng chữ
+    "25 tháng 02 năm 2026") để đối chiếu được ngày thuộc văn bản/năm học nào. 10/12 (HV34): chỉ lấy bảng K29, thiếu thông báo học phí."""
+    if not re.search(r"có phải|phải không|đúng không|có đúng|is it|correct", query or "", re.I):
+        return found  # chỉ câu hỏi xác nhận một ngày; câu chỉ kể ngày (ngày ký hợp đồng…) không ghim thêm đoạn
+    seen = {c.chunk_id for c in found}
+    pats = [re.compile(rf"\b0?{int(d)}/0?{int(m)}/{y}\b|\b0?{int(d)}\s+tháng\s+0?{int(m)}\s+năm\s+{y}\b")
+            for d, m, y in re.findall(r"\b(\d{1,2})/(\d{1,2})/((?:19|20)\d{2})\b", query or "")]
+    if not pats:
+        return found
+    hits = [c for c in all_chunks if c.chunk_id not in seen and any(p.search(" ".join((c.text or "").split())) for p in pats)][:limit]
+    if not hits:
+        return found
+    trace["source_coverage_pinned"] = list(dict.fromkeys([*(trace.get("source_coverage_pinned") or []), *(c.chunk_id for c in hits)]))
+    return [*found, *hits]
+
+
 _FOLLOWUP_STOP = frozenset({
     "còn", "thì", "sao", "như", "thế", "nào", "vậy", "với", "cho", "hỏi", "mình", "tôi", "bạn", "của", "và", "là", "có", "được", "không", "nhé", "nha",
     "what", "about", "how", "the", "and", "for", "with", "is", "are", "it", "this", "that",
 })
+
+
+def _follow_up_keeps_new_focus(query: str) -> bool:
+    """Câu hỏi tiếp nối đủ nội dung riêng (>= 4 từ) thì truy xuất theo câu mới, không ghép câu cũ (BUG-CHAT-02).
+    Ngưỡng 3 từng làm "Còn công việc khác thì sao?" (công/việc/khác) bỏ mất chủ đề "thử việc" → lấy nhầm Điều 29."""
+    toks = [w for w in re.findall(r"[A-Za-zÀ-ỹĐđ0-9]+", (query or "").casefold()) if w not in _FOLLOWUP_STOP and len(w) >= 2]
+    return len(toks) >= 4
+
+
+def _evidence_with_source(c) -> str:
+    """Bằng chứng cho hậu kiểm/Reviewer kèm tên tài liệu (như nhánh nhanh): số hiệu "293/2025" chỉ nằm ở tên tệp
+    từng bị báo nhầm "không có nguyên văn trong tài liệu" (S3, 08/12/2026)."""
+    name = getattr(c, "source_name", None)
+    return f"[Tài liệu: {name}] {c.text}" if name else c.text
 
 
 def _localized_upgrade_hint(lang: str | None) -> str:
@@ -179,6 +359,7 @@ class _BudgetedProvider:
         self._inner = inner
         self.max_calls = max(1, int(max_calls))
         self.calls = 0
+        self.call_log: list[dict] = []  # mỗi lượt gọi: token vào/ra, lý do dừng (đo tràn num_ctx)
         self.effective_num_ctx: int | None = getattr(inner, "num_ctx", None)
         if callable(getattr(inner, "generate_grounded", None)):
             self.generate_grounded = self._generate_grounded
@@ -192,6 +373,10 @@ class _BudgetedProvider:
         ctx = getattr(res, "num_ctx", None)
         if ctx is not None:
             self.effective_num_ctx = int(ctx)
+        usage = getattr(res, "usage", None)
+        if usage is not None:
+            self.call_log.append({"in": usage.input_tokens, "out": usage.output_tokens,
+                                  "done": getattr(res, "done_reason", "") or "", "ctx": ctx})
         return res
 
     async def generate(self, *args, **kwargs):
@@ -226,6 +411,34 @@ def _run_wall_timeout_s() -> float:
         return val if val > 0 else 240.0
     except ValueError:
         return 240.0
+
+
+def corpus_languages(chunks: list[SourceChunk]) -> set[str]:
+    """Ngôn ngữ của từng tài liệu trong kho (mỗi tài liệu xét tối đa 4 đoạn đầu)."""
+    by_source: dict[str, list[SourceChunk]] = {}
+    for c in chunks:
+        group = by_source.setdefault(c.source_id, [])
+        if len(group) < 4:
+            group.append(c)
+    return {_detect_corpus_lang(group) for group in by_source.values()}
+
+
+def names_other_language_doc(query: str, chunks: list[SourceChunk], query_lang: str) -> bool:
+    """Câu hỏi nêu tên riêng chữ Latinh (Lewis, RAG, NIST) có trong tên một tài liệu khác ngôn ngữ câu hỏi."""
+    q_tokens = {t.casefold() for t in re.findall(r"\b[A-Za-z][A-Za-z0-9-]{2,}\b", query or "")}
+    if not q_tokens:
+        return False
+    by_source: dict[str, list[SourceChunk]] = {}
+    for c in chunks:
+        group = by_source.setdefault(c.source_id, [])
+        if len(group) < 4:
+            group.append(c)
+    for group in by_source.values():
+        if _detect_corpus_lang(group) != query_lang:
+            name_tokens = {t.casefold() for t in re.findall(r"[A-Za-z][A-Za-z0-9]{2,}", group[0].source_name or "")}
+            if q_tokens & name_tokens:
+                return True
+    return False
 
 
 def _doc_names_of(chunks: list[SourceChunk], limit: int = 4) -> list[str]:
@@ -354,6 +567,21 @@ def reply_language_of(query: str) -> str:
     return "en" if detect_language(q) == "en" else "vi"
 
 
+def _named_sources(query: str, chunks: list[SourceChunk], source_ids: list[str] | None, **kw) -> list[str] | None:
+    """focus_sources, nhưng bỏ khi nội dung tài liệu khác khớp câu hỏi hơn hẳn (BM25 ≥ 1,4 lần): cụm trùng tên tệp chỉ là chủ đề.
+    12/12 (demo): "điều kiện đơn vị thực tập tốt nghiệp" bị khóa vào tệp "Gợi ý đề tài thực tập tốt nghiệp…", bỏ qua Sổ tay."""
+    focused = focus_sources(query, chunks, source_ids, **kw)
+    if not focused:
+        return focused
+    from app.retrieval.hybrid import bm25_scores
+
+    scope = [c for c in chunks if source_ids is None or c.source_id in source_ids]
+    bm = bm25_scores(query, scope)
+    inside = max((bm.get(c.chunk_id, 0.0) for c in scope if c.source_id in focused), default=0.0)
+    outside = max((bm.get(c.chunk_id, 0.0) for c in scope if c.source_id not in focused), default=0.0)
+    return None if outside >= 1.4 * inside else focused
+
+
 class ResearchPipeline:
     def __init__(
         self,
@@ -385,7 +613,7 @@ class ResearchPipeline:
             # Tránh "làm mù" tài liệu thứ hai khi hỏi chéo (vd. chính sách + bảng Excel, SRS + Kiến trúc): giữ tối đa nửa
             # ngân sách top_k (hoặc toàn bộ đoạn khớp mạnh) từ tài liệu được nêu, đồng thời bổ sung chỗ trống từ các tài liệu
             # khác cùng phạm vi (vẫn loại văn bản mang năm khác nếu câu hỏi chỉ rõ năm).
-            focused = focus_sources(query, chunks, source_ids)
+            focused = _named_sources(query, chunks, source_ids)
             if focused:
                 focused_set = set(focused)
                 first = self._retrieve_hybrid(
@@ -438,7 +666,7 @@ class ResearchPipeline:
             else:
                 # câu nhiều vế chỉ nêu một tài liệu (vòng khóa 1: "theo nội quy, tạm ứng 6 triệu…" lấy nhầm PayNhanh):
                 # không lọc hẳn (vế kia có thể ở tài liệu khác) nhưng đưa đoạn của tài liệu được nêu lên trước
-                preferred = focus_sources(query, chunks, source_ids, allow_multi_part=True) or _DOC_HINT.get()
+                preferred = _named_sources(query, chunks, source_ids, allow_multi_part=True) or _DOC_HINT.get()
                 if preferred and source_ids is not None:
                     preferred = [p for p in preferred if p in source_ids]
                 if preferred:
@@ -574,6 +802,18 @@ class ResearchPipeline:
             if len(merged) >= top_k:
                 break
 
+        # 09/12: đoạn khớp từ khóa vượt trội của cả câu (BM25 hạng 1 ≥ 1,4 × hạng 2) không được rơi khi xen kẽ các khía cạnh
+        # (X12: "December 2018 dump … 21M documents" nằm cuối một đoạn về giải mã, vector xếp thấp, BM25 31,8 so với 21,1)
+        from app.retrieval.hybrid import bm25_scores
+        srcs = {c.source_id for c in merged}
+        pool = [c for c in all_chunks if c.source_id in srcs and (source_ids is None or c.source_id in source_ids)]
+        bm = bm25_scores(cleaned[0], pool) if pool else {}
+        top2 = sorted(bm, key=lambda k: (-bm[k], k))[:2]
+        if top2 and top2[0] not in seen and (len(top2) == 1 or bm[top2[0]] >= 1.4 * bm[top2[1]]):
+            merged.insert(1, next(c for c in pool if c.chunk_id == top2[0]))
+            aspect_priority_ids.append(top2[0])
+            merged = merged[:top_k]
+
         if fallback_trace is not None and traces_out:
             base = dict(traces_out[0])
             base["bm25_max"] = max(float(t.get("bm25_max") or 0.0) for t in traces_out)
@@ -599,9 +839,11 @@ class ResearchPipeline:
         return merged[:top_k]
 
     def _retrieve_hybrid(self, query, variants, chunks, *, top_k, min_score, source_ids, trace):
-        corpus_lang = _detect_corpus_lang(chunks)
         q_lang = detect_language(query)
-        bi = build_product_bilingual_query(query, target_lang=corpus_lang) if q_lang != corpus_lang else ""
+        # kho trộn Việt–Anh: mở rộng song ngữ theo ngôn ngữ của tài liệu khác câu hỏi (trước đây chỉ xét 4 đoạn đầu kho)
+        others = sorted(lang for lang in corpus_languages(chunks) if lang != q_lang)
+        corpus_lang = others[0] if others else q_lang
+        bi = build_product_bilingual_query(query, target_lang=corpus_lang) if others else ""
         active_variants = list(variants)
         if bi:
             active_variants.append(RetrievalQueryVariant("product_bilingual", bi, corpus_lang))
@@ -682,19 +924,34 @@ class ResearchPipeline:
         """Mở rộng truy vấn xuyên ngôn ngữ tầng 2 (khi BM25 < 0.5) và chạy cổng kiểm định độ liên quan trước LLM."""
         if not (knowledge_on and has_docs and candidates):
             return candidates, retrieval_trace
-        c_lang = _detect_corpus_lang(all_chunks)
         q_lang = answer_language or "vi"
         gate_q, gate_lang = query_for_gate, q_lang
-        if q_lang != c_lang and float(retrieval_trace.get("bm25_max") or 0.0) < 2.0:
+        bm25_max = float(retrieval_trace.get("bm25_max") or 0.0)
+        # Kho trộn ngôn ngữ (luật tiếng Việt + bài báo tiếng Anh): trước đây ngôn ngữ kho lấy từ 4 đoạn đầu kho nên câu hỏi tiếng Việt
+        # về bài báo tiếng Anh không bao giờ được dịch từ khóa ("bộ truy xuất của Lewis 2020 là gì" → Không có bằng chứng).
+        # Xét ngôn ngữ từng tài liệu: kho có cả ngôn ngữ câu hỏi lẫn ngôn ngữ khác là kho trộn, bất kể thứ tự đoạn.
+        langs = corpus_languages(all_chunks)
+        others = sorted(lang for lang in langs if lang != q_lang)
+        mixed = bool(others) and q_lang in langs
+        c_lang = q_lang if mixed or not others else others[0]
+        names_other = mixed and names_other_language_doc(query_for_gate, all_chunks, q_lang)
+        touches_other = mixed and (names_other or any(_detect_corpus_lang([c]) != q_lang for c in candidates[:top_k]))
+        event("cross_lingual_check", query_lang=q_lang, corpus_lang=c_lang, other_langs=others, names_other_doc=names_other,
+              touches_other=touches_other, bm25_max=bm25_max, **({"task_id": task_id} if task_id else {}))
+        if (q_lang != c_lang and bm25_max < 2.0) or (mixed and (bm25_max < 2.0 or touches_other)):
+            target_lang = c_lang if q_lang != c_lang else others[0]
             translated_kw = await self._translate_search_keywords(
-                provider, query_for_gate, target_lang=c_lang, metrics=metrics
+                provider, query_for_gate, target_lang=target_lang, metrics=metrics
             )
+            if translated_kw and mixed:  # thêm thuật ngữ từ điển song ngữ (tất định) vào từ khóa mô hình dịch
+                glossary = build_product_bilingual_query(query_for_gate, target_lang=target_lang)
+                translated_kw = " ".join(dict.fromkeys(f"{translated_kw} {glossary}".split()))[:400]
             if translated_kw:
                 r2 = time.perf_counter()
                 expanded_trace: dict = {}
                 expanded_cands = await self._retrieve_async(
                     product_mode,
-                    f"{retrieval_q} {translated_kw}",
+                    translated_kw if mixed else f"{retrieval_q} {translated_kw}",
                     all_chunks,
                     top_k=top_k,
                     min_score=min_score,
@@ -703,10 +960,25 @@ class ResearchPipeline:
                     hybrid=bool(product_mode),
                 )
                 metrics.retrieval_latency_ms += int((time.perf_counter() - r2) * 1000)
-                if expanded_cands:
+                if expanded_cands and mixed:
+                    # giữ kết quả gốc (tài liệu cùng ngôn ngữ), xen kẽ kết quả của từ khóa đã dịch
+                    merged, seen = [], set()
+                    # câu hỏi nêu đích danh tài liệu khác ngôn ngữ (Lewis, NIST): kết quả từ khóa đã dịch đứng trước và được ưu tiên giữ
+                    for pair in (zip_longest(expanded_cands, candidates) if names_other else zip_longest(candidates, expanded_cands)):
+                        for c in pair:
+                            if c is not None and c.chunk_id not in seen:
+                                seen.add(c.chunk_id)
+                                merged.append(c)
+                    candidates = merged[: max(top_k, len(candidates)) + 4]
+                    if names_other:
+                        retrieval_trace = {**retrieval_trace, "from_bm25_only": [], "aspect_priority_ids": [c.chunk_id for c in expanded_cands[:4]]}
+                    retrieval_trace = {**retrieval_trace, "cross_lingual_added": [c.chunk_id for c in expanded_cands],
+                                       "bm25_max": max(bm25_max, float(expanded_trace.get("bm25_max") or 0.0))}
+                elif expanded_cands:
                     candidates = expanded_cands
                     retrieval_trace = expanded_trace
-                gate_q, gate_lang = translated_kw, c_lang
+                if not mixed:
+                    gate_q, gate_lang = translated_kw, c_lang
                 ev_kw = {"task_id": task_id} if task_id else {}
                 event(
                     "cross_lingual_query_expansion",
@@ -788,7 +1060,7 @@ class ResearchPipeline:
             if pack == OFFICE_PACK:
                 try:
                     sids = kwargs.get("source_ids")
-                    hint_token = _DOC_HINT.set(focus_sources(query, self.source_store.chunks(sids) if sids else self.source_store.chunks(
+                    hint_token = _DOC_HINT.set(_named_sources(query, self.source_store.chunks(sids) if sids else self.source_store.chunks(
                         [x["source_id"] for x in self.source_store.list_sources()]), sids, allow_multi_part=True))
                 except Exception:  # gợi ý chỉ để ưu tiên; lỗi thì bỏ qua
                     hint_token = None
@@ -946,6 +1218,7 @@ class ResearchPipeline:
             # OBS-B93-01: gom danh sách citations duy nhất ở cấp ngoài cùng để khớp hợp đồng API /api/chat
             effective["route_effective"] = route_effective
             effective["effective_num_ctx"] = provider.effective_num_ctx
+            effective["llm_call_log"] = list(provider.call_log)
             if isinstance(provenance.get("model"), dict):
                 provenance["model"]["num_ctx"] = provider.effective_num_ctx
             top_citations: list[str] = []
@@ -1076,6 +1349,10 @@ class ResearchPipeline:
             run_state["provenance"] = provenance
         try:
             product_help = product_help_response(query) if product_mode else None
+            source_cits = conversation_context.last_citations if product_mode else None
+            if product_help is None and source_cits is not None:
+                # 10/12: hỏi nguồn của câu trả lời trước: trả từ trích dẫn thật của lượt đó, không truy xuất lại, không gắn nhãn "tài liệu không có"
+                product_help = ("source_lookup", source_answer(list(source_cits)))
             if product_mode and product_help is None and is_library_question(query):
                 # câu hỏi về chính kho ("kho có những tài liệu gì", "mỗi tệp nói về nội dung chính gì"):
                 # trả lời từ danh sách tài liệu thật + dòng mở đầu thật của từng tệp (không gọi mô hình, không đếm thiếu).
@@ -1097,11 +1374,14 @@ class ResearchPipeline:
                 intent, answer = product_help
                 route_effective = "deterministic_library" if intent == "library" else "deterministic_intent"
                 task = Task(task_id="T1", goal=query, domain="general")
+                cited = [str(c["chunk_id"]) for c in (source_cits or ())] if intent == "source_lookup" else []
                 result = TaskResult(
                     task_id=task.task_id,
                     domain=task.domain,
                     status="COMPLETE",
                     answer=answer,
+                    evidence_ids=cited,
+                    citations=cited,
                 )
                 event(
                     "product_help_response",
@@ -1178,9 +1458,10 @@ class ResearchPipeline:
                 event("follow_up_resolved", previous_request=follow_up, is_rag_evidence=False)
             # BUG-CHAT-02: Nếu câu nối tiếp đã có >=3 từ nội dung riêng (vd. "còn làm thêm cuối tuần thì tính hệ số sao?"),
             # giữ nguyên câu mới làm trọng tâm truy xuất (chỉ kèm mã văn bản/năm đang hoạt động nếu thiếu) để tránh từ khóa câu cũ kéo chệch RAG!
-            _q_content_toks = [w for w in re.findall(r"[A-Za-zÀ-ỹĐđ0-9]+", retrieval_base_query.casefold()) if w not in _FOLLOWUP_STOP and len(w) >= 2]
-            if follow_up and product_mode and len(_q_content_toks) >= 3:
-                ent_tail = " ".join(
+            if follow_up and product_mode and _follow_up_keeps_new_focus(retrieval_base_query):
+                # 10/12: câu mới đã nêu thực thể riêng (Điều 5, NĐ 145/2020, FPT…) thì không ghép thực thể của câu trước
+                own_entity = _ENTITY_CODE_RE.search(retrieval_base_query) or re.search(r"\b[A-ZĐ][A-ZĐ0-9]{2,5}\b", retrieval_base_query)
+                ent_tail = "" if own_entity else " ".join(
                     e for e in conversation_context.state.active_entities[-2:]
                     if e.casefold() not in retrieval_base_query.casefold()
                 ).strip()
@@ -1274,7 +1555,11 @@ class ResearchPipeline:
                                 result = again
                     if result.status == "NO_EVIDENCE" and evidence and (not stream or bm25_max >= 1.5):
                         # việc con có đoạn tài liệu (hoặc khớp BM25 rõ) mà tác tử vẫn báo không có: hỏi lại một lần tập trung 4 đoạn đầu
-                        focus_ev = evidence[:4]
+                        # 09/12 (X01): thêm 3 đoạn khớp từ khóa nhất; 4 đoạn đầu theo vector bỏ sót Điều 35 ("báo trước 45 ngày")
+                        from app.retrieval.hybrid import bm25_scores
+                        bm_q = bm25_scores(question, evidence)
+                        by_bm = sorted(evidence, key=lambda c: -bm_q.get(c.chunk_id, 0.0))
+                        focus_ev = list({c.chunk_id: c for c in [*evidence[:2], *by_bm[:3]]}.values())
                         retry_q = f"{query}\n\n(Phần cần trả lời: {question})" if query != question else query
                         retry = await answer_vanilla(provider, retry_q, focus_ev, metrics,
                                                      reply_language=answer_language, product=True,
@@ -1283,7 +1568,9 @@ class ResearchPipeline:
                         if retry.status != "NO_EVIDENCE":
                             retry.task_id, retry.domain = task_id, domain
                             result = retry
-                    if result.status == "NO_EVIDENCE" and not bound and not asks_document_fact(question, bool(evidence)):
+                    # nhiệm vụ con do planner viết lại thường mất chữ "bao nhiêu/mức/thời hạn": xét cả câu hỏi gốc của người dùng
+                    if result.status == "NO_EVIDENCE" and not bound and not asks_document_fact(question, bool(evidence)) \
+                            and not asks_document_fact(query, bool(evidence)):
                         result = await general(True)  # tài liệu có nhưng không nói tới: trả lời phổ thông, nói rõ tài liệu không có
                     elif source == BOTH and "Kiến thức chung:" in result.answer:
                         result.source = BOTH
@@ -1384,6 +1671,12 @@ class ResearchPipeline:
                         metrics=metrics,
                         event=event,
                     )
+                    if product_mode:
+                        candidates = _pin_named_document_content(simple_retrieval_query, candidates, all_chunks, retrieval_trace)
+                        candidates = _pin_year_table_rows(simple_retrieval_query, candidates, all_chunks, retrieval_trace)
+                        candidates = _pin_quoted_dates(simple_retrieval_query, candidates, all_chunks, retrieval_trace)
+                        candidates = _pin_code_rows(simple_retrieval_query, candidates, all_chunks, retrieval_trace)
+                        candidates = _annotate_locators(candidates, all_chunks)
                     metrics.retrieved_chunks += len(candidates)
                     bm25_prio = set(
                         (retrieval_trace.get("from_bm25_only") or [])
@@ -1434,7 +1727,7 @@ class ResearchPipeline:
                             or is_correction_turn
                         )
                     )
-                    conv_snip = conversation_context.recent_turns_snippet(1400) if has_state_context else ""
+                    conv_snip = conversation_context.recent_turns_snippet(1400, drop_assistant=True) if has_state_context else ""
                     # BUG-CHAT-02/03: Ở nhánh RAG cho câu hỏi mới, chỉ giữ trạng thái cấu trúc (ràng buộc, dữ kiện đính chính)
                     # và câu [USER] trước — tuyệt đối không bơm nguyên văn đoạn [ASSISTANT] cũ để model 4B không chép lặp câu trả lời cũ!
                     if conv_snip:
@@ -1449,14 +1742,17 @@ class ResearchPipeline:
                         if is_correction_turn
                         else ""
                     )
+                    # Ngữ cảnh đặt TRƯỚC, câu hỏi hiện tại đặt CUỐI và gắn nhãn: model 4B từng trả lời lại câu cũ khi câu mới
+                    # đứng đầu còn câu [USER] cũ đứng sau ("Còn làm thêm ngày nghỉ hằng tuần thì sao?" → lặp 300% ngày lễ).
                     answer_query = (
                         "\n\n".join(
                             part for part in (
-                                effective_query,
-                                (f"(Ngữ cảnh chủ đề trước — CHỈ dùng để hiểu ý ngầm nếu câu hiện tại thiếu chủ ngữ, TUYỆT ĐỐI KHÔNG trả lời lại câu hỏi cũ này: {follow_up})" if (follow_up and len(_q_content_toks) < 3) else ""),
                                 (f"[TRẠNG THÁI & NGỮ CẢNH HỘI THOẠI — chỉ dùng để giữ ràng buộc, đại từ và dữ kiện người dùng đã đính chính; KHÔNG phải bằng chứng tài liệu]:\n{conv_snip}" if conv_snip else ""),
+                                (f"(Ngữ cảnh chủ đề trước — CHỈ dùng để hiểu ý ngầm nếu câu hiện tại thiếu chủ ngữ, TUYỆT ĐỐI KHÔNG trả lời lại câu hỏi cũ này: {follow_up})" if (follow_up and not _follow_up_keeps_new_focus(retrieval_base_query)) else ""),
                                 correction_guard,
                                 ltm_block,
+                                (f"{CURRENT_QUESTION_MARK} (chỉ trả lời đúng câu này; nếu là câu hỏi tiếp nối thì trả lời phần MỚI được hỏi, không lặp lại câu trả lời của lượt trước): {effective_query}"
+                                 if (follow_up or conv_snip) else effective_query),
                             ) if part
                         )
                         if has_state_context else effective_query
@@ -1486,7 +1782,9 @@ class ResearchPipeline:
                             if redo.answer.strip():
                                 redo.task_id, redo.domain = "T1", answerer
                                 result = redo
-                    if upgrade_suggested and result.answer.strip() and not _STRICT_JSON_RE.search(effective_query):
+                    from app.core.answer_checks import order_items
+                    if upgrade_suggested and result.answer.strip() and not _STRICT_JSON_RE.search(effective_query) \
+                            and len(order_items(query, "\n".join(c.text or "" for c in selected))) < 2:  # báo giá đã tính đủ bằng mã
                         hint_msg = _localized_upgrade_hint(answer_language)
                         if "Điều phối" not in result.answer and "Orchestrate" not in result.answer and "Orchestration" not in result.answer and "オーケストレーション" not in result.answer:
                             result.answer = result.answer.rstrip() + hint_msg
@@ -1526,8 +1824,8 @@ class ResearchPipeline:
                             ch = chunks_by_id.get(cid)
                             if ch and cid not in product_evidence_seen:
                                 product_evidence_seen.add(cid)
-                                product_evidence.append(ch.text)
-                run_token_cap = max(20000, cfg.max_run_tokens) - prior_tokens
+                                product_evidence.append(_evidence_with_source(ch))
+                run_token_cap = max(PRODUCT_RUN_TOKEN_FLOOR, cfg.max_run_tokens) - prior_tokens
                 per_task_budget = max(1400, cfg.max_context_tokens // max(1, len(tasks)))
                 for task in ordered:
                     if task.task_id in completed:
@@ -1555,14 +1853,15 @@ class ResearchPipeline:
                     res_obj = await by_source(
                         task.task_id, task.domain, task.goal, selected,
                         lambda hint, ev: execute_task(provider, task, ev, metrics, reply_language=answer_language, upstream=upstream,
-                                                      product=product_mode, user_request=query if product_mode else None, extra_hint=hint),
+                                                      product=product_mode, user_request=query if product_mode else None, extra_hint=hint,
+                                                      other_goals=[t.goal for t in ordered if t.task_id != task.task_id] if product_mode else None),
                     )
                     completed[task.task_id] = res_obj
                     task_results.append(res_obj)
                     for c in selected:
                         if c.chunk_id not in product_evidence_seen:
                             product_evidence_seen.add(c.chunk_id)
-                            product_evidence.append(c.text)
+                            product_evidence.append(_evidence_with_source(c))
                     event("task_completed", result=asdict(res_obj))
                     if checkpoint_session_factory is not None and owner_user_id:
                         try:
@@ -1585,6 +1884,10 @@ class ResearchPipeline:
                     if metrics.input_tokens + metrics.output_tokens > max(1000, run_token_cap):
                         event("run_budget_exceeded", total_tokens=prior_tokens + metrics.input_tokens + metrics.output_tokens)
                         break
+                skipped = budget_skipped_results(ordered, completed) if product_mode else []
+                if skipped:
+                    event("tasks_skipped_budget", task_ids=[r.task_id for r in skipped])
+                    task_results.extend(skipped)
                 cancel_token.check()
                 event("synthesis_started", task_count=len(task_results))
                 _nctx_s = max(2048, int(getattr(provider, "effective_num_ctx", 0) or getattr(provider, "num_ctx", 0) or 4096))
@@ -1942,7 +2245,7 @@ class ResearchPipeline:
                     # Nhu cầu ước từ lượt truy xuất sơ bộ (chưa có ngữ cảnh phụ thuộc); giữ lại để tái dùng cho task độc lập (MA-03).
                     for task in ordered:
                         pt: dict = {}
-                        sub_qs = _task_subqueries(task, query) if product_mode else []
+                        sub_qs = _task_subqueries(task, query, len(ordered)) if product_mode else []
                         if product_mode and len(sub_qs) >= 2:
                             eff_k = min(12, max(cfg.task_top_k, len(sub_qs) * 2 + 2))
                             preview[task.task_id] = await self._retrieve_multi_aspect(
@@ -1986,7 +2289,7 @@ class ResearchPipeline:
                         retrieval_trace.update(preview_traces.get(task.task_id) or {})
                         retrieval_trace["reused_preview"] = True
                     else:
-                        sub_qs = _task_subqueries(task, query) if product_mode else []
+                        sub_qs = _task_subqueries(task, query, len(ordered)) if product_mode else []
                         if product_mode and len(sub_qs) >= 2:
                             if dependency_context:
                                 sub_qs = [f"{sub_qs[0]} {dependency_context}".strip(), *sub_qs[1:]]
@@ -2031,6 +2334,14 @@ class ResearchPipeline:
                         event=event,
                         task_id=task.task_id,
                     )
+                    if product_mode:  # như nhánh nhanh: câu nêu ≥2 số hiệu thì giữ bảng nội dung của từng văn bản được nêu
+                        candidates = _pin_named_document_content(query, candidates, all_chunks, retrieval_trace)
+                        # 10/12 (R1 S3R1-2): năm lấy từ mục tiêu tác tử; nhãn dòng bảng ("vùng I") khớp cả câu gốc vì planner hay viết mục tiêu bằng tiếng Anh
+                        candidates = _pin_year_table_rows(task.goal, candidates, all_chunks, retrieval_trace,
+                                                          label_query=f"{task.goal}\n{query}")
+                        candidates = _pin_quoted_dates(query, candidates, all_chunks, retrieval_trace)
+                        candidates = _pin_code_rows(query, candidates, all_chunks, retrieval_trace)
+                        candidates = _annotate_locators(candidates, all_chunks)
                     metrics.retrieved_chunks += len(candidates)
                     task_prio = set(
                         (retrieval_trace.get("locator_pinned") or [])
@@ -2087,20 +2398,21 @@ class ResearchPipeline:
                     result = await by_source(
                         task.task_id, task.domain, task.goal, selected,
                         lambda hint, ev: execute_task(provider, task, ev, metrics, reply_language=answer_language, upstream=upstream,
-                                                      product=product_mode, user_request=worker_user_req if product_mode else None, extra_hint=hint),
+                                                      product=product_mode, user_request=worker_user_req if product_mode else None, extra_hint=hint,
+                                                      other_goals=[t.goal for t in ordered if t.task_id != task.task_id] if product_mode else None),
                         search=search_more if product_mode else None,
                         bm25_max=float(retrieval_trace.get("bm25_max") or 0.0))
                     metrics.generation_latency_ms += int((time.perf_counter() - g0) * 1000)
                     return result, [*selected, *found_more]
 
-                run_token_cap = max(20000, cfg.max_run_tokens) if product_mode else cfg.max_run_tokens
+                run_token_cap = max(PRODUCT_RUN_TOKEN_FLOOR, cfg.max_run_tokens) if product_mode else cfg.max_run_tokens
 
                 def record(task, result, selected) -> bool:
                     """Ghi kết quả theo thứ tự kế hoạch; trả True khi vượt ngân sách token của lượt."""
                     for c in selected:
                         if c.chunk_id not in product_evidence_seen:
                             product_evidence_seen.add(c.chunk_id)
-                            product_evidence.append(c.text)
+                            product_evidence.append(_evidence_with_source(c))
                     completed[task.task_id] = result
                     task_results.append(result)
                     event("task_completed", result=asdict(result))
@@ -2147,6 +2459,10 @@ class ResearchPipeline:
                         outcomes = await asyncio.gather(*(gated(t) for t in wave))
                         if any([record(t, *o) for t, o in zip(wave, outcomes)]):
                             break
+                skipped = budget_skipped_results(ordered, completed) if product_mode else []
+                if skipped:
+                    event("tasks_skipped_budget", task_ids=[r.task_id for r in skipped])
+                    task_results.extend(skipped)
                 cancel_token.check()
                 event("synthesis_started", task_count=len(task_results))
                 g0 = time.perf_counter()
@@ -2172,9 +2488,18 @@ class ResearchPipeline:
                     ltm_block,
                 ]
                 conv_snip = "\n\n".join(p for p in conv_snip_parts if p) or None
-                answer = await synthesize(provider, query, task_results, metrics, reply_language=answer_language, max_output_tokens=synth_limit,
-                                          evidence_text="\n".join(product_evidence) if product_mode else None,
-                                          conversation_snippet=conv_snip)
+                # 11/12 (đối chứng): kế hoạch chỉ còn một việc thì câu trả lời của Agent đó là câu trả lời cuối; gọi thêm bước
+                # Tổng hợp chỉ chép lại. Bật PRODUCT_SINGLE_TASK_DIRECT=on (mặc định tắt, ô chat giữ nguyên).
+                _direct = (product_mode and len(task_results) == 1 and task_results[0].status in ("COMPLETE", "PARTIAL")
+                           and (task_results[0].answer or "").strip() and not has_state_for_synth
+                           and os.getenv("PRODUCT_SINGLE_TASK_DIRECT", "off").strip().lower() in {"1", "on", "true", "yes"})
+                if _direct:
+                    event("synthesis_skipped", reason="single_task")
+                    answer = task_results[0].answer
+                else:
+                    answer = await synthesize(provider, query, task_results, metrics, reply_language=answer_language, max_output_tokens=synth_limit,
+                                              evidence_text="\n".join(product_evidence) if product_mode else None,
+                                              conversation_snippet=conv_snip)
                 metrics.generation_latency_ms += int((time.perf_counter() - g0) * 1000)
                 if knowledge_on and task_results and all(r.source == GENERAL for r in task_results) \
                         and not any(m in answer for m in ("iến thức chung", "eneral knowledge")):
@@ -2202,6 +2527,11 @@ class ResearchPipeline:
                     else:
                         answer = annotate(answer, review, answer_language)
 
+            # 12/12 (demo A2): cảnh báo "Cần kiểm tra lại" của việc con không được rơi mất ở bước tổng hợp
+            for r in task_results:
+                for w in re.findall(r"^> \*\*Cần kiểm tra lại:\*\*.*$", r.answer or "", re.M):
+                    if w not in (answer or ""):
+                        answer = (answer or "").rstrip() + "\n\n" + w
             status = "COMPLETE" if task_results and all(r.status == "COMPLETE" for r in task_results) else "PARTIAL"
             _ans_plain = re.sub(r"[*_`]+", "", answer or "")
             _GAP_MARKERS = (
@@ -2289,6 +2619,15 @@ class ResearchPipeline:
                 status = "COMPLETE"
             if task_results and all(r.status == "NO_EVIDENCE" for r in task_results):
                 status = "NO_EVIDENCE"
+            if product_mode:
+                answer = strip_question_echo(answer, query)
+                _sel = {str(i) for ev in events if ev.get("stage") in ("vanilla_retrieval", "task_retrieval") for i in ev.get("selected") or []}
+                _sel_chunks = [c for c in all_chunks if c.chunk_id in _sel]
+                answer = restore_units(expand_cross_refs(answer, _sel_chunks), _sel_chunks)
+                answer = fix_doc_numbers(answer, "\n".join([c.text for c in _sel_chunks] + [c.source_name or "" for c in _sel_chunks]))
+                _sel_srcs = {c.source_id for c in _sel_chunks}  # số hiệu luật thường ở đoạn đầu văn bản, không nằm trong đoạn đã chọn
+                answer = fix_law_numbers(answer, "\n".join(c.text for c in all_chunks if c.source_id in _sel_srcs))
+                answer = fix_doc_by_value(answer, [c for c in all_chunks if c.source_id in _sel_srcs])
             # 30/11: ô chat sản phẩm ghi nguồn cho từng câu (một câu trả lời thường lấy ý từ nhiều trang)
             grounded = [r for r in task_results if r.source == "documents" and r.status != "NO_EVIDENCE"]
             if product_mode and attribution_enabled() and status != "NO_EVIDENCE" and len(grounded) == len(task_results) and grounded \
@@ -2296,9 +2635,18 @@ class ResearchPipeline:
                 read = list(dict.fromkeys(str(i) for ev in events if ev.get("stage") in ("vanilla_retrieval", "task_retrieval") for i in ev.get("selected") or []))
                 cited = list(dict.fromkeys(str(c) for r in grounded for c in r.citations))
                 by_id = {c.chunk_id: c for c in all_chunks}
-                evidence = [by_id[i] for i in dict.fromkeys(cited + read) if i in by_id]
+                evidence = _annotate_locators([by_id[i] for i in dict.fromkeys(cited + read) if i in by_id], all_chunks)
                 g0 = time.perf_counter()
-                linked = await attach_sources(provider, answer, evidence, metrics, answer_language)
+                extra_allowed = numbers(query)
+                for r in grounded:
+                    extra_allowed.update(getattr(r, "computed_numbers", None) or ())
+                # 09/12: "Tổng tiền làm thêm là 1.557.692,31" = tổng hai kết quả máy tính (865.384,62 + 692.307,69)
+                comp = sorted({float(x) for x in extra_allowed if re.fullmatch(r"\d+(?:\.\d+)?", x) and float(x) >= 1000})[:12]
+                extra_allowed |= {f"{a + b:.2f}" for i, a in enumerate(comp) for b in comp[i + 1:]}
+                # số là kết quả phép tính nêu rõ trong câu trả lời, mọi toán hạng có trong tài liệu (5.700.000 − 5.310.000 = 390.000):
+                # câu kết luận chứa số đó không bị ghi "Chưa thấy nguồn"
+                extra_allowed |= _verified_arithmetic_results(answer, numbers("\n".join(c.text for c in evidence)) | extra_allowed)
+                linked = await attach_sources(provider, answer, evidence, metrics, answer_language, extra_allowed=extra_allowed)
                 metrics.generation_latency_ms += int((time.perf_counter() - g0) * 1000)
                 event("sources_attached", attach_status=linked["status"], checked=linked["checked"], unsupported=len(linked["unsourced"]),
                       citations=linked["citations"], latency_ms=int((time.perf_counter() - g0) * 1000))
@@ -2308,6 +2656,22 @@ class ResearchPipeline:
                         grounded[0].citations = list(linked["citations"])
                     else:
                         grounded[0].citations = list(dict.fromkeys([*grounded[0].citations, *(c for c in linked["citations"] if c not in cited)]))
+            if product_mode and status != "NO_EVIDENCE":
+                from app.core.answer_checks import anchor_code_rows, backfill_code_rows
+                _anchor_srcs = {c.source_id for c in all_chunks if c.chunk_id in set(re.findall(r"src_[0-9a-f]+_c\d+", answer))}
+                _before_ids = set(re.findall(r"src_[0-9a-f]+_c\d+", answer))
+                answer = backfill_code_rows(answer, query, [c for c in all_chunks if c.source_id in _anchor_srcs])
+                _new_ids = [i for i in dict.fromkeys(re.findall(r"src_[0-9a-f]+_c\d+", answer)) if i not in _before_ids]
+                if _new_ids and task_results:
+                    event("table_rows_backfilled", chunks=_new_ids)
+                    task_results[0].citations = list(dict.fromkeys([*task_results[0].citations, *_new_ids]))
+                answer, _swaps = anchor_code_rows(answer, query, [c for c in all_chunks if c.source_id in _anchor_srcs])
+                if _swaps:
+                    event("citations_reanchored", swaps=_swaps)
+                    for r in task_results:
+                        r.citations = list(dict.fromkeys(_swaps.get(c, c) for c in r.citations))
+            if product_mode:
+                answer = bracket_chunk_ids(answer)
             lifecycle_status = "COMPLETED"
             event(
                 "run_finished",
@@ -2413,7 +2777,7 @@ def dependency_waves(tasks: list) -> list[list]:
     return waves
 
 
-def _task_subqueries(task, query: str) -> list[str]:
+def _task_subqueries(task, query: str, n_tasks: int = 0) -> list[str]:
     """Tạo danh sách sub-query độc lập cho task có nhiều evidence_needs/locator, tránh nối phẳng gây pha loãng vector."""
     primary = _task_query(task, query)
     needs = [str(n).strip() for n in (getattr(task, "evidence_needs", None) or []) if str(n).strip()]
@@ -2421,6 +2785,23 @@ def _task_subqueries(task, query: str) -> list[str]:
 
     task_locs = extract_query_locators(f"{task.goal} {' '.join(needs)}")
     out: list[str] = [primary]
+    # Planner 4B hay viết nhiệm vụ bằng tiếng Anh (evidence_needs chỉ giữ tên văn bản tiếng Việt) nên BM25 khớp "Bộ luật …
+    # 2019" ở đoạn hiệu lực thay vì điều luật được hỏi: thêm vế câu hỏi gốc tiếng Việt tương ứng làm một khía cạnh.
+    goal_plain = re.sub(r"\b(?:Nghĩa vụ|Mối quan ngại|Yêu cầu)\s*:.*", " ", str(task.goal or ""), flags=re.S)
+    # 09/12 (X07): tên văn bản tiếng Việt trong nhiệm vụ tiếng Anh ("... under Thông tư 08/2021/TT-BGDĐT ...") không làm nó thành tiếng Việt
+    goal_plain = re.sub(r"(?:Bộ luật|Luật|Nghị định|Thông tư|Quyết định|Nghị quyết)(?:\s+[A-ZĐÀ-Ỹ][\wÀ-ỹ]*)*|\S*\d+/\d{4}\S*", " ", goal_plain)
+    _words = re.findall(r"[^\W\d_]+", goal_plain)
+    # đếm từ có dấu thay vì reply_language_of: "Determine if Theo … requires …" bị nhận là tiếng Việt chỉ vì chữ "Theo"
+    goal_is_en = len(_words) >= 4 and sum(bool(re.search(r"[À-ỹĐđ]", w)) for w in _words) < 0.15 * len(_words)
+    if reply_language_of(query) == "vi" and goal_is_en:
+        parts = [p.strip(" .;,-") for p in re.split(r"\(\d{1,2}\)", query)[1:] if len(p.strip()) >= 12]
+        m = re.fullmatch(r"T(\d+)", str(getattr(task, "task_id", "") or ""))
+        # shortcut: ghép nhiệm vụ Ti với vế (i) theo thứ tự, chỉ khi số vế đánh số bằng số nhiệm vụ; ngược lại dùng cả câu hỏi
+        matched = bool(m and parts and len(parts) == n_tasks and int(m.group(1)) <= len(parts))
+        vi_q = parts[int(m.group(1)) - 1] if matched else query
+        # 09/12 (X07): khi chỉ 1 nhiệm vụ hoặc ghép đúng vế, câu tiếng Việt đứng trước để BM25/xen kẽ ưu tiên điều khoản đúng
+        # (nhiệm vụ tiếng Anh kéo 3 trang bìa "Thông tư 08/2021" chiếm hết ngân sách 1.210 token, mất Điều 11 ngưỡng 1,4)
+        out.insert(0, vi_q) if matched or n_tasks <= 1 else out.append(vi_q)
     goal_head = " ".join(str(task.goal or "").split()[:14])
     for need in needs[:4]:
         if need.casefold() in str(task.goal or "").casefold() and len(needs) == 1:
@@ -2445,7 +2826,7 @@ def _extract_quick_aspects(query: str) -> list[str]:
     if not q:
         return []
     locs = extract_query_locators(q)
-    parts = [p.strip(" .;,-") for p in re.split(r"(?:\(\d+\)|;\s+|\s+và\s+(?=nêu|so sánh|liệt kê|phân biệt|tính|cho biết))", q, flags=re.I) if len(p.strip()) >= 12]
+    parts = [p.strip(" .;,-") for p in re.split(r"(?:\(\d{1,2}\)|;\s+|\?\s+(?=\S)|\s+và\s+(?=nêu|so sánh|liệt kê|phân biệt|tính|cho biết))", q, flags=re.I) if len(p.strip()) >= 12]
     aspects: list[str] = [q]
     if len(parts) >= 2:
         for p in parts[:3]:
@@ -2455,7 +2836,17 @@ def _extract_quick_aspects(query: str) -> list[str]:
         for kind, val in locs[:3]:
             unit = "Slide" if kind == "page" else kind.capitalize()
             aspects.append(f"{unit} {val} {q[:120]}")
+    # Câu nêu ≥2 số hiệu văn bản: số hiệu khớp mạnh đoạn "thay thế Nghị định 74/2024…" nên bảng nội dung bị đẩy xuống;
+    # thêm khía cạnh bỏ số hiệu để tìm theo nội dung được hỏi.
+    if len(set(_DOC_NUMBER_IN_QUERY.findall(q))) >= 2:
+        content = " ".join(_DOC_NUMBER_IN_QUERY.sub(" ", q).split())
+        if len(content) >= 12:
+            aspects.insert(1, content)
     return aspects[:4]
+
+
+_DOC_NUMBER_IN_QUERY = re.compile(
+    r"(?i)(?:\b(?:Nghị định|Luật|Thông tư|Quyết định|Nghị quyết)\s+(?:số\s+)?)?\b\d{1,4}/(?:19|20)\d{2}/[\wĐđ-]+")
 
 
 def _task_query(task, query: str) -> str:
@@ -2467,6 +2858,13 @@ def _task_query(task, query: str) -> str:
     text = f"{task.goal} {' '.join(task.evidence_needs)}".strip()
     stripped_anchor = re.sub(r"\b(?:Nghĩa vụ|Mối quan ngại|Yêu cầu)\s*:", " ", text, flags=re.IGNORECASE)
     if reply_language_of(query) == "vi" and reply_language_of(stripped_anchor) != "vi":
+        return f"{text} {query}"
+    # 09/12: nhiệm vụ tiếng Anh chen tên văn bản tiếng Việt ("Determine if Theo Thông tư 08/2021 ... academic warning") vẫn bị
+    # nhận là tiếng Việt nên không ghép câu hỏi gốc → chỉ truy xuất được phần đầu thông tư, Điều phối báo không có bằng chứng
+    # trong khi Hỏi nhanh trả đúng. Đo tỉ lệ chữ có dấu thay vì nhãn ngôn ngữ.
+    letters = re.findall(r"[^\W\d_]", stripped_anchor)
+    marked = re.findall(r"[À-ỹĐđ]", stripped_anchor)
+    if reply_language_of(query) == "vi" and letters and len(marked) / len(letters) < 0.08:
         return f"{text} {query}"
     if active_pack()["plan_rules"] and reply_language_of(text) != reply_language_of(query):
         return f"{text} {query}"

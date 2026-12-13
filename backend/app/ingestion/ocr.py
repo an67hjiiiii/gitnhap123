@@ -1,8 +1,4 @@
-"""Nhận dạng chữ (OCR) cho bản scan và ảnh chụp (đợt 10), chạy cục bộ bằng Tesseract có gói tiếng Việt.
-
-Không thêm thư viện Python: gọi chương trình `tesseract` (TESSERACT_CMD, PATH, hoặc thư mục cài mặc định trên Windows).
-PDF scan: lấy ảnh nhúng trong từng trang bằng pypdf (đã có sẵn) rồi nhận dạng. Máy chưa cài Tesseract thì báo rõ, không đoán.
-"""
+"""OCR cục bộ: OpenCV + Tesseract hoặc VietOCR; PDF scan kết xuất toàn trang qua PDFium."""
 from __future__ import annotations
 
 import io
@@ -12,6 +8,11 @@ import struct
 import subprocess
 import tempfile
 import zlib
+import importlib.util
+import hashlib
+from dataclasses import dataclass, field
+from importlib.metadata import version, PackageNotFoundError
+from functools import lru_cache
 from pathlib import Path
 
 IMAGE_EXTENSIONS = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".tif": "image/tiff", ".tiff": "image/tiff"}
@@ -26,7 +27,7 @@ def tesseract_cmd() -> str | None:
     return cmd or None
 
 
-def ocr_status() -> dict:
+def _tesseract_status() -> dict:
     """{available, languages, reason}: có chạy OCR tiếng Việt được không."""
     cmd = tesseract_cmd()
     if not cmd:
@@ -41,17 +42,160 @@ def ocr_status() -> dict:
     return {"available": True, "languages": sorted(langs)}
 
 
-def ocr_image(data: bytes, suffix: str = ".png") -> str:
+@dataclass
+class OcrResult:
+    text: str
+    engine: str
+    preprocessing: list[str] = field(default_factory=list)
+    pages: int = 1
+    page_methods: list[str] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
+
+    def provenance(self) -> dict:
+        packages = {}
+        for name in ('opencv-python-headless', 'pillow') + (('vietocr', 'torch') if self.engine == 'vietocr' else ()):
+            try:
+                packages[name] = version(name)
+            except PackageNotFoundError:
+                pass
+        out = {'ocr': self.engine, 'ocr_langs': LANGS, 'ocr_preprocessing': self.preprocessing,
+               'ocr_pages': self.pages, 'page_count': self.pages, 'ocr_packages': packages, 'ocr_pipeline': 'ocr-v3',
+               'ocr_page_methods': self.page_methods, 'ocr_warnings': self.warnings,
+               'ocr_review_status': 'unreviewed' if self.engine != 'text' else 'not_required'}
+        if self.engine == 'vietocr':
+            from app.ingestion.vietocr_engine import weights_path
+            out['ocr_model'] = 'vgg_seq2seq'
+            out['ocr_model_sha256'] = _model_hash(str(weights_path()), weights_path().stat().st_mtime_ns)
+            out['ocr_line_detector'] = 'tesseract-tsv+opencv-fallback'
+        return out
+
+
+@lru_cache(maxsize=2)
+def _model_hash(path: str, stamp: int) -> str:
+    with open(path, 'rb') as f:
+        return hashlib.file_digest(f, 'sha256').hexdigest()
+
+
+def resolve_engine(engine: str | None = None) -> str:
+    selected = engine or os.getenv('OCR_ENGINE', 'tesseract')
+    if selected not in ('tesseract', 'vietocr'):
+        raise ValueError('OCR_ENGINE: bộ nhận dạng không hợp lệ')
+    return selected
+
+
+def engine_status(engine: str) -> dict:
+    selected = resolve_engine(engine)
+    status = _tesseract_status()
+    if not status['available']:
+        return status
+    if selected == 'vietocr':
+        from app.ingestion.vietocr_engine import weights_path
+        if not weights_path().is_file():
+            return {'available': False, 'reason': 'Chưa tải trọng số VietOCR. Chạy bước thiết lập OCR trên máy chủ.'}
+        if not all((weights_path().parent / name).is_file() for name in ('base.yml', 'vgg-seq2seq.yml')):
+            return {'available': False, 'reason': 'Thiếu cấu hình cục bộ VietOCR. Chạy lại bước thiết lập OCR.'}
+        if any(importlib.util.find_spec(name) is None for name in ('vietocr', 'torch', 'torchvision')):
+            return {'available': False, 'reason': 'Máy chủ chưa cài đủ thư viện VietOCR/PyTorch.'}
+    return status
+
+
+def ocr_status() -> dict:
+    selected = resolve_engine()
+    engines = {name: engine_status(name) for name in ('tesseract', 'vietocr')}
+    return {**engines[selected], 'default_engine': selected, 'engines': engines}
+
+
+def _tesseract(data: bytes, suffix: str = '.png', *, tsv: bool = False, psm: str | None = None) -> str:
     cmd = tesseract_cmd()
     if not cmd:
         raise RuntimeError("OCR_UNAVAILABLE")
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp) / f"page{suffix}"
         path.write_bytes(data)
-        out = subprocess.run([cmd, str(path), "stdout", "-l", LANGS], capture_output=True, timeout=180)
+        args = [cmd, str(path), 'stdout', '-l', LANGS]
+        if psm:
+            args += ['--psm', psm]
+        if tsv:
+            args.append('tsv')
+        out = subprocess.run(args, capture_output=True, timeout=180,
+                             creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
     if out.returncode != 0:
         raise RuntimeError("OCR_FAILED: " + out.stderr.decode("utf-8", "replace")[:200])
     return out.stdout.decode("utf-8", "replace").strip()
+
+
+def _recognize_single_image(data: bytes, selected: str) -> OcrResult:
+    from app.ingestion.ocr_preprocess import prepare_image
+    image, steps = prepare_image(data)
+    status = engine_status(selected)
+    if not status['available']:
+        raise RuntimeError('OCR_UNAVAILABLE: ' + status['reason'])
+    if selected == 'tesseract':
+        # 10/12: trang có bảng kẻ ô (bảng học phí, bảng chứng chỉ) đọc theo lưới ô thay vì theo khối chữ
+        import numpy as np
+        from app.ingestion.ocr_tables import recognize_table_page
+
+        def run_tsv(gray, psm):
+            encoded = io.BytesIO()
+            Image.fromarray(gray).save(encoded, format='PNG')
+            return _tesseract(encoded.getvalue(), tsv=True, psm=psm)
+
+        from PIL import Image
+        table_text = recognize_table_page(np.array(image.convert('L')), run_tsv)
+        if table_text:
+            return OcrResult(table_text, selected, [*steps, 'ruled-table-grid'],
+                             warnings=['Cần đối chiếu dấu, số liệu và thứ tự đọc với ảnh gốc.'])
+    from app.ingestion.ocr_preprocess import column_regions
+    regions = column_regions(image)
+    parts = []
+    for box in regions:
+        region = image.crop(box)
+        encoded = io.BytesIO()
+        region.save(encoded, format='PNG')
+        if selected == 'vietocr':
+            try:
+                from app.ingestion.vietocr_engine import recognize
+                content = recognize(region, _tesseract(encoded.getvalue(), tsv=True))
+            except (ValueError, KeyError, ImportError, OSError) as exc:
+                raise RuntimeError('OCR_FAILED: VietOCR không nạp hoặc chạy được mô hình cục bộ') from exc
+        else:
+            content = _tesseract(encoded.getvalue())
+        parts.append(content)
+    if len(regions) > 1: steps.append('columns-left-to-right')
+    text = '\n\n'.join(parts)
+    return OcrResult(text, selected, steps, warnings=['Cần đối chiếu dấu, số liệu và thứ tự đọc với ảnh gốc.'])
+
+
+def recognize_image(data: bytes, suffix: str = '.png', *, engine: str | None = None) -> OcrResult:
+    selected = resolve_engine(engine)
+    from PIL import Image, UnidentifiedImageError
+    try:
+        with Image.open(io.BytesIO(data)) as image:
+            count = getattr(image, 'n_frames', 1)
+            if count > 50:
+                raise RuntimeError('OCR_PAGE_LIMIT')
+            if count > 1:
+                texts, steps, warnings = [], [], []
+                for n in range(count):
+                    image.seek(n)
+                    if image.width * image.height > 25_000_000:
+                        raise RuntimeError('OCR_IMAGE_LIMIT')
+                    encoded = io.BytesIO()
+                    image.save(encoded, 'PNG')
+                    result = _recognize_single_image(encoded.getvalue(), selected)
+                    if not result.text.strip():
+                        raise RuntimeError(f'OCR_PAGE_UNREADABLE: {n+1}')
+                    texts.append(f'[Trang {n+1}]\n{result.text}')
+                    steps.extend(s for s in result.preprocessing if s not in steps)
+                    warnings.extend(w for w in result.warnings if w not in warnings)
+                return OcrResult('\n\n'.join(texts), selected, steps, count, ['ocr']*count, warnings)
+    except (UnidentifiedImageError, OSError):
+        pass  # prepare_image trả lỗi thống nhất cho ảnh hỏng
+    return _recognize_single_image(data, selected)
+
+
+def ocr_image(data: bytes, suffix: str = '.png') -> str:
+    return recognize_image(data, suffix).text
 
 
 def _encode_png(width: int, height: int, raw: bytes, channels: int) -> bytes:
@@ -116,28 +260,71 @@ def _extract_pdf_xobject_images(page) -> list[tuple[bytes, str]]:
     return out
 
 
-def ocr_pdf(data: bytes, max_pages: int = 50) -> str:
-    """Nhận dạng ảnh nhúng của từng trang PDF scan (hỗ trợ cả máy có hoặc không cài Pillow)."""
+def recognize_pdf(data: bytes, max_pages: int = 50, *, engine: str | None = None) -> OcrResult:
+    """Dựng toàn trang qua worker PDFium cô lập; không bỏ trang âm thầm."""
     from pypdf import PdfReader
-
+    from app.ingestion.page_render import _run
+    selected = resolve_engine(engine)
+    from app.ingestion.page_stats import PageProbe
     texts = []
     reader = PdfReader(io.BytesIO(data), strict=False)
-    for number, page in enumerate(reader.pages[:max_pages], start=1):
-        parts = []
-        extracted: list[tuple[bytes, str]] = []
-        try:
-            for image in page.images:
-                suffix = Path(image.name).suffix.lower() or ".png"
-                extracted.append((image.data, suffix if suffix in IMAGE_EXTENSIONS else ".png"))
-        except ImportError:
-            extracted = _extract_pdf_xobject_images(page)
-        except Exception:
-            extracted = _extract_pdf_xobject_images(page)
-        for img_bytes, suffix in extracted:
-            parts.append(ocr_image(img_bytes, suffix))
-        if any(p.strip() for p in parts):
-            texts.append(f"## Trang {number}\n" + "\n".join(p for p in parts if p.strip()))
-    return "\n\n".join(texts)
+    count = len(reader.pages)
+    # Giới hạn áp cho số trang phải OCR; trang có sẵn chữ chỉ đọc text nên PDF luật dài (79 trang) vẫn nạp được.
+    if count > max_pages * 20:
+        raise RuntimeError('OCR_PAGE_LIMIT')
+    ocr_pages = 0
+    steps, methods, warnings = [], [], []
+    native_pages: list[tuple[int, int, object, str]] = []  # (vị trí trong texts, số trang, trang, chữ) để dựng lại bảng
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / 'scan.pdf'
+        path.write_bytes(data)
+        for number in range(1, count + 1):
+            page = reader.pages[number-1]
+            probe = PageProbe(page)
+            try:
+                native = (page.extract_text(visitor_operand_before=probe) or '').strip()
+            except TypeError:  # đối tượng tối thiểu trong test
+                native = (page.extract_text() or '').strip()
+            if native and sum(share for _, share in probe.images) < .30:
+                native_pages.append((len(texts), number, page, native))
+                texts.append(f'[Trang {number}]\n{native}')
+                methods.append('text')
+                continue
+            ocr_pages += 1
+            if ocr_pages > max_pages:
+                raise RuntimeError('OCR_PAGE_LIMIT')
+            result = recognize_image(_run(str(path), number, 2200), engine=selected)
+            if 'pdfium-full-page' not in steps:
+                steps.append('pdfium-full-page')
+            steps.extend(s for s in result.preprocessing if s not in steps)
+            warnings.extend(w for w in result.warnings if w not in warnings)
+            if result.text.strip():
+                content = result.text
+                if native:
+                    existing = {line.strip().casefold() for line in content.splitlines()}
+                    extra = [line for line in native.splitlines() if line.strip().casefold() not in existing]
+                    content = '\n'.join(extra + [content])
+                texts.append(f'[Trang {number}]\n{content}')
+                methods.append('hybrid' if native else 'ocr')
+            elif native:
+                raise RuntimeError(f'OCR_PAGE_UNREADABLE: {number}')
+            elif probe.images or probe.content > 4000 or getattr(page, 'images', []):
+                raise RuntimeError(f'OCR_PAGE_UNREADABLE: {number}')
+            else:
+                methods.append('blank')
+    # bảng số bị pypdf đọc theo cột trên trang có chữ: dựng lại theo dòng (chỉ tiêu | năm: số), cùng cách với documents.py
+    from app.ingestion.pdf_tables import boilerplate_lines, table_aware_page_text
+    bp = boilerplate_lines([native for *_, native in native_pages])
+    for pos, number, page, native in native_pages:
+        rebuilt = table_aware_page_text(page, native, bp)
+        if rebuilt != native:
+            texts[pos] = f'[Trang {number}]\n{rebuilt}'
+    actual_engine = selected if any(m in ('ocr', 'hybrid') for m in methods) else 'text'
+    return OcrResult('\n\n'.join(texts), actual_engine, steps, count, methods, warnings)
+
+
+def ocr_pdf(data: bytes, max_pages: int = 50) -> str:
+    return recognize_pdf(data, max_pages).text
 
 
 __all__ = ["IMAGE_EXTENSIONS", "ocr_image", "ocr_pdf", "ocr_status", "tesseract_cmd"]

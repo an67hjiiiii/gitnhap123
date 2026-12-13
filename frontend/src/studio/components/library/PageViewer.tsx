@@ -13,7 +13,7 @@ type Props = { sourceId: string; page?: number; onClose: () => void; onAsk?: (qu
 
 export function PageViewer({ sourceId, page = 1, onClose, onAsk }: Props) {
   const info = pageInfo(sourceId);
-  const total = Math.max(1, info?.file === 'pdf' ? info.pages : 1);
+  const total = Math.max(1, info?.pages || 1);
   const [at, setAt] = useState(Math.min(Math.max(1, page), total));
   const [state, setState] = useState<'load' | 'ok' | 'error'>('load');
   const [retry, setRetry] = useState(0);
@@ -44,7 +44,7 @@ export function PageViewer({ sourceId, page = 1, onClose, onAsk }: Props) {
   }, [at, total]);
 
   const name = info?.name ?? 'Tài liệu';
-  const text = chunks?.filter((_, i) => info?.file === 'image' || info?.of[i] === at).map(c => c.content.replace(/^\[(?:Slide|Page|Trang)\s+\d+\]\s*/i, '')).join('\n\n').trim();
+  const text = chunks?.filter((_, i) => (info?.file === 'image' && info.pages <= 1) || info?.of[i] === at).map(c => c.content.replace(/^\[(?:Slide|Page|Trang)\s+\d+\]\s*/i, '')).join('\n\n').trim();
   return createPortal(<StudioModal labelId="pv-title" icon={<FileIcon name={name} size={22} />} title={name.replace(/\.[^.]+$/, '').replace(/_/g, ' ')} onClose={onClose}
     actions={<span className="pv-acts">
       <button type="button" className="pv-b" aria-pressed={words} onClick={() => setWords(v => !v)} title="Chữ trên trang" aria-label="Chữ trên trang"><Type size={18} /></button>
