@@ -14,13 +14,14 @@ from collections import Counter
 
 from app.analysis.design import _call, _obj, _text
 from app.analysis.evaluation import _content_tokens, _fold
+from app.retrieval.text import document_text
 
 _STR = {"type": "string"}
 SUMMARY_CHARS = 6500
 
 
 def _doc_text(chunks) -> str:
-    return "\n\n".join(c.text for c in sorted(chunks, key=lambda c: c.index))
+    return document_text(chunks)
 
 
 def _sample(chunks, budget: int = SUMMARY_CHARS) -> tuple[str, int]:
@@ -86,8 +87,9 @@ def glossary_candidates(text: str, limit: int = 20) -> tuple[list[dict], list[di
     defined = {}
     for m in _DEFINITION.finditer(text):
         # dòng "Tên: nội dung" có thể là dòng liên hệ: che dữ liệu nhạy cảm như tab Riêng tư, không trả giá trị gốc
-        term, definition = m.group(1).strip(" *`"), pii_scan(m.group(2).strip())["masked_text"]
-        if len(term.split()) <= 5 and term.casefold() not in defined:
+        term, scan = m.group(1).strip(" *`"), pii_scan(m.group(2).strip())
+        definition = scan["masked_text"]
+        if not scan["findings"] and len(term.split()) <= 5 and term.casefold() not in defined:
             defined[term.casefold()] = {"term": term, "definition": definition, "origin": "document"}
     counts = Counter()
     for m in _TECH.finditer(text):

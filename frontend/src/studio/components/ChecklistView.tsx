@@ -9,7 +9,7 @@ import './profile/tools.css';
 import {
   checkRequirement, deleteReport, extractRequirements, getReport, getSecurityControls, canSaveReports, saveReport, TraceRequirement, TraceResult, TraceStatus,
 } from '../services/api';
-import { baseName, chunkLabel, csvCell, Doc, DocPicker, docId, download, fmtSeconds, SavedReportsSelect, ToolHeader, useAnalysisData, useChunkViewer } from './analysis/shared';
+import { baseName, chunkLabel, csvCell, Doc, DocPicker, docId, download, downloadWord, fmtSeconds, SavedReportsSelect, ToolHeader, useAnalysisData, useChunkViewer } from './analysis/shared';
 
 export type ChecklistMode = 'traceability' | 'security' | 'criteria';
 type Final = TraceStatus | 'ERROR';
@@ -49,6 +49,8 @@ export const ChecklistView: React.FC<{ mode: ChecklistMode; workspaceId: number 
     no_valid_citation: `Mô hình kết luận "${L.COVERED}" nhưng không trích được căn cứ hợp lệ nên hạ xuống "${L.PARTIAL}".`,
     has_missing_points: `Mô hình còn liệt kê điểm chưa đáp ứng nên hạ xuống "${L.PARTIAL}".`,
     numbers_not_in_evidence: `Con số mục tiêu không có trong đoạn được trích nên hạ xuống "${L.PARTIAL}".`,
+    no_shared_words: 'Mô hình dẫn một đoạn không nói về mục này nên không nhận kết luận của mô hình.',
+    citation_corrected: 'Mô hình dẫn nhầm đoạn; đã chuyển sang đoạn chứa đúng các con số.',
     invalid_model_output: 'Mô hình trả kết quả không hợp lệ.',
     invalid_citation_removed: 'Đã bỏ trích dẫn không nằm trong các đoạn được cung cấp.',
     terms_not_in_evidence: `Đoạn được trích không nhắc tới thuật ngữ cốt lõi của tiêu chí nên hạ xuống "${L.PARTIAL}".`,
@@ -193,7 +195,7 @@ export const ChecklistView: React.FC<{ mode: ChecklistMode; workspaceId: number 
       `| Mã |${mode === 'security' ? ' Nhóm |' : ''} ${M.item === 'tiêu chí' ? 'Tiêu chí' : 'Yêu cầu'} | Kết luận cuối | Đã duyệt | Căn cứ | Điểm còn thiếu |`,
       `|---|${mode === 'security' ? '---|' : ''}---|---|---|---|---|`,
       ...rows().map(x => `| ${x.id} |${mode === 'security' ? ` ${x.group} |` : ''} ${x.title.replace(/\|/g, '/')} | ${x.final} | ${x.reviewed} | ${x.evidence} | ${x.missing.replace(/\|/g, '/')} |`)];
-    download(fileName('md'), lines.join('\n'), 'text/markdown;charset=utf-8');
+    downloadWord(fileName('md').replace(/\.md$/, ''), lines.join('\n'));
   };
 
   const pfRef = useRef<HTMLDivElement>(null);
@@ -252,7 +254,7 @@ export const ChecklistView: React.FC<{ mode: ChecklistMode; workspaceId: number 
                   placeholder={'Ví dụ:\nHợp đồng ghi rõ thời hạn thanh toán\nCó điều khoản giải quyết tranh chấp\nCó chữ ký của đại diện hai bên'} /></label>
               <button type="button" className="btn btn-dark" onClick={useManual} disabled={running || manualLines.length === 0}><ListChecks size={15} />Dùng {manualLines.length} tiêu chí</button>
             </div>}
-            {docsOpen && <div className="wb-drop"><DocPicker docs={pickable} selected={design} onChange={setDesign} exclude={sourceId} disabled={running} legend={M.docs} /></div>}
+            {docsOpen && <div className="wb-drop"><DocPicker docs={pickable} selected={design} onChange={setDesign} exclude={sourceId} disabled={running} legend={M.docs} expanded /></div>}
             {reqs.length > 0 && <div className="wb-progress" aria-label={`Đã kiểm tra ${checked.length}/${reqs.length}`}>
               <i style={{ width: `${progress}%` }} /><span>{running && <span className="spin is-dark" />}Đã kiểm tra <b>{checked.length}/{reqs.length}</b>{checked.length > 0 && <> · {tokens.toLocaleString('vi-VN')} token · {fmtSeconds(ms)} giây</>}</span>
             </div>}
@@ -359,11 +361,11 @@ export const ChecklistView: React.FC<{ mode: ChecklistMode; workspaceId: number 
             : mode === 'criteria' ? 'Nhập danh mục tiêu chí hoặc lấy từ một tài liệu danh mục, chọn tài liệu cần rà soát rồi bấm Kiểm tra. Mỗi tiêu chí do tác tử đúng chuyên môn của ngành đối chiếu.'
             : 'Chọn tài liệu đặc tả, bấm Trích yêu cầu rồi Kiểm tra. Mỗi yêu cầu do một tác tử đối chiếu với tài liệu thiết kế.'}
           items={[[LayoutGrid, 'Bản đồ độ phủ', mode === 'traceability' ? 'Thấy ngay yêu cầu nào thiết kế còn thiếu' : 'Thấy ngay tiêu chí nào tài liệu còn thiếu'], [ListChecks, 'Bảng từng mục', 'Đã đáp ứng, một phần hoặc chưa có'], [Quote, 'Căn cứ trích dẫn', 'Bấm để mở đúng đoạn tài liệu gốc'],
-            [UserCheck, 'Người duyệt', 'Sửa kết luận của mô hình trước khi xuất'], [Download, 'Xuất báo cáo', 'CSV, Markdown, lưu để mở lại'], [Cpu, 'Đo thật', 'Token và thời gian của từng lần kiểm tra']]} />}
+            [UserCheck, 'Người duyệt', 'Sửa kết luận của mô hình trước khi xuất'], [Download, 'Xuất báo cáo', 'CSV, Word, lưu để mở lại'], [Cpu, 'Đo thật', 'Token và thời gian của từng lần kiểm tra']]} />}
 
         {checked.length > 0 && !running && <div className="tv-actions is-end">
           <button className="btn btn-ghost" onClick={exportCsv}><Download size={15} />Xuất CSV</button>
-          <button className="btn btn-ghost" onClick={exportMd}><Download size={15} />Xuất Markdown</button>
+          <button className="btn btn-ghost" onClick={exportMd}><Download size={15} />Xuất Word</button>
           <button className="btn btn-dark" onClick={save} disabled={busy}><Save size={15} />Lưu báo cáo</button>
         </div>}
 

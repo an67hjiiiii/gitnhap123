@@ -19,7 +19,7 @@ import { PolicyFaq } from './tools/PolicyFaq';
 import { ContractReview } from './tools/ContractReview';
 import { DossierChecklist } from './tools/DossierChecklist';
 import { DocumentValidity } from './tools/DocumentValidity';
-import { Doc } from './analysis/shared';
+import { Doc, SkillKey } from './analysis/shared';
 import { canSaveReports, listAllReports, SavedReport, suggestSkill } from '../services/api';
 import { setSkillSeed, skillSeed } from '../utils/skillSeed';
 import { FITS, SKILL_NAME } from '../utils/skillNames';
@@ -48,7 +48,7 @@ const SoftwareCriteria: React.FC<Props> = ({ docs, workspaceId }) => {
   </>;
 };
 
-const GENERAL_EXAMPLE = { question: 'Trường hợp này có đáp ứng điều kiện trong quy định không?', case: 'Mô tả các dữ kiện của trường hợp, kèm con số nếu có.', topic: 'Quy trình phê duyệt đề xuất' };
+const GENERAL_EXAMPLE = { question: 'Đơn nghỉ phép này có đủ điều kiện không?', case: 'Xin nghỉ 4 ngày, gửi đơn trước 1 ngày làm việc, còn 6 ngày phép.', topic: 'Xin nghỉ phép năm' };
 
 const TOOLS: Record<string, { tagline: string; tools: Tool[] }> = {
   education: { tagline: 'Dành cho phòng đào tạo, công tác sinh viên, giảng viên', tools: [
@@ -170,7 +170,7 @@ export const ToolkitView: React.FC<{ pack?: string | null; initialTool?: { pack:
           {siblings.length > 1 && <nav className="tk-switch" aria-label="Chuyển kỹ năng cùng nhóm">{siblings.map(t => { const on = t === tool;
             return <button key={keyOf(t)} className={on ? 'is-on' : ''} aria-current={on ? 'page' : undefined} onClick={() => start(keyOf(t))}>{SKILL_NAME[keyOf(t)]}</button>; })}</nav>}
         </div>
-        <React.Fragment key={`${keyOf(tool)}-${target?.key ?? 0}`}>{tool.render({ docs: use, workspaceId, pair })}</React.Fragment>
+        <SkillKey.Provider value={keyOf(tool)} key={`${keyOf(tool)}-${target?.key ?? 0}`}>{tool.render({ docs: use, workspaceId, pair })}</SkillKey.Provider>
       </div>
     );
   }

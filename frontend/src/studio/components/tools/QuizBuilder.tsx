@@ -6,7 +6,7 @@ import { nearest, parseSay } from '../../utils/say';
 import React, { useState } from 'react';
 import { AlertCircle, CheckCircle2, Download, Eye, EyeOff, GraduationCap, RotateCcw, XCircle } from 'lucide-react';
 import { generateItems, QuizItem } from '../../services/api';
-import { csvCell, Doc, docId, DocPicker, download, ToolHeader, useChunkViewer } from '../analysis/shared';
+import { csvCell, Doc, docId, DocPicker, download, downloadWord, ToolHeader, useChunkViewer } from '../analysis/shared';
 import { Meta, useDocs } from '../CaseworkViews';
 
 const LETTER = ['A', 'B', 'C', 'D'];
@@ -34,9 +34,9 @@ export const QuizBuilder: React.FC<{ docs: Doc[] }> = ({ docs }) => {
     restore: (s, src) => { setPicked(new Set(src)); setCount(s.count); setResult(s.result); setPicks(s.picks ?? {}); } });
   const answered = Object.keys(picks).length;
   const correct = items.filter((q, i) => picks[i] === q.answer).length;
-  const exportMd = () => download('cau-hoi-on-tap.md', ['# Câu hỏi ôn tập', '',
+  const exportMd = () => downloadWord('cau-hoi-on-tap', ['# Câu hỏi ôn tập', '',
     ...items.flatMap((q, i) => [`**Câu ${i + 1}.** ${q.question}`, ...q.options.map((o, k) => `- ${LETTER[k]}. ${o}`), '']),
-    '## Đáp án', ...items.map((q, i) => `${i + 1}. ${LETTER[q.answer]}: ${q.explanation || q.options[q.answer]} (${nameOf(q.citation, result?.evidence ?? [])})`)].join('\n'), 'text/markdown;charset=utf-8');
+    '## Đáp án', ...items.map((q, i) => `${i + 1}. ${LETTER[q.answer]}: ${q.explanation || q.options[q.answer]} (${nameOf(q.citation, result?.evidence ?? [])})`)].join('\n'));
   const exportCsv = () => download('cau-hoi-on-tap.csv', '﻿' + [['Câu hỏi', 'A', 'B', 'C', 'D', 'Đáp án', 'Giải thích'].map(csvCell).join(','),
     ...items.map(q => [q.question, ...q.options, LETTER[q.answer], q.explanation].map(csvCell).join(','))].join('\r\n'), 'text/csv;charset=utf-8');
 

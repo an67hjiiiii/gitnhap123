@@ -191,13 +191,13 @@ async def explain_selection(provider, source_name: str, selection: str, context:
 
 # ---------------- Báo cáo từ câu trả lời
 async def answer_report(provider, question: str, answer: str, evidence) -> dict:
-    excerpts = "\n\n".join(f"[{c.chunk_id}] ({c.source_name}) {c.text[:700]}" for c in evidence[:8])
+    excerpts = "\n\n".join(f"[{c.chunk_id}] ({c.source_name}) {c.text[:700]}" for c in evidence[:12])
     schema = _obj({"title": _STR, "summary": _STR,
                    "sections": {"type": "array", "items": _obj({"heading": _STR, "body": _STR})},
                    "recommendations": {"type": "array", "items": _STR}})
     system = ("REPORT_WRITER. Turn the answer and its source excerpts into a complete, well-structured report for a "
               "project stakeholder. Use only the answer and the excerpts; keep numbers, limits and identifiers exact; do "
-              "not add facts. Write 3-5 sections (context, main content, risks or notes when the sources support them). "
+              "not add facts. When the answer has a Markdown table, copy that table unchanged into the matching section. Write 3-5 sections (context, main content, risks or notes when the sources support them). "
               "Return JSON only.")
     user = (f"QUESTION:\n{question}\n\nANSWER:\n{answer[:4000]}\n\nSOURCE EXCERPTS:\n{excerpts or '(không có)'}\n\n"
             'Schema: {"title":"tiêu đề báo cáo","summary":"tóm tắt 2-4 câu","sections":[{"heading":"tên mục","body":'
@@ -210,7 +210,11 @@ async def answer_report(provider, question: str, answer: str, evidence) -> dict:
     sections = [(h, b) for h, b in sections if h and b]
     if not sections:
         raise ValueError("Mô hình không viết được nội dung báo cáo.")
-    recs = [_text(r, 400) for r in (obj.get("recommendations") or [])[:8] if _text(r)]
+    # mã đoạn nội bộ (src_…) đổi thành tên tài liệu để người đọc hiểu
+    names = {c.chunk_id: f"({re.sub(r'[.][A-Za-z0-9]{2,5}$', '', c.source_name)} · đoạn {c.index + 1})" for c in evidence}
+    readable = lambda t: re.sub(r"\[?(src_[0-9a-f]+_c\d+)\]?", lambda m: names.get(m.group(1), ""), t)
+    sections = [(h, readable(b)) for h, b in sections]
+    recs = [readable(_text(r, 400)) for r in (obj.get("recommendations") or [])[:8] if _text(r)]
     sources, seen = [], set()
     for c in evidence:
         key = (c.source_name, c.index)
@@ -218,7 +222,7 @@ async def answer_report(provider, question: str, answer: str, evidence) -> dict:
             seen.add(key)
             page = (c.provenance or {}).get("page_start") if (c.provenance or {}).get("page_count") else None
             sources.append(f"- {c.source_name} ({f'trang {page}' if page else f'đoạn {c.index + 1}'})")
-    md = [f"# {title}", "", f"**Câu hỏi:** {question.strip()}", "", "## Tóm tắt", "", _text(obj.get("summary"), 1500), ""]
+    md = [f"# {title}", "", f"**Câu hỏi:** {question.strip()}", "", "## Tóm tắt", "", readable(_text(obj.get("summary"), 1500)), ""]
     for heading, body in sections:
         md += [f"## {heading}", "", body, ""]
     if recs:
@@ -301,7 +305,9 @@ def _extract_table_chart(rows: list[list[str]]) -> dict | None:
     if len(data_rows) < 2:
         return None
     cols = max(len(r) for r in rows)
-    for col_idx in range(1, cols):
+    # ưu tiên cột tiền: cột số lượng thường lẫn nhiều đơn vị (ram, hộp, tập), vẽ chung một trục là sai
+    money = [i for i in range(1, cols) if i < len(headers) and re.search(r"thành tiền|doanh thu|giá trị|chi phí|kinh phí", headers[i], re.I)]
+    for col_idx in [*money, *(i for i in range(1, cols) if i not in money)]:
         cats: list[str] = []
         vals: list[float] = []
         for r in data_rows[:12]:
@@ -323,7 +329,7 @@ def _chart_xml(title: str, categories: list[str], values: list[float]) -> str:
         for i, c in enumerate(categories)
     )
     val_pts = "".join(
-        f'<c:pt idx="{i}"><c:v>{v:g}</c:v></c:pt>'
+        f'<c:pt idx="{i}"><c:v>{v:.15g}</c:v></c:pt>'
         for i, v in enumerate(values)
     )
     safe_title = escape(_CTRL.sub("", title))
@@ -344,7 +350,7 @@ def _chart_xml(title: str, categories: list[str], values: list[float]) -> str:
         '<c:spPr><a:solidFill><a:srgbClr val="1D66C9"/></a:solidFill><a:ln><a:noFill/></a:ln></c:spPr>'
         '<c:dLbls><c:showLegendKey val="0"/><c:showVal val="1"/><c:showCatName val="0"/><c:showSerName val="0"/><c:showPercent val="0"/><c:showBubbleSize val="0"/></c:dLbls>'
         f'<c:cat><c:strLit><c:ptCount val="{len(categories)}"/>{cat_pts}</c:strLit></c:cat>'
-        f'<c:val><c:numLit><c:formatCode>General</c:formatCode><c:ptCount val="{len(values)}"/>{val_pts}</c:numLit></c:val>'
+        f'<c:val><c:numLit><c:formatCode>#,##0.##</c:formatCode><c:ptCount val="{len(values)}"/>{val_pts}</c:numLit></c:val>'
         '</c:ser>'
         '<c:gapWidth val="90"/><c:axId val="1001"/><c:axId val="1002"/>'
         '</c:barChart>'
@@ -354,7 +360,7 @@ def _chart_xml(title: str, categories: list[str], values: list[float]) -> str:
         '<c:crossAx val="1002"/><c:crosses val="autoZero"/><c:auto val="1"/><c:lblAlgn val="ctr"/><c:lblOffset val="100"/></c:catAx>'
         '<c:valAx><c:axId val="1002"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="0"/>'
         '<c:axPos val="l"/><c:majorGridlines><c:spPr><a:ln w="6350"><a:solidFill><a:srgbClr val="E2E8F0"/></a:solidFill></a:ln></c:spPr></c:majorGridlines>'
-        '<c:numFmt formatCode="General" sourceLinked="1"/><c:majorTickMark val="none"/><c:minorTickMark val="none"/><c:tickLblPos val="nextTo"/>'
+        '<c:numFmt formatCode="#,##0" sourceLinked="0"/><c:majorTickMark val="none"/><c:minorTickMark val="none"/><c:tickLblPos val="nextTo"/>'
         '<c:spPr><a:ln><a:noFill/></a:ln></c:spPr>'
         '<c:crossAx val="1001"/><c:crosses val="autoZero"/><c:crossBetween val="between"/></c:valAx>'
         '</c:plotArea>'
@@ -571,6 +577,12 @@ def markdown_to_docx(markdown: str, template: dict | None = None, *, include_cha
         if table:
             emit_table()
         heading = _HEADING.match(line)
+        quote = re.match(r"^>\s*(.*)$", line)
+        if quote:
+            flush()
+            if quote.group(1):
+                blocks.append(_para(quote.group(1), indent=260))
+            continue
         bullet = re.match(r"^[-*+]\s+(.+)$", line)
         number = re.match(r"^(\d+[.)])\s+(.+)$", line)
         if not line or re.fullmatch(r"-{3,}|\*{3,}", line):

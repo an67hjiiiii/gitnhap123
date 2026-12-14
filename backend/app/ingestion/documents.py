@@ -266,12 +266,113 @@ def _open_office(data: bytes, kind: str) -> zipfile.ZipFile:
     return archive
 
 
+def _roman(n: int) -> str:
+    out = ""
+    for value, sign in ((1000, "m"), (900, "cm"), (500, "d"), (400, "cd"), (100, "c"), (90, "xc"), (50, "l"), (40, "xl"), (10, "x"), (9, "ix"), (5, "v"), (4, "iv"), (1, "i")):
+        out += sign * (n // value)
+        n %= value
+    return out
+
+
+def _list_number(n: int, fmt: str) -> str:
+    if fmt in ("lowerLetter", "upperLetter"):
+        letter = chr(97 + (n - 1) % 26) * ((n - 1) // 26 + 1)
+        return letter if fmt == "lowerLetter" else letter.upper()
+    if fmt in ("lowerRoman", "upperRoman"):
+        return _roman(n) if fmt == "lowerRoman" else _roman(n).upper()
+    return f"{n:02d}" if fmt == "decimalZero" else str(n)
+
+
+class _WordLists:
+    """Kiểu chữ và đánh số tự động của Word. Dấu đầu dòng, "1.", "a)", "Điều 3." do Word tự sinh không nằm trong chữ của đoạn;
+    bỏ qua thì mất khoản, điểm, bước và mọi công cụ tra theo Điều/khoản đọc sai (13/12)."""
+
+    def __init__(self, styles: ElementTree.Element | None, numbering: ElementTree.Element | None) -> None:
+        self.styles = {s.get(f"{_W}styleId"): s for s in (styles.findall(f"{_W}style") if styles is not None else [])}
+        abstract, self.levels, self.counts = {}, {}, {}
+        for a in numbering.findall(f"{_W}abstractNum") if numbering is not None else []:
+            abstract[a.get(f"{_W}abstractNumId")] = {self._int(lv.get(f"{_W}ilvl")): lv for lv in a.findall(f"{_W}lvl")}
+        for num in numbering.findall(f"{_W}num") if numbering is not None else []:
+            ref = self._val(num, "abstractNumId")
+            levels = dict(abstract.get(ref, {}))
+            starts = {}
+            for over in num.findall(f"{_W}lvlOverride"):
+                i = self._int(over.get(f"{_W}ilvl"))
+                if (lv := over.find(f"{_W}lvl")) is not None:
+                    levels[i] = lv
+                if (start := self._val(over, "startOverride")) is not None:
+                    starts[i] = self._int(start)
+            # các danh sách trỏ chung một khuôn đếm nối tiếp nhau, trừ khi khai số bắt đầu riêng
+            self.levels[num.get(f"{_W}numId")] = (f"n{num.get(f'{_W}numId')}" if starts else f"a{ref}", levels, starts)
+
+    @staticmethod
+    def _val(el: ElementTree.Element | None, tag: str) -> str | None:
+        found = el.find(f"{_W}{tag}") if el is not None else None
+        return found.get(f"{_W}val") if found is not None else None
+
+    @staticmethod
+    def _int(value: str | None, default: int = 0) -> int:
+        return int(value) if (value or "").isdigit() else default
+
+    def _chain(self, p: ElementTree.Element) -> list[tuple[str, ElementTree.Element]]:
+        """Kiểu của đoạn rồi tới các kiểu cha (tối đa 10 để tệp hỏng không lặp vô hạn)."""
+        out, sid = [], self._val(p.find(f"{_W}pPr"), "pStyle")
+        while sid and sid in self.styles and len(out) < 10:
+            out.append((sid, self.styles[sid]))
+            sid = self._val(self.styles[sid], "basedOn")
+        return out
+
+    def heading(self, p: ElementTree.Element) -> str:
+        own = self._val(p.find(f"{_W}pPr"), "pStyle") or ""
+        # bản Word tiếng Việt đặt mã kiểu là "u1", "Tiu" nhưng tên gốc trong styles.xml vẫn là "heading 1", "Title"
+        for name in (own, *(self._val(st, "name") or "" for _, st in self._chain(p))):
+            name = name.casefold()
+            if m := re.search(r"heading\s*([1-6])", name):
+                return "#" * min(int(m.group(1)), 3) + " "
+            if name == "title" or ("heading" in name and "toc" not in name):
+                return "# "
+        return ""
+
+    def label(self, p: ElementTree.Element) -> str:
+        """Nhãn đầu dòng Word tự sinh: "- " cho dấu chấm tròn, "1. " / "a) " / "Điều 3. " cho danh sách đánh số; không phải danh sách thì rỗng."""
+        num_id = level = None
+        for props in (p.find(f"{_W}pPr"), *(st.find(f"{_W}pPr") for _, st in self._chain(p))):
+            num = props.find(f"{_W}numPr") if props is not None else None
+            if num is None:
+                continue
+            level = level or self._val(num, "ilvl")
+            num_id = num_id or self._val(num, "numId")
+            if num_id:
+                break
+        if not num_id or num_id == "0":  # numId 0: Word tắt danh sách cho riêng đoạn này
+            return ""
+        key, levels, starts = self.levels.get(num_id, ("", {}, {}))
+        i = self._int(level)
+        lv = levels.get(i)
+        fmt = self._val(lv, "numFmt") or "bullet"
+        if lv is None or fmt == "bullet":
+            return "- "
+        counts = self.counts.setdefault(key, {})
+        for deeper in [k for k in counts if k > i]:
+            del counts[deeper]
+        first = lambda k: starts.get(k, self._int(self._val(levels.get(k), "start"), 1))  # noqa: E731
+        counts[i] = counts.get(i, first(i) - 1) + 1
+        if fmt == "none":
+            return ""
+        text = re.sub(r"%(\d)", lambda m: _list_number(counts.get(int(m.group(1)) - 1, first(int(m.group(1)) - 1)),
+                                                       self._val(levels.get(int(m.group(1)) - 1), "numFmt") or "decimal"),
+                      self._val(lv, "lvlText") or f"%{i + 1}.").strip()
+        return f"{text} " if text else ""
+
+
 def _extract_docx_text(data: bytes) -> str:
     """Đoạn văn theo thứ tự; giữ ngắt dòng mềm (<w:br/>), danh sách (<w:numPr>), tiêu đề '#'; bảng thành dòng 'ô | ô'."""
     with _open_office(data, "DOCX") as archive:
         try:
             budget = [MAX_OFFICE_UNZIPPED_BYTES]
             root = _office_xml(archive, "word/document.xml", budget=budget, kind="DOCX")
+            lists = _WordLists(_office_xml(archive, "word/styles.xml", budget=budget, kind="DOCX"),
+                               _office_xml(archive, "word/numbering.xml", budget=budget, kind="DOCX"))
         except ElementTree.ParseError as exc:
             raise DocumentTypeError("DOCX text extraction failed") from exc
     body = root.find(f"{_W}body") if root is not None else None
@@ -292,32 +393,16 @@ def _extract_docx_text(data: bytes) -> str:
         cleaned = "\n".join(ln for ln in lines if ln)
         return _clean_glued_bullets(cleaned).strip()
 
-    def heading_prefix(p: ElementTree.Element) -> str:
-        style = p.find(f"{_W}pPr/{_W}pStyle")
-        val = (style.get(f"{_W}val") or "").casefold() if style is not None else ""
-        if not val:
-            return ""
-        m = re.search(r"heading\s*([1-6])", val)
-        if m:
-            lvl = int(m.group(1))
-            return "#" * min(lvl, 3) + " "
-        if "heading" in val or val == "title":
-            return "# "
-        return ""
-
     blocks: list[str] = []
     for el in body:
         if el.tag == f"{_W}p":
-            text = para(el)
+            text, label = para(el), lists.label(el)  # dòng trống trong danh sách vẫn chiếm một số như Word
             if not text:
                 continue
-            h_pref = heading_prefix(el)
-            if h_pref:
-                blocks.append(f"{h_pref}{text}")
-                continue
-            is_list_item = el.find(f"{_W}pPr/{_W}numPr") is not None
-            if is_list_item and not re.match(r"^(?:[-*•+]|\d+[.)])\s+", text):
-                text = f"- {text}"
+            if label and re.match(r"^(?:[-*•+]|\d+(?:\.\d+)*[.)]|[a-zđ][.)])\s+", text):
+                label = ""  # người soạn đã tự gõ số hoặc gạch đầu dòng
+            heading = lists.heading(el)
+            text = heading + ("" if heading and label == "- " else label) + text
             blocks.append(text)
         elif el.tag == f"{_W}tbl":
             rows = [

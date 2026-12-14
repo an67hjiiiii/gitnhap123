@@ -13,10 +13,23 @@ from app.core.citations import validate_citations
 from app.core.types import SourceChunk
 from app.research.registry import profile
 
+from .quantities import bounds, check, facts, flat, match
 from .traceability import _decode, _numbers, assign_agent
 
 VERDICTS = ("MET", "NOT_MET", "UNKNOWN")
 _VERDICT_VI = {"NOT_MET": "không đạt", "MET": "đạt", "UNKNOWN": "chưa xác định"}
+
+
+def _summary(conditions: list[dict]) -> str:
+    """Câu giải thích dưới kết luận, ghép từ các điều kiện đã xét để không trái với nhãn (lời mô hình hay lan man)."""
+    def listing(verdict: str) -> str:
+        return "; ".join(c["condition"].strip(" .") + (f" (tình huống nêu: {c['case_fact'].strip(' .')})" if c.get("case_fact") else "")
+                         for c in conditions if c["verdict"] == verdict)
+    failed, unknown = listing("NOT_MET"), listing("UNKNOWN")
+    if not failed and not unknown:
+        return f"Đạt cả {len(conditions)} điều kiện liên quan." if len(conditions) > 1 else "Đạt điều kiện liên quan."
+    return " ".join(x for x in (failed and f"Không đạt: {failed}.", unknown and f"Chưa đủ thông tin để xét: {unknown}.") if x)
+
 MAX_CONDITIONS = 12
 MAX_STEPS = 15
 
@@ -103,72 +116,95 @@ def _text(value: object, limit: int = 400) -> str:
 
 
 # So con số bằng luật cố định (thử theo vai 20/11: "ĐTB từ 3,2 và rèn luyện từ 70" với tình huống "ĐTB 3,4; rèn luyện 65"
-# bị mô hình kết luận "chưa rõ"). Mỗi vế "<tên> từ N trở lên / dưới N / tối đa N" được so với số đứng sau tên đó trong
-# tình huống. Thiếu số của vế nào thì không kết luận (giữ nhận định của mô hình).
-_CLAUSE_SPLIT = re.compile(r"\s+và\s+|;|,\s+(?=[^\d])")
-_THRESH = re.compile(r"(?P<label>[^\d]{2,60}?)\s+(?P<op>từ|tối thiểu|ít nhất|không dưới|trên|dưới|tối đa|không quá|nhỏ hơn|lớn hơn)\s+(?P<num>\d+(?:[.,]\d+)?)", re.I)
-_OPS = {"từ": ">=", "tối thiểu": ">=", "ít nhất": ">=", "không dưới": ">=", "trên": ">", "lớn hơn": ">",
-        "dưới": "<", "nhỏ hơn": "<", "tối đa": "<=", "không quá": "<="}
+# bị mô hình kết luận "chưa rõ"). Đọc số, đơn vị và ghép đúng tên tiêu chí: quantities.py. Thiếu số của vế nào thì không
+# kết luận (giữ nhận định của mô hình).
+_EXCLUDED = re.compile(r"\b(khong duoc|khong du|bi loai|khong xet)\b(?! (?:vuot|qua))")
+_LIMIT_WORDS = re.compile(r"\bkhong (?:duoc )?(?:vuot(?: qua)?|qua|duoi|it hon|thap hon|lon hon|nhieu hon)\b")
+_DENIED = re.compile(r"\b(khong|chua|cam)\b")
+_MUST = re.compile(r"\b(?:thi )?(?:phai|bat buoc|can)\b")
+_AT_MOST = re.compile(r"^(?P<a>.+?)\bkhong (?:duoc )?(?:vuot(?: qua)?|qua|lon hon|nhieu hon)\b(?P<b>[^\d]+)$")
+APPROVAL_RULE = re.compile(r"(?:\b(?:do|boi|phai duoc)\b|:)[^;.]{2,60}?\bduyet\b|^\W*(?:\d+[.)] )?(?:truong|pho|giam doc|ke toan|phong|ban|hieu truong|chu tich)[a-z ]{0,40}\bduyet\b")
+NOT_APPLICABLE = "NOT_APPLICABLE"
+# "Cứ đủ 5 năm làm việc thì được cộng thêm 1 ngày phép": quyền lợi, không phải điều kiện của lá đơn
+_BENEFIT = re.compile(r"\bduoc (?:cong|tang|tra|huong|giam|nghi)\b(?! (?:toi da|khong qua))[^.;]*\d|\btheo ty le\b")
 
 
-def _num(v: str) -> float:
-    return float(v.replace(",", "."))
-
-
-def _exclusion_verdict(head: str, folded_case: str) -> str | None:
+def _exclusion_verdict(head: str, known: list) -> str | None:
     """Loại trừ: MỘT số rơi vào ngưỡng là không đạt; chỉ đạt khi tình huống nói về mọi mục ("mọi học phần từ 6,0")."""
-    from app.retrieval.hybrid import fold
-    m = _THRESH.search(head)
-    if not m or len(_THRESH.findall(head)) > 1:
+    limits = bounds(head)
+    hits = match(limits[0], known) if len(limits) == 1 else []
+    if not hits or any(f.negated for f in hits):
         return None
-    words = [w for w in re.findall(r"[a-z]+", fold(m.group("label"))) if len(w) > 1]
-    if not words:
-        return None
-    key = r"\s+".join(words[-2:])
-    hits = list(re.finditer(key + r"[^\d;]{0,25}?(\d+(?:[.,]\d+)?)", folded_case))
-    if not hits or any(re.search(r"\b(khong|chua)\b", folded_case[max(0, h.start() - 20):h.end()]) for h in hits):
-        return None
-    target, op = _num(m.group("num")), _OPS[m.group("op").lower()]
-    bad = {">=": lambda v: v >= target, ">": lambda v: v > target, "<": lambda v: v < target, "<=": lambda v: v <= target}[op]
-    if any(bad(_num(h.group(1))) for h in hits):
+    if any(limits[0].holds(f.value) for f in hits):
         return "NOT_MET"
-    return "MET" if re.search(r"\b(moi|tat ca|cac|thap nhat)\s+(?:diem\s+)?" + key, folded_case) else "UNKNOWN"
+    return "MET" if any(f.every for f in hits) else "UNKNOWN"
 
 
-def numeric_verdict(condition: str, case: str) -> str | None:
-    from app.retrieval.hybrid import fold
-    folded_case = fold(case)
-    folded_cond = fold(condition)
+def _compare_facts(left: str, right: str, known: list) -> str | None:
+    """"Số ngày xin nghỉ không được vượt quá số ngày phép còn lại": so hai con số cùng có trong tình huống."""
+    def find(name):
+        words = {w for w in re.findall(r"[a-z]+", name) if len(w) > 1}
+        scored = sorted(((len(words & f.words) / len(f.words), f.value, f) for f in known if f.words and not f.negated), key=lambda x: -x[0])
+        return scored[0] if scored and scored[0][0] > 0.5 and (len(scored) == 1 or scored[0][0] > scored[1][0]) else None
+    a, b = find(left), find(right)
+    if not a or not b or a[2] is b[2] or a[2].unit != b[2].unit:
+        return None
+    return "MET" if a[1] <= b[1] else "NOT_MET"
+
+
+def numeric_verdict(condition: str, case: str, loose: tuple[str, ...] = ()) -> str | None:
+    """MET / NOT_MET / UNKNOWN do mã so số; NOT_APPLICABLE khi điều kiện chỉ áp cho mức khác ("từ 20 triệu trở lên phải kèm 3 báo giá"
+    với đơn 12 triệu); None khi không đủ dữ kiện để kết luận."""
+    known, folded = facts(case), flat(condition)
     # điều kiện loại trừ "có học phần dưới 5,0 ... không được xét": so vế ngưỡng đứng trước chữ "không" rồi đảo kết quả
     # (28/11: trước đây bỏ qua nên ca 4,8 < 5,0 ra "chưa rõ" thay vì "không đạt")
-    excl = re.search(r"\b(khong duoc|khong du|bi loai|khong xet)\b", folded_cond)
-    if excl:
-        head = condition[:excl.start()]  # fold giữ nguyên độ dài chuỗi (chỉ bỏ dấu) nên vị trí khớp với bản gốc
-        if not head.strip() or re.search(r"\bkhong\b|\bchua\b|\bcam\b", fold(head)):
-            return None
-        return _exclusion_verdict(head, folded_case)
-    if re.search(r"\bkhong\b|\bchua\b|\bcam\b", folded_cond):
+    if excl := _EXCLUDED.search(folded):
+        head = condition[:excl.start()]
+        return None if not head.strip() or _DENIED.search(flat(head)) else _exclusion_verdict(head, known)
+    limits = bounds(condition)
+    if not limits:
+        pair = _AT_MOST.match(folded.strip(" ."))
+        return _compare_facts(pair.group("a"), pair.group("b"), known) if pair else None
+    if _DENIED.search(_LIMIT_WORDS.sub(" ", folded)):
         return None  # phủ định khác: không so số, giữ nhận định ban đầu
-    results = []
-    for clause in _CLAUSE_SPLIT.split(condition):
-        m = _THRESH.search(clause)
-        if not m:
-            continue
-        words = [w for w in re.findall(r"[a-z]+", fold(m.group("label"))) if len(w) > 1 and w not in {"sinh", "vien", "co", "duoc", "khi", "la", "phai"}]
-        if not words:
-            continue
-        key = r"\s+".join(words[-2:])  # hai chữ cuối của tên tiêu chí ("trung binh", "ren luyen")
-        hit = re.search(key + r"[^\d;]{0,25}?(\d+(?:[.,]\d+)?)", folded_case)
-        if not hit:
+    must = _MUST.search(folded, limits[0].end)
+    if must:  # "<mức áp dụng> phải <yêu cầu>": mức áp dụng không phải điều kiện để đạt
+        scope = [check(b, known, loose)[0] for b in limits if b.start < must.start()]
+        if False in scope:
+            return NOT_APPLICABLE
+        limits = [b for b in limits if b.start > must.start()]
+        if None in scope or not limits:
             return None
-        if re.search(r"\b(khong|chua)\b", folded_case[max(0, hit.start() - 20):hit.end()]):
-            return None  # tình huống phủ định ("không có học phần dưới 5"): không đọc thành con số
-        value, target, op = _num(hit.group(1)), _num(m.group("num")), _OPS[m.group("op").lower()]
-        ok = {">=": value >= target, ">": value > target, "<": value < target, "<=": value <= target}[op]
-        results.append(ok)
-    if not results:
-        return None
-    return "MET" if all(results) else "NOT_MET"
+    results = [check(b, known, loose)[0] for b in limits]
+    if re.search(r"\bhoac\b", folded):
+        return "MET" if True in results else "NOT_MET" if None not in results else None
+    if False in results:
+        return "NOT_MET"
+    return "UNKNOWN" if must and None in results else None if None in results else "MET"
+
+
+def _named(name: str, text: str) -> bool:
+    """Câu có nói tới loại đơn này không. Tên từ ba chữ có thể bị đảo: "làm thêm giờ" viết thành "số giờ làm thêm"."""
+    words, said = re.findall(r"[a-z0-9]+", flat(name)), re.findall(r"[a-z0-9]+", flat(text))
+    if f" {' '.join(words)} " in f" {' '.join(said)} ":
+        return True
+    span = len(words) + 2
+    return len(words) >= 3 and any(set(words) <= set(said[i:i + span]) for i in range(len(said)))
+
+
+def rules_about(subject: str, evidence: list[SourceChunk]) -> list[tuple[str, str]]:
+    """(mã đoạn, câu quy định) thuộc mục nói về loại đơn này: tên loại đơn nằm ở đề mục hoặc ngay trong câu."""
+    out = []
+    for c in evidence:
+        heading = ""
+        for line in c.text.splitlines():
+            if re.match(r"\s*(?:#|Điều\s+\d)", line):
+                heading = line
+                continue
+            for sentence in re.split(r"(?<=[.;])\s+(?=\D)", re.sub(r"^\s*(?:\d{1,2}[.)]|[a-zđ][.)]|[-*•])\s+", "", line)):
+                if len(sentence) > 15 and (_named(subject, heading) or _named(subject, sentence)):
+                    out.append((c.chunk_id, sentence.strip()))
+    return out
 
 
 _SUBJECT = re.compile(r"\b(duoc|dieu kien|tieu chuan|huong|xin)\s+([a-z ]+?)(?=\s+\d|\s+khong\b|\s+(neu|khi|trong|tai)\b|[?.,;]|$)")
@@ -181,7 +217,11 @@ def question_subject(question: str) -> list[str]:
     m = _SUBJECT.search(fold(question))
     if not m:
         return []
-    words = [w for w in m.group(2).split() if w not in _STOP and len(w) > 1][:3]
+    # "đáp ứng điều kiện theo quy định không": chữ chung chung, không phải chủ đề (13/12: làm mọi đơn từ bị báo "không có quy định")
+    words = [w for w in m.group(2).split() if w not in _STOP and len(w) > 1]
+    if {"quy", "dinh"} <= set(words) or {"quy", "che"} <= set(words) or {"noi", "quy"} <= set(words):
+        words = [w for w in words if w not in {"theo", "quy", "dinh", "che", "noi", "hien", "hanh"}]
+    words = words[:3]
     return [f"{x}_{y}" for x, y in zip(words, words[1:])] or words
 
 
@@ -195,7 +235,9 @@ def mentions_question(question: str, evidence: list[SourceChunk]) -> bool:
     return bool(set(subject) & set(tokens(" ".join(c.text for c in evidence))))
 
 
-async def check_conditions(provider, question: str, case: str, evidence: list[SourceChunk]) -> dict:
+async def check_conditions(provider, question: str, case: str, evidence: list[SourceChunk], subject: str = "") -> dict:
+    """subject: tên loại đơn ("nghỉ phép", "tạm ứng"). Có tên thì mã cố định tự đọc mọi câu có ngưỡng số của loại đơn đó,
+    nên hạn gửi đơn, mức tối đa không bị sót khi mô hình quên liệt kê."""
     started = time.perf_counter()
     _, agent_id = assign_agent(f"{question}\n{case}")
     agent = profile(agent_id)
@@ -209,6 +251,9 @@ async def check_conditions(provider, question: str, case: str, evidence: list[So
         # báo không có quy định, không gọi mô hình để khỏi ép nó "tìm" điều kiện trong tài liệu không liên quan
         return {**base, "overall": "NO_RULE", "note": "Các đoạn tìm được trong tài liệu đã chọn không nói tới nội dung câu hỏi.",
                 "latency_ms": int((time.perf_counter() - started) * 1000)}
+    if subject and not any(_named(subject, f"{c.source_name} {c.text}") for c in evidence):
+        return {**base, "overall": "NO_RULE", "note": f"Tài liệu đã chọn không có quy định về {subject}.",
+                "latency_ms": int((time.perf_counter() - started) * 1000)}
     ids = [c.chunk_id for c in evidence]
     system = (
         f"CONDITION_CHECKER. Role={agent['name']}. Scope={agent['scope']}. "
@@ -218,8 +263,9 @@ async def check_conditions(provider, question: str, case: str, evidence: list[So
         "case_fact must quote what the CASE says about that condition, or be empty. Conditions are rules written in the "
         "RULE EVIDENCE; never turn facts from the CASE into conditions. Do not invent facts or conditions. "
         "List at most 6 conditions, only rules that directly decide the QUESTION (skip unrelated rules such as discipline or sales targets, "
-        "and skip procedural rules such as who approves or how many days in advance to file, unless the QUESTION asks about them). "
-        "An exclusion rule ('X below N is not allowed') is NOT_MET when the CASE shows X below N. "
+        + ("and skip rules about who approves). " if subject else
+           "and skip procedural rules such as who approves or how many days in advance to file, unless the QUESTION asks about them). ")
+        +        "An exclusion rule ('X below N is not allowed') is NOT_MET when the CASE shows X below N. "
         + _lang(question) + " Return JSON only."
     )
     # quy định đứng trước tình huống: mô hình nhỏ ít chép dữ kiện thành điều kiện hơn
@@ -252,23 +298,55 @@ async def check_conditions(provider, question: str, case: str, evidence: list[So
         conditions, more, _ = _grounded_conditions(obj, case, evidence)
         removed += more
     skipped = [c["condition"] for c in conditions if not_applicable(c["condition"], case)]
-    conditions = [c for c in conditions if c["condition"] not in skipped]
+    # ai duyệt là thủ tục, không phải điều kiện đạt hay không ("Đơn dưới 5 ngày do Trưởng phòng duyệt" không làm đơn 6 ngày bị trượt)
+    off_topic = lambda rule: bool(APPROVAL_RULE.search(flat(rule)) or subject and _BENEFIT.search(flat(rule)))  # noqa: E731
+    conditions = [c for c in conditions if c["condition"] not in skipped and not off_topic(c["condition"])]
+    loose = ("dong",) if subject else ()
     for c in conditions:
         # DS-08: không chạy numeric_verdict khi chính ngưỡng số trong điều kiện không có trong nguồn (tránh nâng UNKNOWN -> MET)
         if "numbers_not_in_source" in (c.get("flags") or ()):
             continue
-        ruled = numeric_verdict(c["condition"], case)
-        if ruled and ruled != c["verdict"]:  # phép so con số do luật cố định làm, thay nhận định của mô hình
-            c["verdict"], c["flags"] = ruled, [*c["flags"], "numeric_rule"]
+        ruled = numeric_verdict(c["condition"], case, loose)
+        if ruled == NOT_APPLICABLE:
+            skipped.append(c["condition"])
+        elif ruled and ruled != c["verdict"]:  # phép so con số do luật cố định làm, thay nhận định của mô hình
             # 10/12: lời giải thích cũ của mô hình đi với kết luận cũ; giữ lại sẽ trái nhãn mới
-            c["reason"] = f"So con số theo luật cố định: «{c['case_fact']}» so với điều kiện «{c['condition']}»."
-    note = _text(obj.get("note"), 500)
+            c.update(verdict=ruled, flags=[*c["flags"], "numeric_rule"], reason="")
+        elif ruled is None and c["verdict"] != "UNKNOWN" and any(b.unit == "%" for b in bounds(c["condition"])) and not any(f.unit == "%" for f in facts(case)):
+            # "không quá 50% số giờ làm việc" với "5 giờ": phải biết số gốc mới tính được, không nhận lời đoán của mô hình
+            c.update(verdict="UNKNOWN", flags=[*c["flags"], "percent_needs_base"], reason="Chưa kết luận: quy định tính theo phần trăm, tình huống chưa nêu tỷ lệ.")
+        if ruled and not c["case_fact"]:
+            c["case_fact"] = _fact_text(c["condition"], case, loose)
+    for chunk_id, rule in rules_about(subject, evidence) if subject else []:
+        if off_topic(rule) or any(_coverage(rule, c) > 0.7 or _coverage(c, rule) > 0.7 for c in [*skipped, *(c["condition"] for c in conditions)]):
+            continue
+        ruled = numeric_verdict(rule, case, loose)
+        if ruled == NOT_APPLICABLE:
+            skipped.append(rule)
+        elif ruled:
+            conditions.append({"condition": rule, "citation": chunk_id, "case_fact": _fact_text(rule, case, loose), "verdict": ruled,
+                               "reason": "", "flags": ["numeric_rule"]})
+    conditions = [c for c in conditions if c["condition"] not in skipped]
+    note = _summary(conditions) if conditions else _text(obj.get("note"), 500)
     for code, vi in _VERDICT_VI.items():  # mô hình hay chép nguyên mã kết luận vào câu giải thích cho người đọc
         note = re.sub(rf"\b{code}\b", vi, note)
     if skipped:
         note = (note + " " if note else "") + "Không áp dụng cho trường hợp này: " + "; ".join(skipped)
-    return {**base, **usage, "conditions": conditions, "removed": removed, "overall": overall_verdict(conditions, removed) if conditions else "UNRESOLVED",  # có đoạn quy định mà không trích được điều kiện
+    return {**base, **usage, "conditions": conditions, "removed": removed,
+            # có đoạn quy định mà không trích được điều kiện: chưa kết luận; mọi điều kiện của loại đơn này chỉ áp cho mức khác: không vướng gì
+            "overall": overall_verdict(conditions, removed) if conditions else "ELIGIBLE" if subject and skipped else "UNRESOLVED",
             "note": note, "latency_ms": int((time.perf_counter() - started) * 1000)}
+
+
+def _fact_text(condition: str, case: str, loose: tuple[str, ...] = ()) -> str:
+    """Phần tình huống đã đem so với điều kiện, để người đọc thấy ngay con số nào được dùng."""
+    known, used = facts(case), []
+    for b in bounds(condition):
+        used += [f.text for f in match(b, known, loose)]
+    if not used:
+        words = set(re.findall(r"[a-z]+", flat(condition)))
+        used = [f.text for f in known if f.words and len(f.words & words) / len(f.words) > 0.5]
+    return "; ".join(dict.fromkeys(used))[:400]
 
 
 _OUTSIDE = re.compile(r"\b(?:ngoai|khong thuoc)\s+([a-z]+(?: [a-z]+)?)")
@@ -342,6 +420,20 @@ _ACTION_VERB = re.compile(r"\b(lap|nop|gui|tham dinh|phe duyet|duyet|ky ten|ky d
 _TIME_CUE = re.compile(r"\d|\b(ngay|gio|tuan|thang|nam|truoc|sau|trong|cham nhat|han|ky)\b")
 
 
+_TOPIC_FILLER = set("quy trinh thu tuc cac buoc cach ho so giay to can nhung gi nhu the nao lam sao thuc hien ve cho cua de muon khi bao gom la theo tung bao lau "
+                    "can phai moi nguoi toi em minh va hay liet ke cho biet procedure process steps how to the for of".split())
+
+
+def _topic_in(topic: str, evidence: list[SourceChunk]) -> bool:
+    """Tên quy trình có trong tài liệu không: ít nhất một cặp chữ của tên xuất hiện liền nhau. Tên chỉ có một chữ thì tìm chữ đó."""
+    words = [w for w in re.findall(r"[a-z0-9]+", flat(topic)) if w not in _TOPIC_FILLER]
+    if not words:
+        return True  # không tách được tên: giữ như cũ, để mô hình đọc
+    text = " ".join(re.findall(r"[a-z0-9]+", flat(" ".join(f"{c.source_name} {c.text}" for c in evidence))))
+    wanted = [f"{a} {b}" for a, b in zip(words, words[1:])] or words
+    return any(f" {w} " in f" {text} " for w in wanted)
+
+
 async def extract_procedure(provider, topic: str, evidence: list[SourceChunk]) -> dict:
     from app.retrieval.hybrid import fold
     started = time.perf_counter()
@@ -351,6 +443,10 @@ async def extract_procedure(provider, topic: str, evidence: list[SourceChunk]) -
             "documents": [], "fees": [], "removed": 0, "note": "", "input_tokens": 0, "output_tokens": 0}
     if not evidence:
         return {**base, "note": "Không tìm thấy đoạn nào mô tả quy trình này trong tài liệu đã chọn.",
+                "latency_ms": int((time.perf_counter() - started) * 1000)}
+    if not _topic_in(topic, evidence):
+        # hỏi "quy trình tuyển dụng" trong tài liệu mua sắm: mô hình vẫn chép các bước mua sắm ra (13/12)
+        return {**base, "note": "Tài liệu đã chọn không nói tới quy trình này. Hãy chọn đúng tài liệu hoặc viết lại tên quy trình theo lời trong tài liệu.",
                 "latency_ms": int((time.perf_counter() - started) * 1000)}
     ids = [c.chunk_id for c in evidence]
     system = (

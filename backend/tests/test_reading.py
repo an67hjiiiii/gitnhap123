@@ -146,3 +146,14 @@ def test_mindmap_export_and_library_endpoints():
 def test_admin_feedback_is_admin_only():
     assert api().get("/api/studio/admin/feedback").status_code == 403
     assert api("ADMIN").get("/api/studio/admin/feedback").status_code == 503  # cần PostgreSQL
+
+
+def test_docx_quote_and_money_chart():
+    import io, zipfile
+    from app.analysis import reading
+    md = "# B\n\n| Tên | Số lượng | Thành tiền (đ) |\n|---|---|---|\n| Giấy | 30 | 2.070.000 |\n| Bút | 20 | 1.680.000 |\n\n> **Lưu ý:** xem lại"
+    z = zipfile.ZipFile(io.BytesIO(reading.markdown_to_docx(md)))
+    body = z.read("word/document.xml").decode()
+    assert "&gt;" not in body and "xem lại" in body
+    chart = next(z.read(n).decode() for n in z.namelist() if "charts/chart" in n and n.endswith(".xml"))
+    assert "Thành tiền" in chart and "2.07e+06" not in chart

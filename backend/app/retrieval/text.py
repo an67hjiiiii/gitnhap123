@@ -361,6 +361,37 @@ def chunk_text(text: str, max_chars: int = 1200) -> list[str]:
     return chunks
 
 
+def document_text(chunks) -> str:
+    """Ghép các đoạn của MỘT tài liệu thành toàn văn. chunk_text lặp tiêu đề mục, câu cuối và dòng tên cột ở đầu đoạn nối tiếp
+    (tốt cho tìm kiếm); ghép thẳng thì một Điều dài thành hai, ba Điều trùng số (13/12)."""
+    out: list[str] = []
+    heading: list[str] = []
+    for chunk in sorted(chunks, key=lambda c: c.index):
+        lines = chunk.text.split("\n")
+        first = [i for i, ln in enumerate(lines) if ln.strip()]
+        if out and first:
+            continued = not heading
+            if heading and lines[first[0]].strip() == heading[0]:
+                continued = True
+                drop = 1
+                if len(heading) > 1 and len(first) > 1 and lines[first[1]].strip() == heading[1]:
+                    drop = 2
+                lines = lines[first[drop - 1] + 1:]
+            body = next((i for i, ln in enumerate(lines) if ln.strip()), None)
+            if continued and body is not None:
+                head, previous = lines[body].strip(), out[-1]
+                if previous.rstrip().endswith(head) or (" | " in head and head in previous.split("\n")):
+                    lines = lines[body + 1:]
+        text = "\n".join(lines).strip()
+        if text:
+            out.append(text)
+        kept = [ln.strip() for ln in lines if ln.strip()]
+        for i, ln in enumerate(kept):
+            if _is_heading_line(ln) or _PAGE_MARKER_RE.match(ln):
+                heading = [ln, kept[i + 1]] if _PAGE_MARKER_RE.match(ln) and i + 1 < len(kept) else [ln]
+    return "\n\n".join(out)
+
+
 def make_chunks(
     source_name: str,
     text: str,

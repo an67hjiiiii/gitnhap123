@@ -5,6 +5,7 @@ versions.compare_versions đã đúng nên ô chat gọi thẳng công cụ khi 
 """
 from __future__ import annotations
 
+import difflib
 import re
 import unicodedata
 
@@ -77,6 +78,13 @@ def pick_pair(docs: list[tuple[str, str, str]], query: str) -> tuple[tuple[str, 
         db = [d for d in docs if b in d[1]]
         if len(da) == 1 and len(db) == 1 and da[0][0] != db[0][0]:
             return da[0], db[0]
+    if not pairs and not numbers:
+        # không số hiệu, không năm: hai bản của cùng một quy chế, phân biệt bằng kỳ áp dụng ghi trong văn bản
+        from app.research.effective_docs import _families
+        groups = _families(tuple(docs))
+        if len(groups) == 1 and len(groups[0]) == 2:
+            old, new = sorted(groups[0], key=lambda p: (p["start"], p["made"] or p["start"]))
+            return by_id[old["id"]], by_id[new["id"]]
     return None
 
 
@@ -117,6 +125,17 @@ def _short(s: str, n: int = 160) -> str:
     return s if len(s) <= n else s[: n - 1].rstrip() + "…"
 
 
+def _changed_lines(old: str, new: str, limit: int = 4) -> list[tuple[str, str]]:
+    """Các dòng thật sự khác nhau ("… | 7%" → "… | 8%"); Điều dài mà chỉ in đầu đoạn thì hai bên trông giống hệt nhau."""
+    a, b = ([ln.strip() for ln in t.splitlines() if ln.strip()] for t in (old, new))
+    out = []
+    for op, i, j, k, m in difflib.SequenceMatcher(None, a, b, autojunk=False).get_opcodes():
+        if op != "equal":
+            left, right = a[i:j], b[k:m]
+            out += list(zip(left, right)) if len(left) == len(right) else [(" ".join(left) or "(không có)", " ".join(right) or "(bỏ)")]
+    return out[:limit] or [(old, new)]
+
+
 def answer(old: tuple[str, str, str], new: tuple[str, str, str], chunks: dict[str, list[SourceChunk]], query: str = "") -> tuple[str, list[str]] | None:
     """Câu trả lời Markdown và danh sách mã đoạn đã trích; None khi không tách được Điều/mục."""
     res = versions.compare_versions(old[2], new[2])
@@ -146,7 +165,7 @@ def answer(old: tuple[str, str, str], new: tuple[str, str, str], chunks: dict[st
                 elif cl["change"] == "REMOVED":
                     parts.append(f"bỏ khoản {cl['clause']}: “{_short(cl['old'], 110)}”")
             if not parts:
-                parts.append(f"“{_short(o['body'], 120)}” → “{_short(n['body'], 120)}”")
+                parts += [f"“{_short(a, 120)}” → “{_short(b, 120)}”" for a, b in _changed_lines(o["body"], n["body"])]
             verb = "Chuyển và sửa" if ch == "MOVED_MODIFIED" else ("Chuyển" if ch == "MOVED" else "Sửa")
             lines.append(f"- **{verb} {head}**: " + "; ".join(parts) + _cite(nc, n["key"]))
     if not lines:

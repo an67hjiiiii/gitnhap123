@@ -144,6 +144,9 @@ const isProductMode = (m: Mode): m is ProductChatMode => m === 'quick' || m === 
 const isQuick = (run?: Cap1Run) => !!(run as any)?.mode_requested || !!run?.events?.some((e: any) => e.stage === 'product_request_routing' || e.stage === 'product_help_response');
 const runModeLabel = (run?: Cap1Run) => ((run as any)?.mode_requested === 'quick' ? 'Hỏi nhanh' : 'Điều phối');
 const citationsOf = (run?: Cap1Run) => {
+  // nguồn đã đối chiếu với câu trả lời cuối; nguồn từng tác tử tự khai có thể không được dùng (13/12: báo giá hiện Đổi trả OQ_04 đầu tiên)
+  const linked = run?.events?.find((e: any) => e.stage === 'sources_attached' && e.attach_status === 'ok')?.citations;
+  if (Array.isArray(linked) && linked.length) return [...new Set(linked)] as string[];
   const results: any[] = run?.task_results || [];
   // Chỉ gom nguồn tham chiếu từ các tác tử thực sự tìm thấy bằng chứng (loại bỏ tác tử NO_EVIDENCE để không gắn nhầm file khác!)
   const grounded = results.filter((r: any) => String(r?.status || '').toUpperCase() !== 'NO_EVIDENCE');
@@ -166,7 +169,7 @@ const cleanLiveStream = (text: string) =>
     // mã đoạn đang gõ dở ở cuối luồng ("[src_ec16", "(chunk_id: src_") chưa đổi được thành nhãn nguồn: ẩn tới khi gõ xong
     .replace(/\s*[[(]?(?:chunk(?:[_ ]?id)?\s*:?\s*)?\[?src_[0-9a-f]*(?:_c?\d*)?$/i, '');
 // Văn bản để đọc to: bỏ mã đoạn, ký hiệu markdown và dòng nguồn.
-const speakable = (t: string) => stripSources(t).replace(/\[?src_[0-9a-f]+_c\d+\]?/gi, '').replace(/^\s*[#>|*-]+\s*/gm, '').replace(/[*`|_]+/g, ' ').replace(/\s+/g, ' ').trim();
+const speakable = (t: string) => stripSources(t).replace(/\[?src_[0-9a-f]+_c\d+\]?/gi, '').replace(/^\s*\|[\s|:-]+\|\s*$/gm, '').replace(/^\s*[#>|*-]+\s*/gm, '').replace(/\s*\|\s*$/gm, '.').replace(/\s*\|\s*/g, ', ').replace(/[*`|_]+/g, ' ').replace(/\s+/g, ' ').trim();
 const SKILL_STOPPED = 'Đã dừng theo yêu cầu. Máy chủ được báo hủy bước đang chạy; không có kết quả nào được lưu.';
 const Recognition: any = typeof window !== 'undefined' ? (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition : undefined;
 const busy = (s: RobotState) => !['idle', 'happy', 'completed', 'error', 'sleeping', 'speaking'].includes(s);
@@ -503,10 +506,22 @@ export const Workspace: React.FC<WorkspaceProps> = ({ workspaceId, conversationI
     const synth = window.speechSynthesis; if (!synth) return;
     synth.cancel();
     if (speaking === id) { setSpeaking(null); return; }
-    const u = new SpeechSynthesisUtterance(speakable(text));
-    u.lang = 'vi-VN'; const v = synth.getVoices().find(x => /^vi/i.test(x.lang)); if (v) u.voice = v;
-    u.onend = u.onerror = () => setSpeaking(s => (s === id ? null : s));
-    setSpeaking(id); synth.speak(u);
+    const start = () => {
+      const voice = synth.getVoices().find(x => /^vi/i.test(x.lang));
+      if (!voice) { studioToast.error('Chưa đọc được', 'Máy này chưa có giọng đọc tiếng Việt. Vào Cài đặt Windows, mục Thời gian & ngôn ngữ, Giọng nói, rồi thêm giọng tiếng Việt.'); return; }
+      // đọc từng câu: trình duyệt tự ngắt khi một lượt đọc quá dài
+      const parts = speakable(text).match(/.{1,220}(?:[.!?;:]\s|,\s|\s|$)/g) ?? [];
+      if (!parts.length) return;
+      setSpeaking(id);
+      parts.forEach((p, i) => {
+        const u = new SpeechSynthesisUtterance(p.trim()); u.lang = 'vi-VN'; u.voice = voice;
+        if (i === parts.length - 1) u.onend = u.onerror = () => setSpeaking(s => (s === id ? null : s));
+        synth.speak(u);
+      });
+    };
+    // Chrome/Edge nạp danh sách giọng trễ ở lần đầu
+    if (synth.getVoices().length) start();
+    else { let done = false; const once = () => { if (!done) { done = true; start(); } }; synth.addEventListener('voiceschanged', once, { once: true }); window.setTimeout(once, 1500); }
   };
   const openReport = async (runId: string, again = false) => {
     if (!again && report?.runId === runId && report.data) return;
@@ -537,8 +552,15 @@ export const Workspace: React.FC<WorkspaceProps> = ({ workspaceId, conversationI
     try { await saveReport({ kind: 'answer', title: question.slice(0, 160) || 'Câu trả lời', workspace_id: workspaceId ? String(workspaceId) : null, payload: { run_id: runId, question, markdown, citations: cites, sources: cites.map(c => citeLabel(c, docsForCite)) } }); setSaved(s => ({ ...s, [runId]: 'Đã lưu vào Kết quả' })); }
     catch (err: any) { setSaved(s => ({ ...s, [runId]: err.message })); }
   };
+  // tiêu đề Word là việc cần làm, không phải lời nhờ: "Dựa vào tài liệu X, lập giúp tôi báo giá nháp…" → "Báo giá nháp…"
+  const wordTitle = (ask: string) => {
+    const line = ask.split('\n')[0];
+    const first = (line.match(/^.{12,140}?[.?!](?=\s|$)/)?.[0] ?? line.slice(0, 140)).trim();
+    const work = first.replace(/^(?:dựa vào|căn cứ(?: vào)?|theo) (?:tài liệu|tệp|file)\s[^,]{1,80},\s*/i, '').replace(/^(?:hãy\s+)?(?:lập|viết|soạn|làm|tạo)\s+(?:giúp|giùm|cho)\s+(?:tôi|em|mình|anh|chị)\s+/i, '');
+    return (work.length >= 12 ? work.charAt(0).toUpperCase() + work.slice(1) : first).replace(/\.$/, '');
+  };
   const wordOf = async (runId: string, question: string, markdown: string) => {
-    try { saveBlob(`tra-loi_${runId.slice(-8)}.docx`, await exportDocx(`# ${splitAsk(question).ask}\n\n${markdown.replace(/\[(src_[0-9a-f]+_c\d+)\]/g, (_, id) => `(${citeLabel(id, docsForCite)})`)}`)); }
+    try { saveBlob(`tra-loi_${runId.slice(-8)}.docx`, await exportDocx(`# ${wordTitle(splitAsk(question).ask)}\n\n${markdown.replace(/\[(src_[0-9a-f]+_c\d+)\]/g, (_, id) => `(${citeLabel(id, docsForCite)})`)}`)); }
     catch (err: any) { setError(`Không xuất được Word: ${err.message}`); }
   };
 

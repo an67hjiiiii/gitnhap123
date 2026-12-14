@@ -13,7 +13,7 @@ import httpx
 import uuid
 from dataclasses import asdict, replace
 from datetime import datetime, timezone
-from app.core.answer_checks import bracket_chunk_ids, expand_cross_refs, fix_doc_by_value, fix_doc_numbers, fix_law_numbers, numbers, restore_units, strip_question_echo, _verified_arithmetic_results
+from app.core.answer_checks import bracket_chunk_ids, expand_cross_refs, fix_doc_by_value, name_lettered_sections, fix_doc_numbers, fix_law_numbers, numbers, only_gap, restore_units, strip_question_echo, _verified_arithmetic_results
 from app.core.config import RuntimeConfig
 from app.core.graph import topological_order, validate_tasks
 from app.core.telemetry import cpu_busy_percent, cpu_times, model_rss_mb, process_rss_mb, gpu_memory_mb
@@ -45,6 +45,7 @@ from app.research.product_intents import (
     product_help_response,
     source_answer,
 )
+from app.research.effective_docs import add_version_note, current_versions
 from app.research.version_answer import answer as version_answer, is_version_compare_question, pick_pair
 from app.ingestion.doc_type import DOC_TYPES
 from app.research.plan_verification import (
@@ -287,6 +288,20 @@ def _pin_code_rows(query: str, found: list[SourceChunk], all_chunks: list[Source
         return found
     trace["source_coverage_pinned"] = list(dict.fromkeys([*(trace.get("source_coverage_pinned") or []), *(c.chunk_id for c in hits)]))
     return [*found, *hits]
+
+
+def _lead_order_prices(goal: str, query: str, found: list[SourceChunk], all_chunks: list[SourceChunk], trace: dict) -> list[SourceChunk]:
+    """Việc tính báo giá: đưa các đoạn bảng giá của mọi món lên đầu để trần token không cắt mất.
+    13/12: đoạn giá Ghim bấm bị cắt, mã không tính được và mô hình tự đặt giá (6.930.000 thay vì 5.180.000)."""
+    from app.core.answer_checks import _ORDER_ASK, order_price_chunks
+
+    lead = order_price_chunks(query, all_chunks) if _ORDER_ASK.search(goal or "") else []
+    if not lead:
+        return found
+    ids = {c.chunk_id for c in lead}
+    top = max((c.score or 0.0 for c in found), default=0.0) + 0.001
+    trace["source_coverage_pinned"] = list(dict.fromkeys([*(c.chunk_id for c in lead), *(trace.get("source_coverage_pinned") or [])]))
+    return [*(replace(c, score=top) for c in lead), *(c for c in found if c.chunk_id not in ids)]
 
 
 def _pin_quoted_dates(query: str, found: list[SourceChunk], all_chunks: list[SourceChunk], trace: dict, limit: int = 2) -> list[SourceChunk]:
@@ -1036,6 +1051,12 @@ class ResearchPipeline:
     async def run(self, query: str, condition: str = "A", provider_name: str | None = None, *,
                   domain_pack: str | None = None, **kwargs) -> dict:
         """Chạy một lượt với bộ lĩnh vực của không gian; None = Phần mềm (hành vi và prompt như cũ)."""
+        if kwargs.get("product_mode"):
+            from app.core.answer_checks import order_from_documents
+            items, doc = order_from_documents(query, self.source_store.chunks(kwargs.get("source_ids")))
+            if items:  # danh sách mua nằm trong tệp: đưa vào yêu cầu như khi người hỏi tự dán; lượt chạy vẫn lưu câu gốc
+                kwargs["shown_query"] = query
+                query = f"{query}\n\nDanh sách hàng trong tệp {doc}:\nTên hàng | Số lượng\n{items}"
         with use_pack(domain_pack):
             examples = kwargs.pop("routing_examples", None)  # Đợt 8: chỉ bộ "work" (ô chat sản phẩm) dùng
             pack = active_pack_name()
@@ -1098,6 +1119,7 @@ class ResearchPipeline:
         reply_in_query_language: bool = False,
         agent_selection: dict | None = None,
         run_state: dict | None = None,
+        shown_query: str | None = None,
     ) -> dict:
         condition = condition.upper()
         mode_requested = (
@@ -1214,6 +1236,8 @@ class ResearchPipeline:
                 brief["status"] = data["status"]
             emit({"type": "progress", "stage": stage, **brief})
 
+        doc_versions: dict = {"dropped": [], "notes": []}
+
         def make_run(status: str | None, answer: str, tasks: list[Task], task_results: list[TaskResult]) -> dict:
             # OBS-B93-01: gom danh sách citations duy nhất ở cấp ngoài cùng để khớp hợp đồng API /api/chat
             effective["route_effective"] = route_effective
@@ -1237,7 +1261,7 @@ class ResearchPipeline:
                 "implementation_profile": cfg.implementation_profile,
                 "provider": provider.name,
                 "model": provider.model,
-                "query": query,
+                "query": shown_query or query,
                 "conversation_id": conversation_id,
                 "conversation_context": conversation_context.to_trace(),
                 "lifecycle_status": lifecycle_status,
@@ -1261,6 +1285,9 @@ class ResearchPipeline:
 
         def finalize(status: str, answer: str, tasks: list[Task], task_results: list[TaskResult]) -> dict:
             nonlocal lifecycle_status
+            if doc_versions["notes"] and status in {"COMPLETE", "PARTIAL"}:
+                used = {str(i).rsplit("_c", 1)[0] for i in [*re.findall(r"src_[0-9a-f]+_c\d+", answer or ""), *(c for r in task_results for c in r.citations or [])]}
+                answer = add_version_note(answer or "", doc_versions, used)
             if product_mode and status not in {"FAILED", "CANCELLED"} and not str(answer or "").strip():
                 answer = (
                     "Không thể trả lời yêu cầu này hoặc chưa tìm thấy thông tin phù hợp trong tài liệu hiện có. "
@@ -1509,6 +1536,14 @@ class ResearchPipeline:
                 event("request_understanding", **understanding.to_dict())
 
             all_chunks = self.source_store.chunks(source_ids)
+            if product_mode:
+                # 13/12: hai bản của cùng một quy chế (7% và 8%) cùng nằm trong phạm vi: chỉ đọc bản đang áp dụng
+                doc_versions = current_versions(shown_query or query, all_chunks)
+                if doc_versions["dropped"]:
+                    stale = set(doc_versions["dropped"])
+                    all_chunks = [c for c in all_chunks if c.source_id not in stale]
+                    source_ids = list(dict.fromkeys(c.source_id for c in all_chunks))
+                    event("current_versions_selected", **doc_versions)
             # Bước điều phối "chọn nguồn tri thức" (23/11): chỉ ô chat sản phẩm; điều kiện A và thực nghiệm giữ nguyên.
             knowledge_on = bool(product_mode and condition != "A")
             has_docs = bool(all_chunks)
@@ -1676,6 +1711,7 @@ class ResearchPipeline:
                         candidates = _pin_year_table_rows(simple_retrieval_query, candidates, all_chunks, retrieval_trace)
                         candidates = _pin_quoted_dates(simple_retrieval_query, candidates, all_chunks, retrieval_trace)
                         candidates = _pin_code_rows(simple_retrieval_query, candidates, all_chunks, retrieval_trace)
+                        candidates = _lead_order_prices(query, query, candidates, all_chunks, retrieval_trace)
                         candidates = _annotate_locators(candidates, all_chunks)
                     metrics.retrieved_chunks += len(candidates)
                     bm25_prio = set(
@@ -2290,9 +2326,11 @@ class ResearchPipeline:
                         retrieval_trace["reused_preview"] = True
                     else:
                         sub_qs = _task_subqueries(task, query, len(ordered)) if product_mode else []
+                        if sub_qs and dependency_context:
+                            # 13/12: câu ghép kết quả việc trước ("BÁO GIÁ … HOA MAI") từng kéo cả lượt tìm về tệp danh sách và bỏ sót quy định
+                            # miễn phí giao hàng; luôn tìm bằng đúng mục tiêu của việc này trước
+                            sub_qs = list(dict.fromkeys([str(task.goal).strip(), f"{sub_qs[0]} {dependency_context}".strip(), *sub_qs[1:]]))[:5]
                         if product_mode and len(sub_qs) >= 2:
-                            if dependency_context:
-                                sub_qs = [f"{sub_qs[0]} {dependency_context}".strip(), *sub_qs[1:]]
                             eff_k = min(12, max(cfg.task_top_k, len(sub_qs) * 2 + 2))
                             candidates = await self._retrieve_multi_aspect(
                                 True,
@@ -2341,6 +2379,7 @@ class ResearchPipeline:
                                                           label_query=f"{task.goal}\n{query}")
                         candidates = _pin_quoted_dates(query, candidates, all_chunks, retrieval_trace)
                         candidates = _pin_code_rows(query, candidates, all_chunks, retrieval_trace)
+                        candidates = _lead_order_prices(task.goal, query, candidates, all_chunks, retrieval_trace)
                         candidates = _annotate_locators(candidates, all_chunks)
                     metrics.retrieved_chunks += len(candidates)
                     task_prio = set(
@@ -2532,6 +2571,9 @@ class ResearchPipeline:
                 for w in re.findall(r"^> \*\*Cần kiểm tra lại:\*\*.*$", r.answer or "", re.M):
                     if w not in (answer or ""):
                         answer = (answer or "").rstrip() + "\n\n" + w
+            if product_mode and len(task_results) == 1 and task_results[0].source == "documents" and (_gap := only_gap(query, answer)):
+                answer = task_results[0].answer = _gap
+                task_results[0].status, task_results[0].citations = "NO_EVIDENCE", []
             status = "COMPLETE" if task_results and all(r.status == "COMPLETE" for r in task_results) else "PARTIAL"
             _ans_plain = re.sub(r"[*_`]+", "", answer or "")
             _GAP_MARKERS = (
@@ -2628,6 +2670,7 @@ class ResearchPipeline:
                 _sel_srcs = {c.source_id for c in _sel_chunks}  # số hiệu luật thường ở đoạn đầu văn bản, không nằm trong đoạn đã chọn
                 answer = fix_law_numbers(answer, "\n".join(c.text for c in all_chunks if c.source_id in _sel_srcs))
                 answer = fix_doc_by_value(answer, [c for c in all_chunks if c.source_id in _sel_srcs])
+                answer = name_lettered_sections(answer, _sel_chunks)
             # 30/11: ô chat sản phẩm ghi nguồn cho từng câu (một câu trả lời thường lấy ý từ nhiều trang)
             grounded = [r for r in task_results if r.source == "documents" and r.status != "NO_EVIDENCE"]
             if product_mode and attribution_enabled() and status != "NO_EVIDENCE" and len(grounded) == len(task_results) and grounded \

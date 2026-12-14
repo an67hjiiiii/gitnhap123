@@ -6,7 +6,7 @@ import './profile/tools.css';
 import {
   DesignCoverage, DesignDomain, DesignPoint, DesignSectionResult, designCoverage, designPoints, designSection, getReport, canSaveReports, saveReport,
 } from '../services/api';
-import { baseName, chunkLabel, DistributionBar, Doc, DocPicker, docId, download, EmptyState, fmtSeconds, ProcessRail, SavedReportsSelect, ToolHeader, useAnalysisData, useChunkViewer } from './analysis/shared';
+import { baseName, chunkLabel, DistributionBar, Doc, DocPicker, docId, download, downloadWord, EmptyState, fmtSeconds, ProcessRail, SavedReportsSelect, ToolHeader, useAnalysisData, useChunkViewer } from './analysis/shared';
 
 const DOMAINS: DesignDomain[] = ['database', 'api_architecture', 'security'];
 const DOMAIN_VI: Record<DesignDomain, string> = { database: 'Cơ sở dữ liệu', api_architecture: 'API và tích hợp', security: 'Bảo mật' };
@@ -231,7 +231,7 @@ export const DesignView: React.FC<{ workspaceId: number | string; docs: Doc[] }>
           </div>}
 
           {done && !running && <div className="tv-actions is-end">
-            <button className="btn btn-ghost" onClick={() => download(`${fileBase}.md`, markdown(), 'text/markdown;charset=utf-8')}><Download size={15} />Xuất Markdown</button>
+            <button className="btn btn-ghost" onClick={() => downloadWord(`${fileBase}`, markdown())}><Download size={15} />Xuất Word</button>
             <button className="btn btn-dark" onClick={save}><Save size={15} />Lưu gói thiết kế</button>
           </div>}
         </>}

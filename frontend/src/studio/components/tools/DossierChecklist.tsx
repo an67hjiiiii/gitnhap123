@@ -5,7 +5,7 @@ import { RunBar, useRun } from './useRun';
 import React, { useState } from 'react';
 import { AlertCircle, CheckCircle2, ClipboardList, Download, FolderCheck } from 'lucide-react';
 import { extractProcedure, ProcedureResult } from '../../services/api';
-import { Doc, DocPicker, download, ToolHeader, useChunkViewer } from '../analysis/shared';
+import { Doc, DocPicker, downloadWord, ToolHeader, useChunkViewer } from '../analysis/shared';
 import { Meta, useDocs } from '../CaseworkViews';
 
 export const DossierChecklist: React.FC<{ docs: Doc[] }> = ({ docs }) => {
@@ -25,9 +25,9 @@ export const DossierChecklist: React.FC<{ docs: Doc[] }> = ({ docs }) => {
   const saved = useRun({ tool: 'legal_admin:dossier', ready: !!result, title: `Hồ sơ: ${topic.trim()}`, state: { topic, result, have: [...have] }, ids,
     restore: (s, src) => { setPicked(new Set(src)); setTopic(s.topic); setResult(s.result); setHave(new Set(s.have)); } });
   const missing = docsList.filter((_, i) => !have.has(i));
-  const exportMd = () => result && download('ho-so-thu-tuc.md', [`# Hồ sơ: ${topic}`, '', '## Giấy tờ cần nộp', ...docsList.map((d, i) => `- [${have.has(i) ? 'x' : ' '}] ${d.name}`),
+  const exportMd = () => result && downloadWord('ho-so-thu-tuc', [`# Hồ sơ: ${topic}`, '', '## Giấy tờ cần nộp', ...docsList.map((d, i) => `- [${have.has(i) ? 'x' : ' '}] ${d.name}`),
     '', '## Các bước', ...result.steps.map(s => `${s.order}. ${s.action}${s.actor ? ` — ${s.actor}` : ''}${s.deadline ? ` (thời hạn: ${s.deadline})` : ''}`),
-    ...(result.fees.length ? ['', '## Lệ phí', ...result.fees.map(f => `- ${f.text}`)] : [])].join('\n'), 'text/markdown;charset=utf-8');
+    ...(result.fees.length ? ['', '## Lệ phí', ...result.fees.map(f => `- ${f.text}`)] : [])].join('\n'));
 
   return (
     <main className="pg tl tone-design">

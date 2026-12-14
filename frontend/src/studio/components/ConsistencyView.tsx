@@ -7,7 +7,7 @@ import './profile/tools.css';
 import '../styles/library-2026.css';
 import { FileIcon } from './FileIcon';
 import { ConsistencyPair, ConsistencyVerdict, consistencyCandidates, consistencyJudge, getReport, canSaveReports, saveReport } from '../services/api';
-import { chunkLabel, csvCell, Doc, DocPicker, docId, download, fmtSeconds, SavedReportsSelect, ToolHeader, useAnalysisData, useChunkViewer } from './analysis/shared';
+import { chunkLabel, csvCell, Doc, DocPicker, docId, download, downloadWord, fmtSeconds, SavedReportsSelect, ToolHeader, useAnalysisData, useChunkViewer } from './analysis/shared';
 
 type Verdict = ConsistencyVerdict['verdict'];
 const VERDICT: Record<Verdict | 'ERROR', { label: string; tone: string }> = {
@@ -121,9 +121,9 @@ export const ConsistencyView: React.FC<{ workspaceId: number | string; docs: Doc
   const rows = () => pairs.map(p => { const r = results[p.pair_id]; const f = finalOf(p.pair_id);
     return [p.pair_id, REASON[p.reason], p.a.source_name, p.a.text, p.b.source_name, p.b.text, r ? VERDICT[r.verdict].label : 'Chưa kiểm tra', f ? VERDICT[f].label : 'Chưa kiểm tra', review[p.pair_id] ? 'Có' : 'Không', r?.severity ? SEVERITY[r.severity] : '', r?.explanation ?? r?.error ?? '']; });
   const exportCsv = () => download('mau-thuan-tai-lieu.csv', '\uFEFF' + [['Cặp', 'Lý do nghi vấn', 'Tài liệu A', 'Nội dung A', 'Tài liệu B', 'Nội dung B', 'Kết luận mô hình', 'Kết luận cuối', 'Đã duyệt', 'Mức độ', 'Giải thích'], ...rows()].map(r => r.map(csvCell).join(',')).join('\r\n'), 'text/csv;charset=utf-8');
-  const exportMd = () => download('mau-thuan-tai-lieu.md', [`# Báo cáo kiểm tra mâu thuẫn tài liệu`, '', `- Tài liệu: ${ids.map(id => pickable.find(d => docId(d) === id)?.source_file ?? id).join(', ')}`,
+  const exportMd = () => downloadWord('mau-thuan-tai-lieu', [`# Báo cáo kiểm tra mâu thuẫn tài liệu`, '', `- Tài liệu: ${ids.map(id => pickable.find(d => docId(d) === id)?.source_file ?? id).join(', ')}`,
     `- Câu quy định đã quét: ${statements} · Cặp nghi vấn: ${pairs.length} · Mâu thuẫn: ${count('CONTRADICTION')} · Nhất quán: ${count('CONSISTENT')} · Không liên quan: ${count('UNRELATED')}`, '',
-    ...pairs.filter(p => finalOf(p.pair_id) === 'CONTRADICTION').flatMap(p => [`## ${p.pair_id} · ${results[p.pair_id]?.severity ? SEVERITY[results[p.pair_id].severity!] : ''}`, `- **${p.a.source_name}:** ${p.a.text}`, `- **${p.b.source_name}:** ${p.b.text}`, `- ${results[p.pair_id]?.explanation ?? ''}`, ''])].join('\n'), 'text/markdown;charset=utf-8');
+    ...pairs.filter(p => finalOf(p.pair_id) === 'CONTRADICTION').flatMap(p => [`## ${p.pair_id} · ${results[p.pair_id]?.severity ? SEVERITY[results[p.pair_id].severity!] : ''}`, `- **${p.a.source_name}:** ${p.a.text}`, `- **${p.b.source_name}:** ${p.b.text}`, `- ${results[p.pair_id]?.explanation ?? ''}`, ''])].join('\n'));
 
   const pfRef = useRef<HTMLDivElement>(null);
   useProfileMotion(pfRef, `${pairs.length}|${checked.length > 0}`, '.wb-in');
@@ -169,7 +169,7 @@ export const ConsistencyView: React.FC<{ workspaceId: number | string; docs: Doc
             </div>
 
             {docsOpen ? (
-              <div className="ck-drop"><DocPicker docs={pickable} selected={selected} onChange={setSelected} disabled={running} legend="Chọn tài liệu cần đối chiếu (ít nhất 2)" /></div>
+              <div className="ck-drop"><DocPicker docs={pickable} selected={selected} onChange={setSelected} disabled={running} legend="Chọn tài liệu cần đối chiếu (ít nhất 2)" expanded /></div>
             ) : ids.length === 0 ? (
               <p className="ck-empty-line">Chưa chọn tài liệu nào — bấm “Chọn tài liệu” để bắt đầu.</p>
             ) : (
@@ -262,7 +262,7 @@ export const ConsistencyView: React.FC<{ workspaceId: number | string; docs: Doc
             {checked.length > 0 && !running && (
               <div className="ck-toolbar-r">
                 <button type="button" className="btn btn-ghost is-sm" onClick={exportCsv}><Download size={14} />Xuất CSV</button>
-                <button type="button" className="btn btn-ghost is-sm" onClick={exportMd}><Download size={14} />Xuất Markdown</button>
+                <button type="button" className="btn btn-ghost is-sm" onClick={exportMd}><Download size={14} />Xuất Word</button>
                 <button type="button" className="btn btn-dark is-sm" onClick={save}><Save size={14} />Lưu báo cáo</button>
               </div>
             )}

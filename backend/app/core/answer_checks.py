@@ -1391,6 +1391,66 @@ def finish(answer: str, sources: str, extra_known: set[str] | None = None) -> tu
     return cleaned, bad
 
 
+_LETTER_HEAD = re.compile(r"(?m)^[#\s*]*([A-Z])\.(\d{1,2})\.\s")
+
+
+def name_lettered_sections(answer: str, chunks) -> str:
+    """"Điều 2 khoản 1 của OQ_03 [đoạn]" khi đoạn đó chỉ có tiêu đề "A.2." → "mục A.2"; hết Điều lạ thì bỏ dòng lưu ý căn cứ.
+    13/12 (demo báo giá): nội dung đúng nhưng số Điều do mô hình tự đặt nên câu trả lời tự cảnh báo về chính nó."""
+    chunks = list(chunks)
+    answer = re.sub(r"\bĐiều\s+([A-Z]\.\d{1,2})\b", r"mục \1", answer or "")
+    by_id = {c.chunk_id: c for c in chunks}
+    if not chunks or not _ARTICLE.search(answer or ""):
+        return answer
+    from app.analysis.grounding import _best_chunk
+
+    def line_fix(line: str) -> str:
+        if line.startswith(">") or not _ARTICLE.search(line):
+            return line
+        near = [by_id[i] for i in re.findall(r"src_[0-9a-f]+_c\d+", line) if i in by_id] or [c for c in (_best_chunk(line, chunks)[0],) if c]
+        text = "\n".join(c.text or "" for c in near)
+        heads: dict[str, set[str]] = {}
+        for letter, num in _LETTER_HEAD.findall(text):
+            heads.setdefault(num, set()).add(letter)
+        real = set(_ARTICLE.findall(text))
+        for num in set(_ARTICLE.findall(line)) - real:
+            if len(heads.get(num, ())) == 1:
+                head = f"{next(iter(heads[num]))}.{num}"
+            elif not real and len(near) == 1 and sum(map(len, heads.values())) == 1:
+                # 14/12: "Điều 1 khoản 2 của OQ_03" trong khi đoạn chỉ có đúng một đề mục "A.2."
+                head = next(f"{letter}.{k}" for k, ls in heads.items() for letter in ls)
+            else:
+                continue
+            line = re.sub(rf"(?i)(?:khoản\s+\d+\s+)?\bĐiều\s+{num}\b(?:,?\s+khoản\s+\d+)?", f"mục {head}", line)
+        return line
+
+    out = "\n".join(line_fix(ln) for ln in answer.split("\n"))
+    body = re.sub(r"(?m)^> .*$", "", out)
+    if out != answer and not unsupported_articles(body, "\n".join(c.text or "" for c in chunks)):
+        out = re.sub(r"\n*^> \*\*Lưu ý căn cứ:\*\*.*$", "", out, flags=re.M)
+    return out
+
+
+_ASK_AMOUNT = re.compile(r"\bbao nhiêu\s*(phần trăm|%|ngày|tháng|năm|giờ|km)(?!\w)", re.I)
+_GAP = re.compile(r"\b(?:không|chưa)\s+(?:có|thấy|tìm thấy|cung cấp|nêu|ghi|chứa|đề cập|quy định)\b", re.I)
+
+
+def only_gap(query: str, answer: str) -> str | None:
+    """Câu hỏi một con số ("… bao nhiêu phần trăm?") mà câu trả lời không có số nào theo đơn vị đó và tự nói tài liệu không có
+    → chỉ giữ phần nói "không có", bỏ phần lạc đề. Còn lại trả None.
+    14/12 (demo): hỏi mức chiết khấu không được xem, máy kể chuyện miễn phí giao hàng rồi mới nói không có, nên nhãn thành "Một phần"."""
+    asks = _ASK_AMOUNT.findall(query or "")
+    if len(asks) != 1 or len(re.findall(r"\bbao nhiêu\b", query, re.I)) != 1 or (query or "").count("?") > 1:
+        return None
+    unit = r"(?:%|phần trăm)" if asks[0].lower() in {"%", "phần trăm"} else asks[0]
+    body = re.split(r"\n+(?:Nguồn:|>)", re.sub(r"\s*\[src_[0-9a-f]+_c\d+\]", "", answer or ""))[0]
+    if re.search(rf"\d\s*{unit}(?!\w)", body, re.I):
+        return None
+    said = [re.sub(r"^(?:[-*]\s+|tuy nhiên|do đó|vì vậy|nên)[,\s]*", "", x.strip(), flags=re.I)
+            for x in re.split(r"(?<=[.!?])\s+|\n+", body) if _GAP.search(x)]
+    return " ".join(x[:1].upper() + x[1:] for x in said if x) or None
+
+
 __all__ = [
     "IMG_MARK",
     "apply_calc",
@@ -1818,6 +1878,60 @@ def order_items(query: str, evidence: str) -> list[tuple[int, str, str, str, int
                 return []
             n, u, price = rows[scored[0][2]]
             out.append((int(qty.replace(".", "")), scored[0][2], n, u, int(price.replace(".", ""))))
+    return out
+
+
+_ORDER_ASK = re.compile(r"báo giá|thành tiền|tổng tiền|tính tiền|bao nhiêu tiền|hết bao nhiêu|đơn này|đơn hàng này", re.I)
+
+
+def order_from_documents(query: str, chunks) -> tuple[str, str]:
+    """(danh sách mua, tên tệp) khi câu hỏi nhờ báo giá mà danh sách nằm trong một tệp người hỏi được xem; ("", "") nếu không có.
+    13/12 (demo): nhân viên nộp Danh_sach_Hoa_Mai, người lập báo giá hỏi từ tệp đó thì máy không tính được và mô hình bịa đơn giá."""
+    if not _ORDER_ASK.search(query or ""):
+        return "", ""
+    prices = "\n".join(c.text or "" for c in chunks if "|" in (c.text or ""))
+    if len(order_items(query, prices)) >= 2:
+        return "", ""  # câu hỏi đã tự mang danh sách
+    units = "|".join(sorted({re.escape(u.casefold()) for r in _code_tables(prices).values() for _n, u, _v in r.values()}, key=len, reverse=True))
+    if not units:
+        return "", ""
+    qty = re.compile(rf"(?i)^\d[\d.]*\s+(?:{units})$")
+    docs: dict[str, list] = {}
+    for c in chunks:
+        docs.setdefault(c.source_id, []).append(c)
+    squash = lambda t: re.sub(r"[\W_]+", "", _fold_topic(t))  # noqa: E731
+    asked = squash(query)
+    found: list[tuple[bool, str, str]] = []
+    for parts in docs.values():
+        lines: list[str] = []
+        for c in sorted(parts, key=lambda c: c.index):
+            for line in (c.text or "").splitlines():
+                cells = [x.strip() for x in line.strip().strip("|").split("|")]
+                at = next((i for i, x in enumerate(cells) if i and qty.match(x)), None)
+                if at:
+                    lines.append(f"{cells[at - 1]} | {cells[at]}")
+        text = "\n".join(dict.fromkeys(lines))
+        if len(order_items(text, prices)) >= 2:
+            name = parts[0].source_name
+            found.append((squash(re.sub(r"\.[^.]+$", "", name)) in asked, name, text))
+    named = [f for f in found if f[0]] or found
+    # nhiều danh sách khác nhau mà câu hỏi không gọi tên tệp nào: không đoán
+    return (named[0][2], named[0][1]) if named and len({f[2] for f in named}) == 1 else ("", "")
+
+
+def order_price_chunks(query: str, chunks) -> list:
+    """Các đoạn bảng giá chứa đủ dòng của danh sách mua trong câu hỏi; rỗng nếu câu hỏi không mang danh sách khớp bảng giá."""
+    priced = [c for c in chunks if "|" in (c.text or "")]
+    items = order_items(query, "\n".join(c.text for c in priced))
+    if len(items) < 2:
+        return []
+    need = {(code, f"{price:,}".replace(",", ".")) for _q, code, _n, _u, price in items}
+    out = []
+    for c in priced:
+        have = {(code, v[2]) for label, r in _code_tables(c.text).items() if re.search(r"đơn giá|giá bán", label, re.I) for code, v in r.items()} & need
+        if have:
+            out.append(c)
+            need -= have
     return out
 
 

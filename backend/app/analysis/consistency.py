@@ -17,11 +17,11 @@ from app.analysis.traceability import _numbers
 from app.core.types import SourceChunk
 from app.research.registry import active_pack, profile
 
-_NORMATIVE = re.compile(r"\b(phải|không được|bắt buộc|tối đa|tối thiểu|chỉ|cấm|luôn|must|shall|never|only|at least|at most)\b", re.I)
+_NORMATIVE = re.compile(r"\b(phải|được|bắt buộc|tối đa|tối thiểu|chỉ|cấm|luôn|must|shall|never|only|at least|at most)\b", re.I)
 _NEGATION = re.compile(r"\b(không|cấm|chưa|never|not|no)\b", re.I)
 # Dòng thông tin tài liệu và tham chiếu mục/mã tài liệu không phải giá trị quy định để so sánh.
-_METADATA = re.compile(r"^(mã tài liệu|phiên bản|version|ngày|date|người phê duyệt|đơn vị soạn thảo|áp dụng cho|dành cho|căn cứ|hệ quản trị|địa chỉ gốc)\b", re.I)
-_REFERENCE = re.compile(r"\b(?:mục|section|phần)\s*\d+(?:\.\d+)*|\bPN-[A-Z]+-\d+\b|^\d+(?:\.\d+)+\s+", re.I)
+_METADATA = re.compile(r"^(mã tài liệu|phiên bản|version|ngày|date|người phê duyệt|đơn vị soạn thảo|áp dụng cho|dành cho|căn cứ|hệ quản trị|địa chỉ gốc|nguồn)\b|^[^,.;]{2,30},\s*ngày\s", re.I)
+_REFERENCE = re.compile(r"\b(?:mục|section|phần|điều|khoản|chương|bước)\s*\d+(?:\.\d+)*|\bngày\s+\d{1,2}\s+tháng\s+\d{1,2}\s+năm\s+\d{4}|\b\d+/\d{4}/[\w-]+|\bPN-[A-Z]+-\d+\b|^\d+(?:\.\d+)+\s+", re.I)
 # Dòng mã/JSON ví dụ (kể cả dấu ngoặc kép cong từ Word/DOCX), mã lỗi HTTP, định nghĩa cột SQL, dòng ví dụ không phải quy định.
 _CODE_OR_EXAMPLE = re.compile(
     r'^[{}\[\]"`\'“”‘’]'
@@ -49,7 +49,8 @@ class Statement:
 def _lines(text: str) -> list[str]:
     out = []
     in_code = False
-    for raw in text.splitlines():
+    # PDF ngắt dòng giữa câu: dòng bắt đầu bằng chữ thường nối vào dòng trước chưa kết câu
+    for raw in re.sub(r"(?<![.;:!?|\n])\n(?=[a-zà-ỹ][^)\n]{3})(?!\w[.)]\s)", " ", text).splitlines():
         line = raw.strip()
         if line.startswith("```") or line.startswith("~~~"):
             in_code = not in_code
@@ -70,18 +71,19 @@ def extract_statements(chunks: list[SourceChunk], limit: int = 400) -> list[Stat
     """Câu có con số hoặc từ quy định, dài 25–320 ký tự, không trùng nội dung trong cùng tài liệu."""
     seen: set[tuple[str, str]] = set()
     out: list[Statement] = []
+    share = max(60, limit // max(1, len({c.source_id for c in chunks})))  # chia đều: tài liệu dài đứng đầu không chiếm hết chỗ
+    taken: dict[str, int] = {}
     for chunk in chunks:
         for line in _lines(chunk.text):
             if not 25 <= len(line) <= 320 or _METADATA.match(line) or _CODE_OR_EXAMPLE.search(line) \
                     or not (re.search(r"\d", _REFERENCE.sub(" ", line)) or _NORMATIVE.search(line)):
                 continue
             mark = (chunk.source_id, line.casefold())
-            if mark in seen:
+            if mark in seen or taken.get(chunk.source_id, 0) >= share:
                 continue
             seen.add(mark)
+            taken[chunk.source_id] = taken.get(chunk.source_id, 0) + 1
             out.append(Statement(f"S{len(out) + 1}", chunk.source_id, chunk.source_name, chunk.chunk_id, line))
-            if len(out) >= limit:
-                return out
     return out
 
 
@@ -94,7 +96,7 @@ def candidate_pairs(statements: list[Statement], max_pairs: int = 15, min_overla
 
     Mặc định so cặp giữa 2 tài liệu khác nhau; khi toàn bộ phát biểu đến từ duy nhất 1 tài liệu,
     hỗ trợ kiểm tra mâu thuẫn nội bộ giữa các mục/câu khác nhau trong chính tài liệu đó.
-    Độ trùng = Jaccard trên từ nội dung; khác phủ định dễ nhiễu hơn nên cần trùng gấp rưỡi ngưỡng.
+    Độ trùng = Jaccard trên từ nội dung; khác phủ định dễ nhiễu hơn nên cần trùng gấp đôi ngưỡng.
     """
     single_source = len({s.source_id for s in statements}) == 1
     eff_overlap = max(min_overlap, 0.35) if single_source else min_overlap
@@ -109,7 +111,7 @@ def candidate_pairs(statements: list[Statement], max_pairs: int = 15, min_overla
                 continue
             overlap = len(shared) / len(ta | tb)
             reason = ("numbers_differ" if na and nb and na != nb and overlap >= eff_overlap
-                      else "negation_differs" if nega != negb and overlap >= eff_overlap * 1.5 else None)
+                      else "negation_differs" if nega != negb and overlap >= eff_overlap * 2 else None)
             if reason:
                 pairs.append({"a": asdict(a), "b": asdict(b), "overlap": round(overlap, 3), "reason": reason, "shared_terms": sorted(shared)[:12]})
     pairs.sort(key=lambda p: -p["overlap"])
@@ -130,6 +132,18 @@ def candidate_pairs(statements: list[Statement], max_pairs: int = 15, min_overla
 _SCOPE = re.compile(r"\b(?:cho|trên)\s+mỗi\b|\bmỗi\s+(?:merchant|người|user|tài khoản|khách|kỹ sư|nhân viên)\b|\bper\s+(?:user|merchant|account|customer)\b", re.I)
 
 
+_BANNED = re.compile(r"\b(?:không được(?: phép)?|cấm|nghiêm cấm)\b", re.I)
+_ALLOWED = re.compile(r"\bđược\b", re.I)
+
+
+def _permission_conflict(a_text: str, b_text: str) -> bool:
+    """"Không được mang máy tính về nhà" / "được mang máy tính về nhà khi có việc gấp": một bên cấm, một bên cho phép đúng một việc."""
+    if bool(_BANNED.search(a_text)) == bool(_BANNED.search(b_text)) or not (_ALLOWED.search(a_text) and _ALLOWED.search(b_text) or "cấm" in (a_text + b_text).lower()):
+        return False
+    ta, tb = _topic(a_text), _topic(b_text)
+    return len(ta & tb) >= 4 and len(ta & tb) >= 0.8 * min(len(ta), len(tb))
+
+
 def unconfirmed_reason(value_a: str, value_b: str, a_text: str, b_text: str) -> str | None:
     """Lý do chưa thể xác nhận một kết luận "mâu thuẫn"; None khi xác nhận được.
 
@@ -138,7 +152,7 @@ def unconfirmed_reason(value_a: str, value_b: str, a_text: str, b_text: str) -> 
     """
     na, nb = _numbers(value_a), _numbers(value_b)
     if not (na and nb):
-        return "non_numeric_unverified"
+        return None if _permission_conflict(a_text, b_text) else "non_numeric_unverified"
     if not (na <= _numbers(a_text) and nb <= _numbers(b_text)) or na == nb:
         return "unverified_values"
     if bool(_SCOPE.search(a_text)) != bool(_SCOPE.search(b_text)):

@@ -35,6 +35,7 @@ from app.core.citations import resolve_citations
 from app.core.config import RuntimeConfig
 from app.core.types import RunMetrics, SourceChunk
 from app.research.agent_selection import select_agents
+from app.research.effective_docs import current_versions
 from app.research.reviewer import review_answer, reviewer_enabled, revision_note
 from app.research.version_answer import answer as version_answer, is_version_compare_question, pick_pair
 from app.research.registry import OFFICE_PACK
@@ -813,6 +814,7 @@ def drop_replaced(source_ids: list[str], chunks: list[SourceChunk], text: str, t
     docs = [(sid, cs[0].source_name, "\n\n".join(c.text for c in sorted(cs, key=lambda c: c.index))) for sid, cs in by.items()]
     info = document_validity(docs)["documents"]
     old = {o["source_id"] for o in info for n in info if o is not n and o.get("number") and o["number"] in n["replaces"]}
+    old |= set(current_versions(text, chunks)["dropped"])
     return [s for s in source_ids if s not in old] or source_ids
 
 

@@ -3,8 +3,13 @@ import { canView, pageOf, partLabel, sourceOf } from '../../utils/pages';
 import { PageViewer } from '../library/PageViewer';
 import { takePendingReport } from '../../utils/pendingReport';
 import React, { useEffect, useState } from 'react';
-import { getChunk, getDocuments, listReports, SavedReport } from '../../services/api';
-import { Check, FileText, FolderOpen } from 'lucide-react';
+import { exportDocx, getChunk, getDocuments, listReports, SavedReport } from '../../services/api';
+import { ChevronDown, FolderOpen, Search, X } from 'lucide-react';
+import { FileIcon } from '../FileIcon';
+import { studioToast } from '../ux/StudioToast';
+import { Specimen } from '../tools/Specimens';
+import '../../styles/skills-2026.css';
+import '../../styles/specimens-2026.css';
 import { StudioModal } from '../StudioModal';
 
 export type Doc = { id?: number | string; source_file: string; chunks_count?: number; doc_type?: string | null };
@@ -19,6 +24,16 @@ export function download(name: string, text: string, type: string) {
   const url = URL.createObjectURL(new Blob([text], { type }));
   const a = Object.assign(document.createElement('a'), { href: url, download: name });
   a.click(); URL.revokeObjectURL(url);
+}
+
+/** Báo cáo viết bằng Markdown, tải về thành tệp Word để người không rành kỹ thuật mở được ngay. */
+export async function downloadWord(name: string, markdown: string) {
+  const md = markdown.replace(/^- \[x\] /gm, '- ☑ ').replace(/^- \[ \] /gm, '- ☐ ').replace(/^_(.+)_$/gm, '$1');
+  try {
+    const url = URL.createObjectURL(await exportDocx(md, undefined, false));
+    const a = Object.assign(document.createElement('a'), { href: url, download: `${name}.docx` });
+    a.click(); URL.revokeObjectURL(url);
+  } catch (e: any) { studioToast.error(e.message); }
 }
 
 /** Mọi tài liệu của tài khoản (để chọn tài liệu ở không gian khác) và báo cáo đã lưu theo loại. */
@@ -51,29 +66,46 @@ export function useChunkViewer() {
   return { show, modal };
 }
 
-export function DocPicker({ docs, selected, onChange, exclude, disabled, legend }: {
-  docs: Doc[]; selected: Set<string>; onChange: (next: Set<string>) => void; exclude?: string; disabled?: boolean; legend: string;
+export const plainName = (name: string) => baseName(name).replace(/_/g, ' ');
+const fold = (v: string) => v.normalize('NFD').replace(/\p{M}/gu, '').replace(/đ/gi, 'd').toLowerCase();
+const SHOWN = 4;
+
+/** Chọn tài liệu: bình thường chỉ hiện các tệp đang dùng, bấm "Đổi tài liệu" mới mở danh sách (có ô tìm).
+ * expanded: nơi gọi đã có nút mở riêng nên hiện thẳng danh sách. */
+export function DocPicker({ docs, selected, onChange, exclude, disabled, legend, expanded }: {
+  docs: Doc[]; selected: Set<string>; onChange: (next: Set<string>) => void; exclude?: string; disabled?: boolean; legend: string; expanded?: boolean;
 }) {
+  const [opened, setOpened] = useState(false);
+  const [q, setQ] = useState('');
   const list = docs.filter(d => docId(d) !== exclude);
-  const picked = list.filter(d => selected.has(docId(d))).length;
-  const setAll = (on: boolean) => { const n = new Set(selected); list.forEach(d => (on ? n.add(docId(d)) : n.delete(docId(d)))); onChange(n); };
+  const picked = list.filter(d => selected.has(docId(d)));
+  const open = expanded || opened || (list.length > 0 && picked.length === 0);
+  // tệp đang chọn đứng đầu lúc mở danh sách; bấm chọn không làm các dòng nhảy chỗ
+  const first = React.useMemo(() => (open ? new Set(selected) : null), [open]);
+  const rows = (first ? [...list].sort((a, b) => Number(first.has(docId(b))) - Number(first.has(docId(a)))) : list)
+    .filter(d => fold(plainName(d.source_file)).includes(fold(q.trim())));
+  const set = (ids: string[], on: boolean) => { const n = new Set(selected); ids.forEach(i => (on ? n.add(i) : n.delete(i))); onChange(n); };
+  const on = rows.filter(d => selected.has(docId(d))).length;
   return (
-    <fieldset className="tv-field tv-picker" disabled={disabled}>
-      <legend>{legend} <span className="tv-count">{picked}/{list.length}</span></legend>
-      {list.length > 1 && <span className="tv-pick-all">
-        <button type="button" onClick={() => setAll(true)} disabled={disabled || picked === list.length}>Chọn tất cả</button>
-        <button type="button" onClick={() => setAll(false)} disabled={disabled || picked === 0}>Bỏ chọn</button>
-      </span>}
-      <div className="tv-docs">{list.length === 0 ? <span className="is-muted">Chưa có tài liệu. Hãy tải tài liệu lên ở Không gian làm việc.</span> : list.map(d => {
-        const on = selected.has(docId(d));
-        return (
-          <label key={docId(d)} className={`chip${on ? ' is-on' : ''}`}>
-            <input type="checkbox" checked={on} onChange={e => { const n = new Set(selected); e.target.checked ? n.add(docId(d)) : n.delete(docId(d)); onChange(n); }} />
-            {on ? <Check size={13} aria-hidden="true" /> : <FileText size={13} aria-hidden="true" />}
-            <span>{d.source_file}</span>
-          </label>
-        );
-      })}</div>
+    <fieldset className="tv-field tv-picker dpk" disabled={disabled}>
+      <legend>{legend} <span className="tv-count">{picked.length}/{list.length}</span></legend>
+      {list.length === 0 && <p className="dpk-none">Kho chưa có tài liệu. Tải tệp lên ở trang Tài liệu rồi quay lại.</p>}
+      {!expanded && picked.length > 0 && <div className="dpk-sum">
+        <ul>{picked.slice(0, SHOWN).map(d => <li key={docId(d)} title={d.source_file}><FileIcon name={d.source_file} size={22} /><span>{plainName(d.source_file)}</span>
+          {picked.length > 1 && <button type="button" onClick={() => set([docId(d)], false)} aria-label={`Bỏ ${plainName(d.source_file)}`}><X size={14} /></button>}</li>)}
+          {picked.length > SHOWN && <li className="is-more">và {picked.length - SHOWN} tệp khác</li>}</ul>
+        <button type="button" className="dpk-swap" aria-expanded={open} onClick={() => { setOpened(v => !v); setQ(''); }}>{open ? 'Xong' : 'Đổi tài liệu'}<ChevronDown size={15} aria-hidden="true" /></button>
+      </div>}
+      {open && list.length > 0 && <div className="dpk-box">
+        <div className="dpk-bar">
+          {list.length > 6 && <label className="dpk-find"><Search size={15} aria-hidden="true" /><input type="search" value={q} onChange={e => setQ(e.target.value)} placeholder="Tìm theo tên tệp" aria-label="Tìm theo tên tệp" /></label>}
+          <button type="button" onClick={() => set(rows.map(docId), true)} disabled={on === rows.length}>Chọn tất cả</button>
+          <button type="button" onClick={() => set(rows.map(docId), false)} disabled={on === 0}>Bỏ chọn</button>
+        </div>
+        <ul className="dpk-list">{rows.map(d => <li key={docId(d)}><label title={d.source_file}>
+          <input type="checkbox" checked={selected.has(docId(d))} onChange={e => set([docId(d)], e.target.checked)} /><FileIcon name={d.source_file} size={22} /><span>{plainName(d.source_file)}</span></label></li>)}
+          {rows.length === 0 && <li className="dpk-none">Không có tệp nào tên như vậy.</li>}</ul>
+      </div>}
     </fieldset>
   );
 }
@@ -104,12 +136,16 @@ const KICKER: Record<string, string> = {
   'Xét duyệt theo danh sách': 'Bộ công cụ', 'Tạo câu hỏi ôn tập': 'Bộ công cụ', 'Tra cứu quy chế theo Điều': 'Bộ công cụ', 'Tính phép năm và tiền làm thêm giờ': 'Bộ công cụ',
   'Duyệt đơn từ': 'Bộ công cụ', 'Hỏi đáp chính sách cho nhân viên': 'Bộ công cụ', 'Rà soát hợp đồng': 'Bộ công cụ', 'Hồ sơ thủ tục': 'Bộ công cụ', 'Hiệu lực văn bản': 'Bộ công cụ', 'Kiểm tra mâu thuẫn': 'Công cụ phân tích', 'Phòng đối chứng': 'Nghiên cứu', 'Phòng đánh giá': 'Nghiên cứu', 'Chấm mù': 'Nghiên cứu', 'Thực nghiệm': 'Nghiên cứu', 'Cơ sở dữ liệu': 'Quản trị', 'Người dùng': 'Quản trị', 'Tổ chức': 'Cộng tác', 'Kết quả đã lưu': 'Lưu trữ cá nhân', 'Thư viện tài liệu': 'Kho tri thức', 'Cài đặt': 'Tài khoản và hệ thống', 'Thông báo': 'Tài khoản', 'Việc cần làm': 'Đơn từ và thông báo',
 };
+/** Khóa kỹ năng đang mở ("bộ:id"): đầu trang vẽ thêm tờ kết quả mẫu để biết trước sẽ nhận được gì. */
+export const SkillKey = React.createContext('');
 export function ToolHeader({ Icon, title, desc, right }: { Icon: IconType; title: string; desc: string; right?: React.ReactNode }) {
+  const skill = React.useContext(SkillKey);
   return (
-    <header className="tl-head">
+    <header className={`tl-head${skill ? ' has-demo' : ''}`}>
       <span className="tl-mark" aria-hidden="true"><Icon size={20} /></span>
-      <div className="tl-text"><p className="tl-kicker"><Icon size={14} aria-hidden="true" />{KICKER[title] ?? 'OrchestrIQ Studio'}</p><h1>{title}</h1><p>{desc}</p></div>
-      {right && <div className="tl-right">{right}</div>}
+      <div className="tl-text"><p className="tl-kicker"><Icon size={14} aria-hidden="true" />{KICKER[title] ?? 'OrchestrIQ Studio'}</p><h1>{title}</h1><p>{desc}</p>{skill && right}</div>
+      {skill && <figure className="tl-demo"><Specimen id={skill} /><figcaption>Kết quả mẫu</figcaption></figure>}
+      {!skill && right && <div className="tl-right">{right}</div>}
     </header>
   );
 }

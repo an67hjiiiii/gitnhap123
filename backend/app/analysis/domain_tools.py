@@ -9,6 +9,7 @@ from __future__ import annotations
 import csv
 import io
 import math
+import random
 import re
 import time
 import unicodedata
@@ -20,6 +21,7 @@ from app.ingestion.documents import DocumentTypeError, xlsx_sheets
 from app.research.registry import profile
 
 from .casework import _ask, _coverage, _evidence_block, _evidence_meta, _rule_text, _text, _usage
+from .quantities import bounds, facts, flat, match, number as _number
 from .traceability import _decode, _numbers, assign_agent, bm25_rank
 
 MAX_TABLE_ROWS = 2000
@@ -34,26 +36,6 @@ def _ms(started: float) -> int:
 def _cited(raw_citation: object, evidence: list[SourceChunk]) -> str | None:
     valid, _ = validate_citations([str(raw_citation or "")], evidence)
     return valid[0] if valid else None
-
-
-def _number(value: object) -> float | None:
-    """Số trong ô bảng hoặc chuỗi: '3,4' / '3.4' / '1.200.000' / '75%'; không đọc được thì None."""
-    if isinstance(value, (int, float)) and not isinstance(value, bool):
-        return float(value) if math.isfinite(value) else None
-    text = str(value or "").strip().replace(" ", "").rstrip("%")
-    if not text:
-        return None
-    if re.fullmatch(r"-?\d{1,3}(?:\.\d{3})+(?:,\d+)?", text):  # 1.200.000 hoặc 1.200.000,5
-        text = text.replace(".", "").replace(",", ".")
-    elif re.fullmatch(r"-?\d{1,3}(?:,\d{3})+(?:\.\d+)?", text):  # 1,200,000
-        text = text.replace(",", "")
-    else:
-        text = text.replace(",", ".")
-    try:
-        number = float(text)
-    except ValueError:
-        return None
-    return number if math.isfinite(number) else None
 
 
 def _fmt(number: float) -> str:
@@ -223,6 +205,9 @@ def eligibility_rules(rules: list[dict], topic: str, evidence: list[SourceChunk]
             if "thấp nhất" not in r["label"]:
                 r["label"] = f"{r['label']} thấp nhất"
     for extra in exclusion_rules(evidence or [], topic):
+        for r in kept:  # cùng câu loại trừ: lấy tên tiêu chí đọc từ chính câu đó (mô hình hay ghi nhầm thành "điểm trung bình thấp nhất")
+            if r["op"] in (">=", ">") and r["value"] == extra["value"] and _EXCLUDES.search(_fold(r.get("_ctx", ""))):
+                r["label"] = extra["label"]
         if not any(r["op"] in (">=", ">") and r["value"] == extra["value"] for r in kept):
             kept.append(extra)  # mô hình bỏ sót điều kiện loại trừ
     return kept
@@ -351,6 +336,40 @@ def _num_values(text: str) -> set[float]:
     return vals
 
 
+def _broken_number(text: str) -> bool:
+    """Số viết hỏng ("5.000.0.000 đồng") không đọc được thành giá trị nên lọt qua phép so số; coi là sai (13/12)."""
+    return any(_number(raw) is None for raw in _numbers(_rule_text(text)))
+
+
+def _support(question: str, answer: str, source: str) -> str:
+    """Nguyên văn câu trong tài liệu nói đúng điều được hỏi (tối đa 3 câu khi câu trả lời gộp nhiều con số); không có thì rỗng."""
+    need = _num_values(answer) if not _broken_number(answer) else set()
+    asked = {w for w in re.findall(r"[a-z]+", _fold(f"{question} {answer}")) if len(w) > 1 and w not in _ASK_WORDS}
+    scored = []
+    for i, m in enumerate(_SENTENCE.finditer(source)):
+        sentence = re.sub(r"^\s*(?:[-*•+]|\d{1,2}[.)]|[a-zđ][.)])\s+", "", m.group()).strip()
+        if sentence.endswith(":") or re.match(r"#|Điều\s+\d", sentence) or len(sentence.split()) < 4 or not asked:
+            continue
+        got = len(asked & set(re.findall(r"[a-z]+", _fold(sentence)))) / len(asked)
+        if got >= 0.25:
+            scored.append((got, i, sentence, _num_values(sentence)))
+    scored.sort(key=lambda x: -x[0])
+    single = next((x for x in scored if need <= x[3]), None)
+    if single:
+        return single[2] if single[0] >= 0.5 else ""
+    picked, left = [], set(need)
+    for x in scored:
+        if left & x[3]:
+            picked.append(x)
+            left -= x[3]
+    return " ".join(x[2] for x in sorted(picked, key=lambda x: x[1])) if picked and not left and len(picked) <= 3 else ""
+
+
+# mô hình hay chép cả mã đoạn vào câu trả lời: "(c0003)"; mã có chữ số nên từng làm câu đúng bị loại vì "số lạ" (13/12)
+_ID_NOTE = re.compile(r"\s*[(\[][^()\[\]]*\bc\d+\b[^()\[\]]*[)\]]|,?\s*\b(?:src_[0-9a-f]+_)?c\d+\b")
+
+
+_ASK_WORDS = set("bao nhieu la gi nao co duoc khong the khi cua cho moi mot thi ai dau may va cac nhung trong voi hay phai".split())
 _ASKS_WHY = re.compile(r"vì sao|tại sao|lý do|mục đích|ý nghĩa|\bwhy\b|purpose", re.I)
 _STATES_WHY = re.compile(r"\b(vì|do|nhằm|để|bởi|nguyên nhân|lý do|mục đích|because|in order to)\b", re.I)
 
@@ -376,19 +395,33 @@ def _check_item(kind: str, raw: object, evidence: list[SourceChunk], by_id: dict
         src_nums = _num_values(source) | _num_values(all_ev_text)
         if _coverage(options[answer], source) < 0.5 and _coverage(options[answer], all_ev_text) < 0.6:
             return None  # đáp án không nằm trong đoạn trích: câu đoán
-        if ans_nums - src_nums:
+        if ans_nums - src_nums or any(_broken_number(o) for o in options):
             return None
         chosen = _coverage(options[answer], source)
         if any(i != answer and _coverage(o, source) >= max(0.6, chosen + 0.25) for i, o in enumerate(options)):
             return None  # phương án khác khớp đoạn nguồn rõ hơn đáp án mô hình chọn: đáp án có thể sai (28/11)
         return {"question": question, "options": options, "answer": answer, "explanation": _text(raw.get("explanation"), 400), "citation": cite}
-    answer_text = _text(raw.get("answer"), 800)
+    answer_text = re.sub(r"\s*\(\s*\)", "", _ID_NOTE.sub("", _text(raw.get("answer"), 800))).strip()
     # So giá trị số thực (bỏ số thứ tự Điều/Khoản/Mục/Bước); vẫn chặn tuyệt đối con số bịa ngoài tài liệu.
     allowed = _num_values(all_ev_text)
     cleaned_ans = re.sub(r"\b(?:Điều|Khoản|Mục|Bước|Phần|Chương)\s+\d+(?:\.\d+)?", " ", answer_text, flags=re.IGNORECASE)
-    if not answer_text or (_num_values(cleaned_ans) - allowed):
+    quote = _support(question, cleaned_ans, source)
+    broken = _broken_number(cleaned_ans)
+    if not answer_text or not broken and _num_values(cleaned_ans) - allowed or broken and not quote:
+        return None
+    if quote and (broken or _num_values(cleaned_ans) or len(answer_text.split()) < 6):
+        answer_text = quote  # có con số hoặc viết cụt ("10", "5.000.0.000 đồng"): dùng nguyên văn tài liệu cho đúng số, đủ đơn vị
+    if len(answer_text.split()) < 3:
         return None
     return {"question": question, "answer": answer_text, "citation": cite}
+
+
+def _same_item(a: dict, b: dict) -> bool:
+    """Hai câu hỏi cùng ý: cùng đáp án và (với trắc nghiệm) câu hỏi trùng phần lớn chữ; hoặc câu hỏi giống hệt."""
+    if a["question"].casefold() == b["question"].casefold():
+        return True
+    said = lambda x: _fold(x["options"][x["answer"]] if "options" in x else x["answer"]).strip(" .")  # noqa: E731
+    return said(a) == said(b) and ("options" not in a or max(_coverage(a["question"], b["question"]), _coverage(b["question"], a["question"])) >= 0.6)
 
 
 async def generate_items(
@@ -419,7 +452,7 @@ async def generate_items(
     async def _run_batch(need: int, part: list[SourceChunk], *, retry_hint: bool = False) -> None:
         nonlocal removed
         ids = [c.chunk_id for c in part]
-        asked = "; ".join(i["question"] for i in items)
+        asked = "; ".join(i["question"] for i in items if i["citation"] in ids)
         strict_note = " Copy exact wording and numbers verbatim from EVIDENCE; do not invent any number." if retry_hint else ""
         if kind == "quiz":
             system = (f"QUIZ_WRITER. Role={agent['name']}. Write EXACTLY {need} multiple-choice review questions answerable ONLY from "
@@ -429,7 +462,7 @@ async def generate_items(
                     "answer": {"type": "integer"}, "explanation": {"type": "string"}, "citation": {"type": "string", "enum": ids}}
         else:
             system = (f"FAQ_WRITER. Role={agent['name']}. Write EXACTLY {need} questions employees would really ask that the EVIDENCE "
-                      "answers, each answered in at most 40 words using ONLY numbers and conditions explicitly stated in EVIDENCE, citing the chunk. "
+                      "answers, each answered in one or two full sentences (at most 40 words, with the unit, never a bare number) using ONLY numbers and conditions explicitly stated in EVIDENCE, citing the chunk. "
                       "question = the full question sentence ending with '?', never a number or index."
                       f"{strict_note} {language} Return JSON only.")
             item = {"question": {"type": "string"}, "answer": {"type": "string"}, "citation": {"type": "string", "enum": ids}}
@@ -440,13 +473,11 @@ async def generate_items(
         response = await _ask(provider, system, user, schema, max_tokens=1600)
         for k, v in _usage(response).items():
             usage[k] += v
-        seen = {i["question"].casefold() for i in items}
         for raw in _decode(response.text).get("items") or []:
             entry = _check_item(kind, raw, part, by_id)
             if entry is None:
                 removed += 1
-            elif entry["question"].casefold() not in seen and len(items) < count:
-                seen.add(entry["question"].casefold())
+            elif len(items) < count and not any(_same_item(entry, i) for i in items):
                 items.append(entry)
 
     for b in range(batches):
@@ -455,10 +486,22 @@ async def generate_items(
             break
         part = evidence[b::batches] or evidence
         await _run_batch(need, part)
-    # Tối đa 1 lượt bù hữu hạn trên mô hình thật (Ollama) khi bộ lọc hậu kiểm loại mục chưa đủ căn cứ (AI-SK02-01, AI-REG-10, AI-SK06)
+    # Mỗi đoạn tối đa 1 lượt bù trên mô hình thật (Ollama) khi bộ lọc hậu kiểm loại mục chưa đủ căn cứ (AI-SK02-01, AI-REG-10, AI-SK06)
     do_retry = (getattr(provider, "name", None) == "ollama") if retry_shortfall is None else bool(retry_shortfall)
-    if do_retry and len(items) < count:
-        await _run_batch(min(BATCH, count - len(items)), evidence, retry_hint=True)
+    tried: set[str] = set()
+    for _ in range(len(evidence) if do_retry else 0):  # hỏi bù từng đoạn một, bắt đầu từ đoạn còn ít câu nhất
+        if len(items) >= count:
+            break
+        used = [i["citation"] for i in items]
+        waiting = sorted((c for c in evidence if c.chunk_id not in tried), key=lambda c: used.count(c.chunk_id))
+        if not waiting:
+            break
+        tried.add(waiting[0].chunk_id)
+        await _run_batch(BATCH, waiting[:1], retry_hint=True)
+    for i in items if kind == "quiz" else []:  # mô hình luôn đặt đáp án đúng ở phương án A: trộn lại, cùng câu hỏi luôn ra cùng thứ tự
+        right = i["options"][i["answer"]]
+        random.Random(i["question"]).shuffle(i["options"])
+        i["answer"] = i["options"].index(right)
     status = "COMPLETE" if len(items) >= count else ("PARTIAL" if items else "NO_EVIDENCE")
     note = "" if status == "COMPLETE" else (f"Chỉ tạo được {len(items)}/{count} mục đạt kiểm tra (có căn cứ, đáp án nằm trong tài liệu); "
                                             f"{removed} mục bị loại. Thêm tài liệu hoặc giảm số lượng.")
@@ -486,6 +529,9 @@ def split_articles(source_name: str, text: str) -> list[dict]:
     return [{**{k: v for k, v in a.items() if k != "lines"}, "text": "\n".join(a["lines"])} for a in articles]
 
 
+_NOT_STATED = re.compile(r"^(?:[^.]{0,60}?\b)?(?:không (?:có|thấy|tìm thấy|nêu|đề cập|quy định)[^.]{0,40}(?:thông tin|quy định|nội dung|đề cập|nêu|điều nào)|không được (?:đề cập|nêu|quy định)|chưa (?:nêu|quy định|đề cập))", re.I)
+
+
 async def lookup_articles(provider, question: str, articles: list[dict], top_k: int = 3) -> dict:
     """Xếp hạng Điều theo câu hỏi (BM25), mô hình trả lời chỉ từ các Điều đó; Điều được dẫn phải nằm trong danh sách."""
     started = time.perf_counter()
@@ -502,7 +548,7 @@ async def lookup_articles(provider, question: str, articles: list[dict], top_k: 
     # mã A1, A2… thay cho số Điều: hai văn bản cùng có "Điều 10" vẫn phân biệt được
     refs = {f"A{i + 1}": a for i, a in enumerate(picked)}
     block = "\n\n".join(f"[{r}] ({a['source_name']}) Điều {a['number']}. {a['title']}\n{a['text']}" for r, a in refs.items())
-    system = (f"REGULATION_LOOKUP. Role={agent['name']}. Answer the QUESTION only from the ARTICLES, briefly, and list the "
+    system = (f"REGULATION_LOOKUP. Role={agent['name']}. Answer the QUESTION only from the ARTICLES in one or two full sentences (numbers with their unit), and list the "
               "codes (A1, A2…) of the articles you used. If the articles do not answer it, say so. " + _language_rule(question) + " Return JSON only.")
     schema = {"type": "object", "properties": {"answer": {"type": "string"},
               "articles": {"type": "array", "items": {"type": "string", "enum": list(refs)}}},
@@ -512,7 +558,11 @@ async def lookup_articles(provider, question: str, articles: list[dict], top_k: 
     used_refs = [r for r in dict.fromkeys(str(x) for x in obj.get("articles") or []) if r in refs]
     cited = [f"{refs[r]['source_name']}#{refs[r]['number']}" for r in used_refs]  # khóa "tên tệp#số Điều"
     answer, flags = _text(obj.get("answer"), 1200), []
+    if _NOT_STATED.search(answer):  # "không có thông tin về…": không dẫn Điều nào làm căn cứ cho câu trả lời đó
+        return {**base, **_usage(response), "answer": answer, "flags": ["not_in_articles"], "latency_ms": _ms(started)}
     used = " ".join(refs[r]["text"] for r in used_refs) or block
+    if not re.search(r"[^\W\d_]{2}", answer) and _numbers(answer):  # mô hình chỉ đáp "25": đưa nguyên câu của Điều để có đơn vị, điều kiện
+        answer = next((x for x in used.split("\n") if _numbers(answer) <= _numbers(x)), answer)
     if not cited:
         flags.append("no_article_cited")
     if _numbers(_rule_text(answer)) - _numbers(_rule_text(used)):
@@ -612,29 +662,58 @@ def compute_pay(rates: dict[str, float | None], employees: list[dict]) -> dict:
 
 
 # ------------------------------------------------------------------ Nhân sự: cấp duyệt đơn từ
-_DAYS = re.compile(r"(\d+(?:[.,]\d+)?)\s*ngày", re.I)
-# "từ N ngày trở lên do X duyệt" / "Nghỉ từ N ngày trở lên: X duyệt" / "từ N ngày liên tiếp trở lên phải được X phê duyệt"
-# (thử theo vai 20/11: dạng có dấu hai chấm không được nhận, đơn 4 ngày bị trả về Trưởng phòng thay vì Giám đốc)
-_SEP = r"(?::|\b(?:do|bởi)\b|\bphải\s+được\b)"
-_LEVEL_HI = re.compile(r"từ\s+(\d+)\s+ngày(?:\s+liên\s+tiếp)?\s+trở\s+lên[^;.\n]*?" + _SEP + r"\s*([^;.,:\n]+?)\s+(?:phê\s+)?duyệt", re.I)
-_LEVEL_LO = re.compile(r"dưới\s+(\d+)\s+ngày[^;.\n]*?" + _SEP + r"\s*([^;.,:\n]+?)\s+(?:phê\s+)?duyệt", re.I)
+# "từ N ngày trở lên do X duyệt" / "dưới 10.000.000 đồng do X duyệt" / "Nghỉ từ N ngày trở lên: X duyệt" / "phải được X phê duyệt"
+_APPROVES = re.compile(r"(?::|\b(?:do|boi)\b|\bduoc\b)\s*(?P<who>[^;.,:\n]+?)\s+(?:phe\s+|ky\s+)?duyet\b")
+_APPROVER_FIRST = re.compile(r"^\s*(?:\d{1,2}[.)]|[-*•]|[a-z][.)])?\s*(?P<who>[a-z][a-z –-]{2,40}?)\s+(?:phe\s+|ky\s+)?duyet\s+(?=\S)")
+_SENTENCE = re.compile(r"[^;\n]+?(?:;|\n|\.(?=\s|$)|$)")
 
 
-def approver_by_days(request: str, text: str) -> str | None:
-    """Ngưỡng ngày trong quy định ("từ N ngày trở lên do X duyệt; dưới N ngày do Y duyệt") so với số ngày của đơn.
+# loại đơn hay nằm chung một nội quy: câu nêu rõ loại khác thì không áp cho đơn đang xét
+_KINDS = ("tam ung", "mua sam", "lam them", "nghi phep", "cong tac", "thanh toan")
+_PLAIN = set("don de xin duyet phai duoc tro len tu duoi ngay dong gio so cua thi ai do khoan phe ky moi cho nay".split())
 
-    Phép so sánh do luật cố định làm (chạy thật 19/11: mô hình chọn Trưởng phòng cho đơn 6 ngày dù ngưỡng là 5).
-    Không đủ dữ kiện (đơn không nêu số ngày, quy định không có ngưỡng) thì trả None để giữ câu trả lời có căn cứ của mô hình.
+
+def _subject(text: str) -> set[str]:
+    return {w for w in re.findall(r"[a-z]+", flat(text)) if len(w) > 1 and w not in _PLAIN}
+
+
+def approver_by_rule(request: str, text: str) -> tuple[str, str] | None:
+    """(người duyệt, câu quy định) theo loại đơn và ngưỡng ngày / giờ / tiền; phép so sánh do mã cố định làm.
+
+    Chạy thật 19/11: mô hình chọn Trưởng phòng cho đơn 6 ngày dù ngưỡng là 5. 13/12: thêm ngưỡng tiền và chọn đúng loại đơn
+    (tạm ứng, mua sắm, làm thêm giờ nằm chung một nội quy). Không đủ dữ kiện thì None để giữ câu trả lời có căn cứ của mô hình.
     """
-    asked = _DAYS.search(request)
-    hi = _LEVEL_HI.search(text)
-    if not asked or not hi:
-        return None
-    days = float(asked.group(1).replace(",", "."))
-    if days >= int(hi.group(1)):
-        return hi.group(2).strip()
-    lo = _LEVEL_LO.search(text)
-    return lo.group(2).strip() if lo and int(lo.group(1)) == int(hi.group(1)) else None
+    text, known = unicodedata.normalize("NFC", text or ""), facts(request)
+    asked, kind = _subject(request), _subject(re.split(r"[.;:\n]", request, maxsplit=1)[0])
+    asked_kinds = [k for k in _KINDS if k in flat(request)]
+    best, best_score, heading = None, (-1, -1), ""
+    for m in _SENTENCE.finditer(text):
+        sentence, folded = m.group(), flat(m.group())
+        if re.match(r"\s*(?:#|dieu \d)", folded):
+            heading = folded
+        rules = list(_APPROVES.finditer(folded))
+        if not rules and (first := _APPROVER_FIRST.match(folded)):
+            rules = [first]
+        start = 0
+        for rule in rules:
+            # "X duyệt <việc>": phần điều kiện đứng sau người duyệt; còn lại điều kiện đứng trước "do X duyệt"
+            head = sentence[rule.end():] if rule.re is _APPROVER_FIRST else sentence[start:rule.start()]
+            start = rule.end()
+            named = [k for k in _KINDS if k in flat(head)] or [k for k in _KINDS if k in heading]
+            if asked_kinds and named and not set(named) & set(asked_kinds):
+                continue
+            # "gửi trước ít nhất 7 ngày" là hạn gửi đơn, không phải mức duyệt
+            limits = [b for b in bounds(head) if b.unit in ("ngay", "gio", "dong") and "truoc" not in flat(head)[max(0, b.start - 10):b.start]]
+            about = _subject(heading + " " + head)
+            if not limits and len(about & kind) < 2:
+                continue  # "Trưởng phòng duyệt mọi đơn": không rõ có phải loại đơn này
+            if not all((hits := match(b, known, ("ngay", "gio", "dong"))) and all(b.holds(f.value) for f in hits) for b in limits):
+                continue
+            score = (2 * len(about & kind) + len(about & asked), len(limits))
+            if score > best_score:
+                who = sentence[rule.start("who"):rule.end("who")].strip(" *")
+                best, best_score = (who, re.sub(r"^\s*(?:\d{1,2}[.)]|[-*•])\s*", "", sentence).strip(" ;")), score
+    return best
 
 
 async def find_approver(provider, request: str, evidence: list[SourceChunk]) -> dict:
@@ -645,6 +724,9 @@ async def find_approver(provider, request: str, evidence: list[SourceChunk]) -> 
     base = {"agent": agent_id, "agent_name": agent["name"], "approver": "", "rule": "", "citation": None, "input_tokens": 0, "output_tokens": 0}
     if not evidence:
         return {**base, "latency_ms": _ms(started)}
+    for c in evidence:
+        if found := approver_by_rule(request, c.text):
+            return {**base, "approver": found[0], "rule": found[1], "citation": c.chunk_id, "latency_ms": _ms(started)}
     ids = [c.chunk_id for c in evidence]
     system = (f"APPROVER_FINDER. Role={agent['name']}. From the EVIDENCE find who must approve the REQUEST (person or "
               "unit, exactly as written) and quote the rule that decides it, including thresholds. Cite the chunk. If the "
@@ -663,13 +745,6 @@ async def find_approver(provider, request: str, evidence: list[SourceChunk]) -> 
         usage = {k: usage[k] + v for k, v in _usage(response).items()}
     cite, approver, rule = _cited(obj.get("citation"), evidence), _text(obj.get("approver"), 160), _text(obj.get("rule"), 400)
     by_id = {c.chunk_id: c for c in evidence}
-    for c in ([by_id[cite]] if cite else []) + [c for c in evidence if c.chunk_id != cite]:
-        ruled = approver_by_days(request, c.text)
-        if ruled:  # quy định có ngưỡng ngày và đơn nêu số ngày: kết luận theo phép so sánh, dẫn đúng đoạn chứa ngưỡng
-            if _fold(ruled) != _fold(approver):
-                rule = (rule + " " if rule else "") + "(Cấp duyệt xác định theo ngưỡng số ngày trong quy định.)"
-            cite, approver = c.chunk_id, ruled
-            break
     if not (cite and approver and _fold(approver) in _fold(by_id[cite].text)):  # nguyên cụm, không chỉ trùng vài chữ
         return {**base, **usage, "latency_ms": _ms(started)}  # không có căn cứ: không nêu người duyệt
     return {**base, **usage, "approver": approver, "rule": rule, "citation": cite, "latency_ms": _ms(started)}
@@ -721,6 +796,7 @@ def clean_note(note: object) -> str:
     """Bỏ mã nội bộ (src_…_c0002, BLDS398-c) khỏi lời giải thích hiện cho người dùng."""
     text = re.sub(r"\s*\(?\[?src_[0-9a-f]+_c\d+\]?\)?", "", str(note or ""))
     text = re.sub(r"\s*(?:theo yêu cầu\s+)?\(?\b(?:BLDS398-[a-z]+|HD-TH\d)\b\)?", "", text)
+    text = re.sub(r"(?:^|(?<=[.;] ))(?:tài liệu )?thiết kế (?=không|chưa|có|nêu|đã)", "Hợp đồng ", text, flags=re.I)  # lời nhắc dùng chung với truy vết thiết kế
     return re.sub(r"\s{2,}", " ", text).strip()
 
 
@@ -805,7 +881,7 @@ def rule_risks(evidence: list[SourceChunk]) -> list[dict]:
                     if not text_reason:
                         continue
                     seen.add((pattern, sent))
-                    out.append({"quote": sent[:500], "level": level, "reason": text_reason + " (luật kiểm cố định)", "citation": c.chunk_id, "rule": True})
+                    out.append({"quote": sent[:500], "level": level, "reason": text_reason, "citation": c.chunk_id, "rule": True})
     return out
 
 
@@ -872,6 +948,10 @@ _OWN_NO = re.compile(r"Số\s*[:.]?\s*(\d{1,4}/\d{4}/[A-ZĐ][A-ZĐ0-9\-]*)")
 _EXPIRES_AFTER = re.compile(r"(\d{1,4}/\d{4}/[A-ZĐ][A-ZĐ0-9\-]*)[^.;]{0,60}?\bhết hiệu lực\b", re.IGNORECASE)
 
 
+_AMENDED_BY = re.compile(r"được\s+(?:sửa đổi|bổ sung)(?:\s*(?:,|và)\s*bổ sung)?", re.IGNORECASE)  # "Hiến pháp đã được sửa đổi theo Nghị quyết 51": viện dẫn, không phải văn bản này sửa
+_RETRIEVED = re.compile(r"\b(?:tải|truy cập|in|sao chép|cập nhật)\s+ngày\s+[\d./-]+", re.IGNORECASE)  # "Tải ngày 21/11/2026" không phải ngày ban hành
+
+
 def _date(m: re.Match | None) -> date | None:
     if not m:
         return None
@@ -905,13 +985,13 @@ def document_validity(docs: list[tuple[str, str, str]], today: date | None = Non
         kind = "Hợp đồng" if is_contract else (kind_match.group(1).capitalize() if kind_match else "")
         effective = _date(_EFFECTIVE.search(text))
         # ngày ban hành không lấy từ câu "có hiệu lực từ ngày …"
-        issued = _date(re.search(_VN_DATE, _EFFECTIVE.sub(" ", head), re.IGNORECASE))
+        issued = _date(re.search(_VN_DATE, _RETRIEVED.sub(" ", _EFFECTIVE.sub(" ", head)), re.IGNORECASE))
         replaces, amends = set(), set()
         flat = re.sub(r"\s+", " ", text)  # số hiệu hay bị ngắt sang dòng riêng
         for n in _EXPIRES_AFTER.findall(flat):
             if n != number:
                 replaces.add(n)
-        for clause in _REPLACES.findall(flat):
+        for clause in _REPLACES.findall(_AMENDED_BY.sub(" ", flat)):
             for n in _DOC_NO.findall(clause):
                 if n == number:
                     continue
@@ -924,6 +1004,9 @@ def document_validity(docs: list[tuple[str, str, str]], today: date | None = Non
 
     def label(it: dict) -> str:
         return it["number"] or it["source_name"]
+
+    def vn(iso: str) -> str:
+        return date.fromisoformat(iso).strftime("%d/%m/%Y")
 
     def in_force(it: dict) -> bool | None:
         return None if not it["effective"] else date.fromisoformat(it["effective"]) <= today
@@ -940,7 +1023,7 @@ def document_validity(docs: list[tuple[str, str, str]], today: date | None = Non
                          + (" (văn bản đó không nêu ngày hiệu lực)" if any(in_force(o) is None for o in active) else ""))
         elif it["effective"] and in_force(it) is False:
             it["status"] = "NOT_YET"
-            notes.append(f"Có hiệu lực từ {it['effective']}")
+            notes.append(f"Có hiệu lực từ {vn(it['effective'])}")
         elif it["effective"]:
             it["status"] = "IN_FORCE"
             notes.append("Đã có hiệu lực")
@@ -950,7 +1033,7 @@ def document_validity(docs: list[tuple[str, str, str]], today: date | None = Non
         else:
             it["status"] = "UNKNOWN"
             notes.append("Không tìm thấy câu nêu ngày có hiệu lực")
-        notes += [f"Sẽ bị thay thế bởi {label(o)} từ {o['effective']}" for o in pending]
+        notes += [f"Sẽ bị thay thế bởi {label(o)} từ {vn(o['effective'])}" for o in pending]
         notes += [f"Bị sửa đổi/bãi bỏ một phần bởi {label(o)}" for o in amenders]
         it["status_note"] = "; ".join(notes)
     return {"today": today.isoformat(), "documents": items}

@@ -108,8 +108,8 @@
 .st-app[data-theme="dark"] .cv-step-n{color:rgba(127,190,255,.2)}
 .st-app[data-theme="dark"] .cv-note{border-color:rgba(255,255,255,.07)}
 .st-app .cv-intro ol.cv-steps{padding-left:0;margin-left:0}
-.st-app[data-theme="dark"] .cv-legend .skc-badge.is-ok{background:rgba(79,209,139,.14);color:#4fd18b}
-.st-app[data-theme="dark"] .cv-legend .skc-badge.is-warn{background:rgba(243,181,74,.14);color:#f3b54a}
-.st-app[data-theme="dark"] .cv-legend .skc-badge.is-bad{background:rgba(255,125,125,.14);color:#ff9a9a}
-.st-app[data-theme="dark"] .cv-legend .skc-badge.is-mute{background:rgba(255,255,255,.08);color:#a9b7c9}
+.st-app[data-theme="dark"] .skc-badge.is-ok{background:rgba(79,209,139,.14);color:#4fd18b}
+.st-app[data-theme="dark"] .skc-badge.is-warn{background:rgba(243,181,74,.14);color:#f3b54a}
+.st-app[data-theme="dark"] .skc-badge.is-bad{background:rgba(255,125,125,.14);color:#ff9a9a}
+.st-app[data-theme="dark"] .skc-badge.is-mute{background:rgba(255,255,255,.08);color:#a9b7c9}
 .st-app .hx2-pair{flex-direction:column;align-items:flex-start;gap:3px}.st-app .hx2-vs{display:none}

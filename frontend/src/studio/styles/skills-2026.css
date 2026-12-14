@@ -92,3 +92,72 @@
 .st-app .rb button:focus-visible{outline:2px solid #1d66c9;outline-offset:2px}
 .st-app[data-theme="dark"] .rb :is(.rb-b:not(.is-main),.rb-s button){color:#8fbcf7}.st-app[data-theme="dark"] .rb{box-shadow:0 0 0 1px rgba(255,255,255,.08)}
 @media (max-width:767px){.st-app .rb .rb-b{height:44px}}
+
+/* 14/12: chọn tài liệu gọn (chỉ hiện tệp đang dùng) và tờ kết quả mẫu ở đầu mỗi kỹ năng */
+.st-app .dpk{--d-ln:rgba(20,60,120,.12);--d-s:#f3f7fc;--d-a:#1d66c9}
+.st-app[data-theme="dark"] .dpk{--d-ln:rgba(255,255,255,.12);--d-s:rgba(255,255,255,.05);--d-a:#8fbcf7}
+.dpk button,.dpk input{font:inherit}
+.dpk ul{margin:0;padding:0;list-style:none}
+.dpk-none{margin:0;font-size:13.5px;color:var(--muted)}
+.dpk-sum{display:flex;align-items:flex-start;gap:10px}
+.dpk-sum ul{display:flex;flex:1;flex-wrap:wrap;gap:8px;min-width:0}
+.dpk-sum li{display:flex;align-items:center;gap:8px;max-width:300px;min-height:40px;padding:0 12px 0 9px;border-radius:13px;background:var(--d-s);box-shadow:inset 0 0 0 1px var(--d-ln);font-size:13.5px;font-weight:550;color:var(--ink)}
+.dpk-sum li span,.dpk-list span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.dpk-sum li.is-more{padding:0 12px;background:none;box-shadow:none;color:var(--muted);font-weight:500}
+.dpk-sum li button{display:grid;place-items:center;flex:none;width:24px;height:24px;margin-right:-6px;padding:0;border:0;border-radius:50%;background:none;color:var(--muted);cursor:pointer}
+.dpk-sum li button:hover{background:var(--d-ln);color:var(--ink)}
+.dpk-swap{display:inline-flex;align-items:center;gap:6px;flex:none;height:40px;padding:0 12px 0 14px;border:0;border-radius:13px;background:rgba(29,102,201,.09);color:var(--d-a);font-size:13.5px!important;font-weight:600!important;cursor:pointer}
+.dpk-swap:hover{background:rgba(29,102,201,.16)}.dpk-swap[aria-expanded="true"] svg{transform:rotate(180deg)}
+.dpk-box{margin-top:8px;border-radius:16px;box-shadow:inset 0 0 0 1px var(--d-ln);overflow:hidden}
+.dpk-bar{display:flex;flex-wrap:wrap;align-items:center;gap:4px;padding:8px 10px;border-bottom:1px solid var(--d-ln);background:var(--d-s)}
+.dpk-find{display:flex;align-items:center;gap:8px;flex:1 1 200px;height:36px;margin-right:6px;padding:0 12px;border-radius:11px;background:var(--surface,#fff);box-shadow:inset 0 0 0 1px var(--d-ln);color:var(--muted)}
+.st-app .dpk-find input{flex:1;min-width:0;height:100%;padding:0;border:0;outline:0;box-shadow:none;background:none;font-size:13.5px;color:var(--ink)}
+.dpk-find:focus-within{box-shadow:inset 0 0 0 1.5px var(--d-a)}
+.dpk-bar>button{height:36px;padding:0 12px;border:0;border-radius:10px;background:none;color:var(--d-a);font-size:13px;font-weight:600;cursor:pointer}
+.dpk-bar>button:hover:not(:disabled){background:rgba(29,102,201,.09)}.dpk-bar>button:disabled{color:var(--muted);opacity:.7;cursor:default}
+.st-app .dpk .dpk-list{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:2px;max-height:264px;padding:6px;overflow-y:auto}
+.dpk-list label{display:flex;align-items:center;gap:10px;min-height:40px;padding:0 10px;border-radius:11px;font-size:13.5px;color:var(--ink);cursor:pointer}
+.dpk-list label:hover{background:var(--d-s)}.dpk-list label:has(:checked){background:rgba(29,102,201,.08);font-weight:550}
+.dpk-list input{flex:none;width:17px;height:17px;margin:0;accent-color:#1d66c9}
+.dpk :is(button,input[type=checkbox]):focus-visible{outline:2px solid var(--d-a);outline-offset:2px}
+
+.st-app .tl-head.has-demo{grid-template-columns:minmax(0,1fr) 292px;align-items:end;gap:20px}
+.tl-demo{position:relative;height:148px;margin:0;padding:14px 16px 0;border-radius:20px 20px 0 0;overflow:hidden;background:linear-gradient(180deg,#dfeafa,#edf3fb)}
+.st-app[data-theme="dark"] .tl-demo{background:#1a2b42}
+.tl-demo .sp{zoom:.82;box-shadow:0 14px 26px -14px rgba(20,60,120,.5),0 1px 3px rgba(20,60,120,.12)}
+.tl-demo figcaption{position:absolute;right:10px;top:8px;padding:2px 9px;border-radius:9px;background:rgba(255,255,255,.92);color:#1d66c9;font-size:11.5px;font-weight:600}
+.tk:has(.rb,.cw-verdict) .tl-demo{display:none}.st-app .tk:has(.rb,.cw-verdict) .tl-head.has-demo{grid-template-columns:minmax(0,1fr)}
+.st-app .tk .tv-setup .btn-dark{border:0;color:#fff;background:linear-gradient(180deg,#3580e6,#1d66c9);box-shadow:inset 0 1px 0 rgba(255,255,255,.3),0 12px 20px -12px rgba(29,102,201,.75)}
+.st-app .tk .tv-setup .btn-dark:hover:not(:disabled){background:linear-gradient(180deg,#2d74d6,#185ab5)}
+@media (max-width:1023px){.st-app .tl-head.has-demo{grid-template-columns:minmax(0,1fr)}.tl-demo{display:none}}
+.dg-refs .dpk-sum{flex-direction:column;align-items:stretch}.dg-refs .dpk-sum li{max-width:100%}.dg-refs .dpk-swap{align-self:start}
+@media (max-width:640px){.dpk-sum{flex-direction:column;align-items:stretch}.dpk-sum li{max-width:100%}.dpk-swap{justify-content:center;height:44px}.dpk-list label{min-height:44px}}
+
+/* 14/12: ô hệ số không đè nhau, tên người đủ chỗ, bảng hiệu lực đọc hết cột */
+.st-app .tl .pc-grid{grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:16px}
+.pc-grid .tv-field{align-content:start}.pc-in{min-width:0}.st-app .tl .pc-in input{flex:1 1 0;width:0;min-width:0}.pc-in small{flex:none;min-width:30px;font-size:12.5px}
+.pc-grid .tv-cite-count{max-width:100%;overflow:hidden;text-overflow:ellipsis}
+.st-app .tl .tbl td:has(>input[inputmode="text"]){min-width:190px}.st-app .tl .tbl td>input.dz-input{width:100%;min-width:84px;box-sizing:border-box}
+.st-app .tl .tbl td small.tv-flag{display:flex}.tv-flag svg{flex:none;margin-top:2px}
+.tl .chips:has(>.cht-status){display:flex;flex-wrap:wrap;gap:8px 20px}
+.tbl td.dv-name{min-width:170px;font-weight:550}.tbl td.dv-name small{font-weight:400}.tbl td.dv-no{white-space:nowrap}
+.st-app .cv-acts .set-seg button{white-space:nowrap}
+.st-app .tl :is(.cw-meta,.cw-reason,.dz-card>p.is-muted){font-size:13px;line-height:1.5;color:var(--muted)}
+.st-app .tl .rl-text{font:inherit;font-size:14.5px;line-height:1.7;color:var(--ink);white-space:pre-wrap}
+/* điện thoại: bảng kết quả xếp thành thẻ để thấy ngay kết luận, không phải kéo ngang */
+.st-app .dpk{grid-template-columns:minmax(0,1fr)}.st-app .dpk,.st-app .tl .tv-setup>*{min-width:0}
+.st-app .cv-acts .set-seg button{padding:0 14px}
+@media (max-width:640px){
+  .dpk-sum ul{width:100%}.dpk-sum li{min-width:0}
+  .tbl.is-stack table,.tbl.is-stack tbody{display:block}.tbl.is-stack thead{display:none}
+  .tbl.is-stack tr{display:block;padding:12px 0;border-bottom:1px solid var(--line)}.tbl.is-stack tr:last-child{border-bottom:0}
+  .st-app .tbl.is-stack td{display:block;padding:3px 14px;border:0;white-space:normal}.tbl.is-stack td:empty{display:none}
+  .tbl.is-stack td:first-child{font-weight:550}.tbl.is-stack td:first-child small{font-weight:400}
+  .tbl.is-stack td[data-label]::before{content:attr(data-label) ": ";color:var(--muted);font-size:13px}
+  .st-app .mx-t th[scope=row]{max-width:150px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+}
+/* bảng có ô nhập: ô hẹp hơn để thấy đủ cột; chế độ tối: nút đang chọn của So sánh phải khác nút còn lại */
+.st-app .tl .tbl td:has(>input[inputmode="text"]){min-width:168px}.st-app .tl .tbl:has(td>input) :is(td,th){padding-inline:8px}
+.st-app[data-theme="dark"] .cv-acts .set-seg button[aria-pressed="true"]{background:#dbe6f3;color:#14202e;border-color:#dbe6f3}
+.st-app .tl .tbl:has(td>input) .tv-cite-count{max-width:190px;overflow:hidden;text-overflow:ellipsis}
+.st-app[data-theme="dark"] .tbl td.is-ok{color:#4fd18b}.st-app[data-theme="dark"] .tbl td.is-bad{color:#ff9a9a}

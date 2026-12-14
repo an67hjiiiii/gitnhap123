@@ -4,7 +4,7 @@ import { RunBar, useRun } from './useRun';
 import React, { useEffect, useRef, useState } from 'react';
 import { AlertCircle, AlertTriangle, ChevronDown, Download, FileText, Square } from 'lucide-react';
 import { checkRequirement, ContractRisk, contractCriteria, contractRisks, TraceRequirement, TraceResult } from '../../services/api';
-import { chunkLabel, Doc, docId, download, ToolHeader, useChunkViewer } from '../analysis/shared';
+import { chunkLabel, Doc, docId, downloadWord, ToolHeader, useChunkViewer } from '../analysis/shared';
 
 const ST = { COVERED: ['Có', 'complete'], PARTIAL: ['Chưa rõ', 'partial'], MISSING: ['Chưa thấy', 'failed'], ERROR: ['Lỗi', 'failed'] } as const;
 const LEVEL = { HIGH: 'Cao', MEDIUM: 'Trung bình', LOW: 'Thấp' } as const;
@@ -36,10 +36,10 @@ export const ContractReview: React.FC<{ docs: Doc[] }> = ({ docs }) => {
   const saved = useRun({ tool: 'legal_admin:contract', ready: !running && !!risks && Object.keys(results).length > 0, title: `Rà soát: ${name.replace(/\.[^.]+$/, '')}`, state: { contract, results, risks }, ids: [contract].filter(Boolean),
     restore: s => { setContract(s.contract); setResults(s.results); setRisks(s.risks); } });
   const groups = [...new Set(criteria.map(c => c.group ?? ''))];
-  const exportMd = () => download(`ra-soat-hop-dong-${name.replace(/\.[^.]+$/, '')}.md`, [`# Rà soát hợp đồng: ${name}`, '',
+  const exportMd = () => downloadWord(`ra-soat-hop-dong-${name.replace(/\.[^.]+$/, '')}`, [`# Rà soát hợp đồng: ${name}`, '',
     ...groups.flatMap(g => [`## ${g}`, ...criteria.filter(c => c.group === g).map(c => { const r = results[c.req_id]; return `- [${r ? ST[r.status][0] : 'Chưa kiểm'}] ${c.title}${r?.missing_points.length ? ` — còn thiếu: ${r.missing_points.join('; ')}` : ''}`; }), '']),
     '## Điều khoản cần lưu ý', ...(risks?.risks.length ? risks.risks.map(r => `- (${LEVEL[r.level]}) "${r.quote}" — ${r.reason}`) : ['- Không thấy điều khoản rủi ro có trích dẫn.']),
-    '', '_Điều 398 BLDS 2015 liệt kê nội dung các bên có thể thỏa thuận; thiếu một nội dung không đồng nghĩa hợp đồng vô hiệu. Kết quả là gợi ý, không thay ý kiến luật sư._'].join('\n'), 'text/markdown;charset=utf-8');
+    '', '_Điều 398 BLDS 2015 liệt kê nội dung các bên có thể thỏa thuận; thiếu một nội dung không đồng nghĩa hợp đồng vô hiệu. Kết quả là gợi ý, không thay ý kiến luật sư._'].join('\n'));
   const done = Object.keys(results).length;
 
   return (

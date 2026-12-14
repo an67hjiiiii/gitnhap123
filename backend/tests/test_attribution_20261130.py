@@ -241,3 +241,37 @@ def test_go_ma_nguon_khong_de_lai_dau_phay_thua():
     assert f("Điều kiện được quy định tại [src_ab12_c0003], [src_ab12_c0015], và [src_cd34_c0001].") == "Điều kiện được quy định tại tài liệu nguồn."
     assert f("Cần xem xét theo quy trình tại [src_ab12_c0003] nhưng không có tỷ lệ.") == "Cần xem xét theo quy trình tại tài liệu nguồn nhưng không có tỷ lệ."
     assert f("Có 3 phòng ban [Trang 8, [src_ab12_c0015]].") == "Có 3 phòng ban."
+
+
+def test_chunk_id_inside_the_article_bracket_keeps_the_bracket_closed():
+    import asyncio
+    from app.core.types import RunMetrics, SourceChunk
+    from app.research.attribution import attach_sources
+    c = SourceChunk("src_aa_c0002", "src_aa", "QC.docx", "Điều 2. Đơn từ 5.000.000 đến dưới 20.000.000 đồng được chiết khấu tối đa 7%", 2)
+    out = asyncio.run(attach_sources(Provider([[1]]), "Theo quy chế chiết khấu (Điều 2, src_aa_c0002), đơn từ 5.000.000 đến dưới 20.000.000 đồng được chiết khấu tối đa 7%.", [c], RunMetrics(), "vi"))
+    assert ",," not in out["answer"] and "(Điều 2)" in out["answer"], out["answer"]
+
+
+def test_model_made_citation_table_is_removed():
+    from app.research.attribution import _SOURCE_TABLE
+    text = "Tổng 5.180.000 đ.\n\n---\n| Tên tài liệu | Citation ID | Mục đích |\n|---|---|---|\n| Bảng giá | [src_aa_c0002] | Tính tiền |\n\nGhi chú"
+    assert _SOURCE_TABLE.sub("", text) == "Tổng 5.180.000 đ.\n\nGhi chú"
+    keep = "Bảng:\n| Tên hàng | Số lượng |\n|---|---|\n| Giấy | 30 |"
+    assert _SOURCE_TABLE.sub("", keep) == keep
+
+
+def test_ids_inside_a_bracket_move_out_whole():
+    from app.research.attribution import _IDS_IN_PAREN, _ids_out_of_paren
+    clean = lambda t: _IDS_IN_PAREN.sub(_ids_out_of_paren, t)
+    assert clean("Bảng giá (các mã sản phẩm từ src_aa_c0002, src_aa_c0003). Hết") == "Bảng giá (các mã sản phẩm) [src_aa_c0002] [src_aa_c0003]. Hết"
+    assert clean("theo Quy định (các src_aa_c0002)") == "theo Quy định [src_aa_c0002]"
+    assert clean("miễn phí (theo src_aa_c0002)") == "miễn phí [src_aa_c0002]"
+    assert clean("đơn (30 ram) [src_aa_c0002]") == "đơn (30 ram) [src_aa_c0002]"
+
+
+def test_lone_star_is_dropped_but_markdown_stays():
+    from app.research.attribution import _LONE_STAR
+    clean = lambda t: _LONE_STAR.sub(r"\1", t)
+    assert clean("*Chú thích: giá OQ_02.") == "Chú thích: giá OQ_02."
+    for keep in ("*Chú thích.*", "* gạch đầu dòng", "**Đậm** rồi thường", "5 * 3"):
+        assert clean(keep) == keep

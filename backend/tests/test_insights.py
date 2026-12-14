@@ -77,7 +77,7 @@ def test_glossary_never_returns_raw_personal_data():
     shown = " ".join(d["definition"] for d in defined) + " " + " ".join(p["context"] for p in pending)
     for raw in ("lan.nguyen@smilecare-demo.vn", "0905 123 456", "048090001234", "4111 1111 1111 1111"):
         assert raw not in shown
-    assert "[ĐÃ CHE]" in shown and {d["term"] for d in defined} == {"Quản lý phòng khám", "Kế toán"}
+    assert "[ĐÃ CHE]" in shown and defined == []  # 13/12: dòng liên hệ không phải thuật ngữ
 
 
 def test_compare_versions_reports_changed_rule():

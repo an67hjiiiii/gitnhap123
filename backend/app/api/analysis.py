@@ -25,6 +25,7 @@ from app.analysis.skill_suggest import suggest_skill
 from app.analysis.work_items import split_handled, work_items
 from app.analysis.skill_router import SKILLS, route_skill
 from app.research.registry import product_agent_pack
+from app.retrieval.text import document_text
 from app.research.product_intents import is_library_question, is_source_question, product_help_response
 from app.research.knowledge_source import doc_bound
 from app.analysis.watch import replacement_pairs
@@ -82,6 +83,7 @@ class CheckBody(BaseModel):
 class ConditionBody(BaseModel):
     question: str = Field(min_length=5, max_length=1000)
     case: str = Field(min_length=3, max_length=3000)
+    subject: str = Field("", max_length=60)  # loại đơn: "nghỉ phép", "tạm ứng"…
     source_ids: list[str] = Field(min_length=1, max_length=50)
     domain_pack: PackName | None = None
 
@@ -403,7 +405,7 @@ def build_router(
         if not chunks:
             raise HTTPException(404, "Không tìm thấy tài liệu.")
         _audit(user, chunks)
-        text = "\n\n".join(c.text for c in chunks)
+        text = document_text(chunks)
         with use_pack(body.domain_pack):
             requirements = extract_checklist(text) if body.mode == "list" else extract_requirements(text)
             items = [r.to_dict() for r in requirements]
@@ -419,7 +421,7 @@ def build_router(
         _audit(user, chunks)
         request.state.audit_target = chunks[0].source_name
         return {"source_id": body.source_id, "source_name": chunks[0].source_name,
-                **req_quality.review_text("\n\n".join(c.text for c in chunks))}
+                **req_quality.review_text(document_text(chunks))}
 
     @router.post("/req-quality/rewrite")
     async def requirement_rewrite(body: RewriteBody, request: Request) -> dict:
@@ -539,7 +541,7 @@ def build_router(
         user = current_user(request)
         evidence = _case_evidence(user, f"{body.question}\n{body.case}"[:900], body.source_ids)
         with use_pack(body.domain_pack or "general"):
-            return await _llm(casework.check_conditions(provider_factory(), body.question.strip(), body.case.strip(), evidence))
+            return await _llm(casework.check_conditions(provider_factory(), body.question.strip(), body.case.strip(), evidence, body.subject.strip()))
 
     @router.post("/casework/procedure")
     async def procedure(body: ProcedureBody, request: Request) -> dict:
@@ -597,7 +599,7 @@ def build_router(
         by_source: dict[str, list[SourceChunk]] = {}
         for c in _all_chunks(user, source_ids):
             by_source.setdefault(c.source_id, []).append(c)
-        return [a for chunks in by_source.values() for a in domain_tools.split_articles(chunks[0].source_name, "\n\n".join(c.text for c in chunks))]
+        return [a for chunks in by_source.values() for a in domain_tools.split_articles(chunks[0].source_name, document_text(chunks))]
 
     @router.post("/tools/articles")
     def tool_articles(body: SourcesBody, request: Request) -> dict:
@@ -673,7 +675,7 @@ def build_router(
         texts, names = {}, {}
         for sid in (body.old_source_id, body.new_source_id):
             cs = _all_chunks(user, [sid])
-            texts[sid], names[sid] = "\n\n".join(c.text for c in cs), cs[0].source_name
+            texts[sid], names[sid] = document_text(cs), cs[0].source_name
         result = versions.compare_versions(texts[body.old_source_id], texts[body.new_source_id])
         if not result["old_units"] or not result["new_units"]:
             raise HTTPException(422, "Không tách được Điều hoặc mục trong một trong hai tài liệu (cần tiêu đề 'Điều N' hoặc tiêu đề mục).")
@@ -685,7 +687,7 @@ def build_router(
         by_source: dict[str, list[SourceChunk]] = {}
         for c in _all_chunks(current_user(request), body.source_ids):
             by_source.setdefault(c.source_id, []).append(c)
-        return domain_tools.document_validity([(sid, cs[0].source_name, "\n\n".join(c.text for c in cs)) for sid, cs in by_source.items()])
+        return domain_tools.document_validity([(sid, cs[0].source_name, document_text(cs)) for sid, cs in by_source.items()])
 
     async def _llm(call):
         try:
@@ -818,12 +820,13 @@ def build_router(
         if not run:
             raise HTTPException(404, "Không tìm thấy lượt chạy.")
         chunks = [SourceChunk(**item) for cid in grounding.run_evidence_ids(run)[:40] if (item := pipeline.source_store.chunk(cid))]
-        out = grounding.ground_answer(re.sub(r"(?m)^> \*\*(?:Chưa thấy nguồn|No source found):.*$", "", evaluation.readable_answer(run.get("answer"))), chunks)
+        out = grounding.ground_answer(evaluation.readable_answer(run.get("answer")), chunks)
         for row in out["sentences"]:
             row["by"] = "lexical"
         out["model_status"] = "not_needed"
         # so từ ngữ không hiểu được câu Việt với tài liệu Anh: hỏi mô hình cục bộ, lỗi thì giữ kết quả so từ ngữ
-        rows = [r for r in out["sentences"] if r["level"] != "supported"][:attribution.MAX_SENTENCES]
+        # câu có lý do cụ thể (số lạ, ý phủ định, phép tính sai) thì giữ nguyên, không để mô hình nhỏ nâng lên "có căn cứ"
+        rows = [r for r in out["sentences"] if r["level"] != "supported" and not r["note"]][:attribution.MAX_SENTENCES]
         order = {c: k for k, c in enumerate(x for r in run.get("task_results") or [] for x in r.get("citations") or [])}
         ranked = sorted(chunks, key=lambda c: order.get(c.chunk_id, len(order)))
         methods: dict[int, str] = {}
@@ -846,7 +849,9 @@ def build_router(
         names = {c.chunk_id: c.source_name for c in chunks}
         for index, (r, ids) in enumerate(zip(rows, found or [])):
             if ids:
-                r.update(level="supported", chunk_id=ids[0], source_name=names[ids[0]], missing_numbers=[], by=methods.get(index, "lexical"))
+                quote = grounding.best_quote(r["text"], next(c.text for c in chunks if c.chunk_id == ids[0]))
+                r.update(level="supported", chunk_id=ids[0], source_name=names[ids[0]], missing_numbers=[], by=methods.get(index, "lexical"),
+                         sources=[{"chunk_id": ids[0], "source_name": names[ids[0]], "role": "Căn cứ", "quote": quote}])
         out["counts"] = {lv: sum(r["level"] == lv for r in out["sentences"]) for lv in ("supported", "weak", "unsupported")}
         return out
 
@@ -861,7 +866,7 @@ def build_router(
             by_source.setdefault(c.source_id, []).append(c)
         names = {c.source_id: c.source_name for c in everything}
         request.state.audit_target = chunks[0].source_name
-        doc = "\n\n".join(c.text for c in chunks)
+        doc = document_text(chunks)
         defined, pending = insights.glossary_candidates(doc)
         pii = insights.pii_scan(doc)
         return {"source_id": body.source_id, "source_name": chunks[0].source_name,
@@ -873,7 +878,7 @@ def build_router(
     @router.post("/profile/masked")
     def profile_masked(body: SourceRef, request: Request) -> dict:
         chunks = _chunks_of(current_user(request), body.source_id)
-        return {"source_name": chunks[0].source_name, "masked_text": insights.pii_scan("\n\n".join(c.text for c in chunks))["masked_text"]}
+        return {"source_name": chunks[0].source_name, "masked_text": insights.pii_scan(document_text(chunks))["masked_text"]}
 
     @router.post("/profile/summary")
     async def profile_summary(body: SourceRef, request: Request) -> dict:
@@ -888,7 +893,7 @@ def build_router(
     @router.post("/profile/glossary")
     async def profile_glossary(body: SourceRef, request: Request) -> dict:
         chunks = _chunks_of(current_user(request), body.source_id)
-        defined, pending = insights.glossary_candidates("\n\n".join(c.text for c in chunks))
+        defined, pending = insights.glossary_candidates(document_text(chunks))
         model = await _llm(insights.define_terms(provider_factory(), pending))
         return {**model, "terms": defined + model["terms"]}
 
@@ -897,7 +902,7 @@ def build_router(
         user = current_user(request)
         old, new = _chunks_of(user, body.old_source_id), _chunks_of(user, body.new_source_id)
         request.state.audit_target = f"{old[0].source_name} → {new[0].source_name}"
-        diff = insights.compare_versions("\n\n".join(c.text for c in old), "\n\n".join(c.text for c in new))
+        diff = insights.compare_versions(document_text(old), document_text(new))
         summary = await _llm(insights.summarize_changes(provider_factory(), diff["changes"])) if body.summarize else None
         return {**diff, "old_name": old[0].source_name, "new_name": new[0].source_name, "summary": summary}
 
@@ -942,7 +947,9 @@ def build_router(
         answer = evaluation.readable_answer(run.get("answer"))
         if not answer.strip() or run.get("status") in {"FAILED", "NO_EVIDENCE"}:
             raise HTTPException(422, "Lượt chạy này không có câu trả lời dựa trên tài liệu để viết báo cáo.")
-        evidence = [SourceChunk(**item) for cid in grounding.run_evidence_ids(run)[:8] if (item := pipeline.source_store.chunk(cid))]
+        # nguồn đã đối chiếu với câu trả lời; chưa có (lượt cũ) thì lấy các đoạn đã đọc
+        used = next((e.get("citations") for e in run.get("events") or [] if e.get("stage") == "sources_attached" and e.get("attach_status") == "ok"), None) or grounding.run_evidence_ids(run)[:8]
+        evidence = [SourceChunk(**item) for cid in used[:12] if (item := pipeline.source_store.chunk(cid))]
         question = str(run.get("query") or "")
         # Câu hỏi tiếp nối ("Mất bao lâu?") cần kèm câu hỏi trước để báo cáo tự đủ nghĩa.
         prev = next((e.get("previous_request") for e in run.get("events") or [] if e.get("stage") == "follow_up_resolved"), None)
@@ -983,7 +990,7 @@ def build_router(
                 by_source.setdefault(c.source_id, []).append(c)
         sources = [x for x in store.list_sources() if inside is None or x["source_id"] in inside]
         names = {x["source_id"]: x["source_name"] for x in sources}
-        texts = [(sid, names.get(sid, sid), "\n\n".join(c.text for c in cs)) for sid, cs in by_source.items()]
+        texts = [(sid, names.get(sid, sid), document_text(cs)) for sid, cs in by_source.items()]
         out = reading.library_quality(sources, by_source, versions=replacement_pairs(texts))
         validity = domain_tools.document_validity(texts)["documents"]
         old = {d["source_id"]: d for d in validity if d["status"] == "REPLACED"}

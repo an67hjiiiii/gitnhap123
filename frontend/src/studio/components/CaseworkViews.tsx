@@ -5,7 +5,7 @@ import { RunBar, useRun } from './tools/useRun';
 import React, { useEffect, useMemo, useState } from 'react';
 import { AlertCircle, CheckCircle2, CircleHelp, Download, FileCheck2, ListOrdered, Scale, XCircle } from 'lucide-react';
 import { checkConditions, ConditionOverall, ConditionResult, ConditionVerdict, extractProcedure, ProcedureResult } from '../services/api';
-import { chunkLabel, Doc, DocPicker, docId, download, fmtSeconds, ToolHeader, useAnalysisData, useChunkViewer } from './analysis/shared';
+import { chunkLabel, Doc, DocPicker, docId, downloadWord, fmtSeconds, ToolHeader, useAnalysisData, useChunkViewer } from './analysis/shared';
 import './profile/tools.css';
 import './casework.css';
 
@@ -22,6 +22,8 @@ const FLAG_CORRECTED = 'Mô hình dẫn nhầm đoạn; đã chuyển sang đo�
 const VERDICT: Record<ConditionVerdict, { label: string; tone: string }> = {
   MET: { label: 'Đạt', tone: 'complete' }, NOT_MET: { label: 'Không đạt', tone: 'failed' }, UNKNOWN: { label: 'Chưa xác định', tone: 'partial' },
 };
+// con số do mã so trực tiếp: là điểm cộng, không phải cảnh báo
+const SILENT = new Set(['numeric_rule']);
 const FLAG: Record<string, string> = {
   numbers_not_in_source: 'Con số trong điều kiện không có trong đoạn trích nên không dùng để kết luận.',
   no_case_fact: 'Tình huống không nêu dữ kiện cho điều kiện này.',
@@ -29,6 +31,9 @@ const FLAG: Record<string, string> = {
   invalid_model_output: 'Mô hình trả kết luận không hợp lệ.',
   deadline_not_in_source: 'Thời hạn mô hình nêu không có trong đoạn trích nên đã ẩn.',
   citation_corrected: FLAG_CORRECTED,
+  deadline_not_time: 'Phần mô hình nêu làm thời hạn không phải mốc thời gian nên đã ẩn.',
+  deadline_is_step_label: 'Phần mô hình nêu làm thời hạn là số thứ tự bước nên đã ẩn.',
+  percent_needs_base: 'Quy định tính theo phần trăm: hãy nêu tỷ lệ đã tính để kết luận được.',
 };
 
 export function useDocs(docs: Doc[]) {
@@ -63,10 +68,10 @@ export const ConditionCheckView: React.FC<{ docs: Doc[]; example: CaseExample }>
   const exportMd = () => {
     if (!result) return;
     const o = OVERALL[result.overall];
-    download('kiem-tra-dieu-kien.md', [`# Kiểm tra điều kiện`, '', `- Câu hỏi: ${question}`, `- Tình huống: ${caseText.replace(/\n/g, ' ')}`, `- Kết luận: **${o.label}**`, '',
+    downloadWord('kiem-tra-dieu-kien', [`# Kiểm tra điều kiện`, '', `- Câu hỏi: ${question}`, `- Tình huống: ${caseText.replace(/\n/g, ' ')}`, `- Kết luận: **${o.label}**`, '',
       '| Điều kiện | Dữ kiện trong tình huống | Kết luận | Căn cứ |', '|---|---|---|---|',
       ...result.conditions.map(c => `| ${c.condition.replace(/\|/g, '/')} | ${(c.case_fact || '—').replace(/\|/g, '/')} | ${VERDICT[c.verdict].label} | ${nameOf(c.citation, result.evidence)} |`),
-      '', '_Kết luận do luật cố định suy ra từ từng điều kiện có trích dẫn; là gợi ý, người có thẩm quyền quyết định._'].join('\n'), 'text/markdown;charset=utf-8');
+      '', '_Kết luận do luật cố định suy ra từ từng điều kiện có trích dẫn; là gợi ý, người có thẩm quyền quyết định._'].join('\n'));
   };
   const o = result ? OVERALL[result.overall] : null;
   const saved = useRun({ tool: 'general:conditions', ready: !!result, title: `Điều kiện: ${caseText.trim()}`, state: { question, caseText, result }, ids,
@@ -79,9 +84,9 @@ export const ConditionCheckView: React.FC<{ docs: Doc[]; example: CaseExample }>
         {error && <div className="note is-error" role="alert"><AlertCircle size={16} /><span>{error}</span></div>}
         <section className="tv-setup">
           <label className="tv-field"><span>Câu hỏi</span>
-            <input className="dz-input" value={question} onChange={e => setQuestion(e.target.value)} maxLength={1000} disabled={busy} placeholder={example.question} /></label>
+            <input className="dz-input" value={question} onChange={e => setQuestion(e.target.value)} maxLength={1000} disabled={busy} placeholder={`Ví dụ: ${example.question}`} /></label>
           <label className="tv-field"><span>Tình huống, dữ kiện <small>(càng đủ con số càng kết luận chắc)</small></span>
-            <textarea className="dz-input" rows={3} value={caseText} onChange={e => setCaseText(e.target.value)} maxLength={3000} disabled={busy} placeholder={example.case} /></label>
+            <textarea className="dz-input" rows={3} value={caseText} onChange={e => setCaseText(e.target.value)} maxLength={3000} disabled={busy} placeholder={`Ví dụ: ${example.case}`} /></label>
           <DocPicker docs={pickable} selected={picked} onChange={setPicked} disabled={busy} legend="Tài liệu quy định" />
           <div className="tv-actions">
             <button className="btn btn-dark" onClick={run} disabled={!ready || busy}>{busy ? <span className="spin" /> : <Scale size={15} />}{busy ? 'Đang kiểm tra…' : 'Kiểm tra'}</button>
@@ -91,18 +96,18 @@ export const ConditionCheckView: React.FC<{ docs: Doc[]; example: CaseExample }>
 
         {result && o && <>
           <section className={`cw-verdict is-${o.tone}`} role="status"><o.Icon size={22} /><div><b>{o.label}</b><p>{result.note || o.text}</p></div></section>
-          {result.conditions.length > 0 && <div className="tbl"><table>
+          {result.conditions.length > 0 && <div className="tbl is-stack"><table>
             <thead><tr><th>Điều kiện trong tài liệu</th><th>Dữ kiện trong tình huống</th><th>Kết luận</th><th>Căn cứ</th></tr></thead>
             <tbody>{result.conditions.map((c, i) => <tr key={i}>
-              <td>{c.condition}{c.reason && <small className="cw-reason">{c.reason}</small>}{c.flags.map(f => <small key={f} className="tv-flag"><AlertCircle size={12} />{FLAG[f] ?? f}</small>)}</td>
-              <td>{c.case_fact || <span className="is-muted">Không nêu</span>}</td>
+              <td>{c.condition}{c.reason && <small className="cw-reason">{c.reason}</small>}{c.flags.filter(f => !SILENT.has(f)).map(f => <small key={f} className="tv-flag"><AlertCircle size={12} />{FLAG[f] ?? f}</small>)}</td>
+              <td data-label="Tình huống">{c.case_fact || <span className="is-muted">Không nêu</span>}</td>
               <td><span className={`cht-status is-${VERDICT[c.verdict].tone}`}>{VERDICT[c.verdict].label}</span></td>
               <td><button className="tv-cite-count" onClick={() => viewer.show(c.citation)}>{nameOf(c.citation, result.evidence)}</button></td>
             </tr>)}</tbody>
           </table></div>}
           <Meta r={result} what="điều kiện" />
           <p className="is-muted">Kết luận là gợi ý dựa trên tài liệu đã chọn; người có thẩm quyền quyết định.</p>
-          <div className="tv-actions is-end"><button className="btn btn-ghost" onClick={exportMd}><Download size={15} />Xuất Markdown</button></div>
+          <div className="tv-actions is-end"><button className="btn btn-ghost" onClick={exportMd}><Download size={15} />Xuất Word</button></div>
         </>}
         <RunBar run={saved} tool="general:conditions" seed={caseText} />
       </div>
@@ -127,10 +132,10 @@ export const ProcedureView: React.FC<{ docs: Doc[]; example: CaseExample }> = ({
   };
   const exportMd = () => {
     if (!result) return;
-    download('quy-trinh.md', [`# Quy trình: ${topic}`, '',
+    downloadWord('quy-trinh', [`# Quy trình: ${topic}`, '',
       ...result.steps.map(s => `${s.order}. ${s.action}${s.actor ? ` — ${s.actor}` : ''}${s.deadline ? ` (thời hạn: ${s.deadline})` : ''}${s.outputs ? `; giấy tờ/kết quả: ${s.outputs}` : ''} [${nameOf(s.citation, result.evidence)}]`),
       ...(result.documents.length ? ['', '## Hồ sơ cần chuẩn bị', ...result.documents.map(d => `- [ ] ${d.name} [${nameOf(d.citation, result.evidence)}]`)] : []),
-      '', '_Mỗi bước có trích dẫn tài liệu gốc; bước không có căn cứ đã bị bỏ._'].join('\n'), 'text/markdown;charset=utf-8');
+      '', '_Mỗi bước có trích dẫn tài liệu gốc; bước không có căn cứ đã bị bỏ._'].join('\n'));
   };
   const saved = useRun({ tool: 'general:procedure', ready: !!result, title: `Quy trình: ${topic.trim()}`, state: { topic, result, done: [...done] }, ids,
     restore: (s, src) => { setPicked(new Set(src)); setTopic(s.topic); setResult(s.result); setDone(new Set(s.done)); } });
@@ -143,7 +148,7 @@ export const ProcedureView: React.FC<{ docs: Doc[]; example: CaseExample }> = ({
         {error && <div className="note is-error" role="alert"><AlertCircle size={16} /><span>{error}</span></div>}
         <section className="tv-setup">
           <label className="tv-field"><span>Thủ tục, quy trình</span>
-            <input className="dz-input" value={topic} onChange={e => setTopic(e.target.value)} maxLength={400} disabled={busy} placeholder={example.topic}
+            <input className="dz-input" value={topic} onChange={e => setTopic(e.target.value)} maxLength={400} disabled={busy} placeholder={`Ví dụ: ${example.topic}`}
               onKeyDown={e => { if (e.key === 'Enter' && ready && !busy) void run(); }} /></label>
           <DocPicker docs={pickable} selected={picked} onChange={setPicked} disabled={busy} legend="Tài liệu quy định" />
           <div className="tv-actions">
@@ -173,7 +178,7 @@ export const ProcedureView: React.FC<{ docs: Doc[]; example: CaseExample }> = ({
           {result.documents.length > 0 && <section className="dz-card cw-docs"><header><h3><FileCheck2 size={16} />Hồ sơ cần chuẩn bị</h3></header>
             <ul>{result.documents.map((d, i) => <li key={i}><span>{d.name}</span><button className="tv-cite-count" onClick={() => viewer.show(d.citation)}>{nameOf(d.citation, result.evidence)}</button></li>)}</ul></section>}
           <Meta r={result} what="mục" />
-          {result.steps.length > 0 && <div className="tv-actions is-end"><button className="btn btn-ghost" onClick={exportMd}><Download size={15} />Xuất danh sách việc (Markdown)</button></div>}
+          {result.steps.length > 0 && <div className="tv-actions is-end"><button className="btn btn-ghost" onClick={exportMd}><Download size={15} />Xuất danh sách việc (Word)</button></div>}
         </>}
         <RunBar run={saved} tool="general:procedure" seed={topic} />
       </div>

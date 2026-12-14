@@ -13,8 +13,8 @@ import { Meta, useDocs } from '../CaseworkViews';
 type Kind = 'leave' | 'advance' | 'purchase' | 'overtime' | 'other';
 const KINDS: Record<Kind, { label: string; fields: [string, string, string][] }> = {
   leave: { label: 'Nghỉ phép', fields: [['days', 'Số ngày xin nghỉ', '6'], ['notice', 'Gửi đơn trước (ngày làm việc)', '2'], ['left', 'Số ngày phép còn lại', '8'], ['years', 'Thâm niên (năm)', '3']] },
-  advance: { label: 'Tạm ứng', fields: [['amount', 'Số tiền tạm ứng (đồng)', '15.000.000'], ['purpose', 'Mục đích', 'Công tác phí']] },
-  purchase: { label: 'Mua sắm', fields: [['amount', 'Giá trị (đồng)', '50.000.000'], ['item', 'Hạng mục', 'Máy tính xách tay']] },
+  advance: { label: 'Tạm ứng', fields: [['amount', 'Số tiền tạm ứng (đồng)', '15.000.000'], ['unpaid', 'Khoản tạm ứng cũ chưa quyết toán (có/không)', 'không'], ['purpose', 'Mục đích', 'Công tác phí']] },
+  purchase: { label: 'Mua sắm', fields: [['amount', 'Giá trị (đồng)', '50.000.000'], ['quotes', 'Số báo giá kèm theo', '3'], ['item', 'Hạng mục', 'Máy tính xách tay']] },
   overtime: { label: 'Làm thêm giờ', fields: [['hours', 'Số giờ', '10'], ['day', 'Loại ngày (thường/nghỉ tuần/lễ)', 'ngày thường'], ['month_total', 'Tổng giờ làm thêm trong tháng', '35']] },
   other: { label: 'Khác', fields: [['detail', 'Nội dung đơn', '']] },
 };
@@ -47,7 +47,7 @@ export const RequestApproval: React.FC<{ docs: Doc[] }> = ({ docs }) => {
   const run = async () => {
     setBusy(true); setError(null); setCheck(null); setApprover(null);
     try {
-      const [c, a] = await Promise.all([checkConditions(`Đơn ${KINDS[kind].label.toLowerCase()} này có đáp ứng điều kiện theo quy định không?`, caseText, ids), findApprover(request, ids)]);
+      const [c, a] = await Promise.all([checkConditions(`Đơn ${KINDS[kind].label.toLowerCase()} này có đáp ứng điều kiện theo quy định không?`, caseText, ids, kind === 'other' ? '' : KINDS[kind].label.toLowerCase()), findApprover(request, ids)]);
       setCheck(c); setApprover(a);
     } catch (e: any) { setError(e.message); } finally { setBusy(false); }
   };
@@ -72,17 +72,18 @@ export const RequestApproval: React.FC<{ docs: Doc[] }> = ({ docs }) => {
           <div className="pc-grid">{fields.map(([k, label, ph]) => <label key={k} className="tv-field"><span>{label}</span>
             <input className="dz-input" value={form[k] ?? ''} placeholder={ph ? `Ví dụ: ${ph}` : ''} maxLength={300} onChange={e => setForm(f => ({ ...f, [k]: e.target.value }))} /></label>)}</div>
           <DocPicker docs={pickable} selected={picked} onChange={setPicked} disabled={busy} legend="Nội quy, quy chế" />
-          <div className="tv-actions"><button className="btn btn-dark" onClick={run} disabled={busy || !filled.length || !ids.length || caseText.length < 3}>{busy ? <span className="spin" /> : <FileSignature size={15} />}{busy ? 'Đang kiểm…' : 'Kiểm đơn'}</button></div>
+          <div className="tv-actions"><button className="btn btn-dark" onClick={run} disabled={busy || !filled.length || !ids.length || caseText.length < 3}>{busy ? <span className="spin" /> : <FileSignature size={15} />}{busy ? 'Đang kiểm…' : 'Kiểm đơn'}</button>
+            {kind !== 'other' && <button type="button" className="btn btn-ghost" disabled={busy} onClick={() => setForm(Object.fromEntries(fields.map(([k, , ph]) => [k, ph])))}>Dùng ví dụ</button>}</div>
         </section>
         {check && o && <>
-          <section className={`cw-verdict is-${o[1]}`} role="status">{React.createElement(o[2], { size: 22 })}<div><b>{o[0]}</b><p>{check.note || 'Kết luận do luật cố định suy ra từ từng điều kiện có trích dẫn.'}</p></div></section>
+          <section className={`cw-verdict is-${o[1]}`} role="status">{React.createElement(o[2], { size: 22 })}<div><b>{o[0]}</b><p>{check.note || (check.overall === 'ELIGIBLE' && !check.conditions.length ? 'Không có quy định nào của loại đơn này bị vướng.' : 'Con số trong đơn được so trực tiếp với từng quy định bên dưới.')}</p></div></section>
           <section className="dz-card ra-approver"><UserCheck size={18} />{approver?.approver
             ? <div><b>Cấp duyệt: {approver.approver}</b><p>{approver.rule}</p>{approver.citation && <button className="tv-cite-count" onClick={() => viewer.show(approver.citation!)}>{nameOf(approver.citation, check.evidence)}</button>}</div>
             : <div><b>Chưa xác định cấp duyệt</b><p>Nội quy đã chọn không nêu rõ ai duyệt loại đơn này.</p></div>}</section>
-          {check.conditions.length > 0 && <div className="tbl"><table>
+          {check.conditions.length > 0 && <div className="tbl is-stack"><table>
             <thead><tr><th>Điều kiện trong nội quy</th><th>Thông tin trong đơn</th><th>Kết luận</th><th>Căn cứ</th></tr></thead>
             <tbody>{check.conditions.map((c, i) => <tr key={i}><td>{c.condition}{c.reason && <small className="cw-reason">{c.reason}</small>}</td>
-              <td>{c.case_fact || <span className="is-muted">Đơn không nêu</span>}</td>
+              <td data-label="Trong đơn">{c.case_fact || <span className="is-muted">Đơn không nêu</span>}</td>
               <td><span className={`cht-status is-${VERDICT[c.verdict][1]}`}>{VERDICT[c.verdict][0]}</span></td>
               <td><button className="tv-cite-count" onClick={() => viewer.show(c.citation)}>{nameOf(c.citation, check.evidence)}</button></td></tr>)}</tbody>
           </table></div>}

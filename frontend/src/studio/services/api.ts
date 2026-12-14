@@ -724,8 +724,9 @@ export interface ProcedureResult {
   fees: { text: string; citation: string }[];
   input_tokens: number; output_tokens: number; latency_ms: number;
 }
-export const checkConditions = (question: string, caseText: string, sourceIds: string[]) =>
-  post<ConditionResult>('/studio/casework/conditions', { question, case: caseText, source_ids: sourceIds, domain_pack: domainPack ?? undefined });
+/** subject: loại đơn ("nghỉ phép", "tạm ứng"…) khi người dùng đã chọn sẵn; máy chủ chỉ xét quy định của đúng loại đó. */
+export const checkConditions = (question: string, caseText: string, sourceIds: string[], subject = '') =>
+  post<ConditionResult>('/studio/casework/conditions', { question, case: caseText, subject, source_ids: sourceIds, domain_pack: domainPack ?? undefined });
 export const extractProcedure = (topic: string, sourceIds: string[]) =>
   post<ProcedureResult>('/studio/casework/procedure', { topic, source_ids: sourceIds, domain_pack: domainPack ?? undefined });
 export const getSecurityControls = () => call<{ standard: string; controls: TraceRequirement[] }>('/studio/security/controls');
@@ -783,8 +784,9 @@ export const consistencyJudge = (a: ConsistencyStatement, b: ConsistencyStatemen
 
 // ---------------- Đèn báo độ tin cậy, phản hồi
 export type GroundLevel = 'supported' | 'weak' | 'unsupported';
+export interface GroundSource { chunk_id: string; source_name: string; role: string; quote: string }
 export interface GroundingResult {
-  sentences: { text: string; level: GroundLevel; score: number; missing_numbers: string[]; chunk_id: string | null; source_name: string | null; by?: 'lexical' | 'model' | 'calculation' }[];
+  sentences: { text: string; level: GroundLevel; score: number; missing_numbers: string[]; chunk_id: string | null; source_name: string | null; by?: 'lexical' | 'model' | 'calculation'; kind?: 'claim' | 'calc'; calc?: string | null; note?: string | null; sources?: GroundSource[] }[];
   counts: Record<GroundLevel, number>; evidence_chunks: number;
   model_status?: 'not_needed' | 'completed' | 'timeout' | 'unavailable';
 }

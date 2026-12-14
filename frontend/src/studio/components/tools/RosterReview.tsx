@@ -120,7 +120,7 @@ export const RosterReview: React.FC<{ docs: Doc[] }> = ({ docs }) => {
           {rules.length > 0 && <div className="tbl"><table>
             <thead><tr><th>Tiêu chí</th><th>So sánh</th><th>Ngưỡng</th><th>Áp dụng cho</th><th>Cột trong bảng</th><th>Căn cứ</th><th /></tr></thead>
             <tbody>{rules.map((r, i) => <tr key={i}>
-              <td><input className="dz-input" aria-label="Tiêu chí" value={r.label} onChange={e => setRule(i, { label: e.target.value })} /></td>
+              <td><input className="dz-input" aria-label="Tiêu chí" inputMode="text" title={r.label} value={r.label} onChange={e => setRule(i, { label: e.target.value })} /></td>
               <td><select aria-label="Phép so sánh" value={r.op} onChange={e => setRule(i, { op: e.target.value as Op })}>{OPS.map(o => <option key={o} value={o}>{o} ({OP_TEXT[o]})</option>)}</select></td>
               <td><input className="dz-input tk-num" aria-label="Ngưỡng" inputMode="decimal" value={r.text}
                 onChange={e => { const t = e.target.value; setRule(i, { text: t, value: t.trim() ? Number(t.replace(',', '.')) : NaN }); }} /> <small>{r.unit}</small></td>
@@ -164,7 +164,7 @@ export const RosterReview: React.FC<{ docs: Doc[] }> = ({ docs }) => {
             <tbody>{shown.map(x => <tr key={x.row}><td>{x.name}</td>
               <td><span className={`cht-status is-${STATUS[x.status][1]}`}>{STATUS[x.status][0]}</span></td>
               {x.checks.map((c, i) => <td key={i} className={c.state === 'skip' ? 'is-muted' : c.state === 'missing' ? '' : (c.state === 'pass') !== anyMode ? 'is-ok' : 'is-bad'}>
-                {c.state === 'skip' ? '—' : c.value || <span className="is-muted">trống</span>}</td>)}</tr>)}</tbody>
+                {c.state === 'skip' ? '—' : c.value?.replace(/^(-?\d+)\.(\d+)$/, '$1,$2') || <span className="is-muted">trống</span>}</td>)}</tr>)}</tbody>
           </table></div>
           <p className="is-muted">So sánh bằng mã cố định trên số liệu của bảng; ngưỡng lấy từ tài liệu đã chọn và có thể đã được bạn sửa.</p>
           <div className="tv-actions is-end"><button className="btn btn-ghost" onClick={exportCsv}><Download size={15} />Xuất danh sách (CSV)</button></div>

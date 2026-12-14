@@ -88,7 +88,7 @@ _OPEN = re.compile(r"(?<![\w])(v\.v\.?|vv\.|etc\.?|bao gồm nhưng không giớ
 _ABSOLUTE = _words("luôn luôn", "không bao giờ", "tuyệt đối", "mãi mãi", "bất kỳ lúc nào", "always", "never", "under no circumstances")
 _REFERENCE = _words("như trên", "như đã nêu", "như đã nói", "tương tự như", "như mục trên", "xem phần khác", "as above", "as mentioned")
 _DIGIT = re.compile(r"\d")
-_SENTENCE = re.compile(r"(?<=[.;!?])\s+|\n+")
+_SENTENCE = re.compile(r"(?<=[.;!?])(?<!v\.v\.)(?<!etc\.)\s+|\n+", re.IGNORECASE)  # "v.v. và phải gửi…" vẫn là một câu
 
 
 def _statements(req: Requirement) -> list[str]:
@@ -192,6 +192,9 @@ def obligations(text: str) -> list[str]:
 
     Làm bằng luật (không nhờ mô hình) để mô hình nhỏ không bỏ sót ý khi viết lại.
     """
+    title, _, body = text.strip().partition("\n")
+    if body.strip() and not _STRONG.search(title) and not _WEAK.search(title):
+        text = body  # dòng đầu là tên yêu cầu ("Tìm kiếm sản phẩm"), không phải một nghĩa vụ
     out: list[str] = []
     for part in _SENTENCE.split(text):
         s = re.sub(r"^\s*(?:[-*+]|\d+[.)]|\|)\s*", "", part).strip(" |.")

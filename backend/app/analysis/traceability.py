@@ -243,6 +243,7 @@ def _no_shared_words(requirement: str, evidence: str) -> bool:
     return bool(words) and not words & set(re.findall(r"\w+", evidence.lower()))
 
 
+_ACTION = re.compile(r"\bphải\s+((?!có\b|được\b|cho\b)\w+\s+\w+)", re.I)  # việc chính của yêu cầu: "phải mã hóa số điện thoại"
 _STATED = re.compile(r"\b(?:ghi rõ|nêu rõ|có ghi|liệt kê)\s+([^.;\n]+)", re.I)
 _STATED_STOP = _REQ_STOP | frozenset("chưa gồm bao việc nào còn chờ xác nhận những đã ghi rõ nêu từng hay hoặc".split())
 
@@ -255,6 +256,20 @@ def absent_stated_phrases(requirement: str, document: str) -> tuple[list[str], i
     keyed = [(x, {w for w in re.findall(r"\w+", x.lower()) if len(w) > 1} - _STATED_STOP) for x in phrases]
     keyed = [(x, k) for x, k in keyed if k]
     return [x for x, k in keyed if not k <= have], len(keyed)
+
+
+_CRITERION = re.compile(r"^\s*có\s+", re.I)
+_GENERIC = re.compile(r"^(?:(?:có|nêu|ghi|rõ|đủ|đầy đủ|quy định|phương án|kế hoạch|điều khoản|nội dung|thông tin|về|các|những|việc)\s+)+", re.I)
+
+
+def absent_topics(criterion: str, document: str) -> tuple[list[str], int]:
+    """(chủ đề không có trong tài liệu, tổng số chủ đề) của tiêu chí dạng "Có phương án y tế và an toàn cho…"; chủ đề = hai chữ đầu mỗi ý."""
+    if not _CRITERION.match(criterion):
+        return [], 0
+    parts = re.split(r",|\s+và\s+|\s+hoặc\s+", criterion.strip(" .;").splitlines()[0])
+    topics = [t for t in (" ".join(_GENERIC.sub("", p.strip() + " ").split()[:2]).lower() for p in parts) if t]
+    text = " ".join(re.findall(r"\w+", document.lower()))
+    return [t for t in topics if t not in text], len(topics)
 
 
 async def check_requirement(provider, requirement: Requirement, evidence: list[SourceChunk],
@@ -310,6 +325,12 @@ async def check_requirement(provider, requirement: Requirement, evidence: list[S
         flags.append("has_missing_points")
     targets = _numbers(f"{requirement.title}\n{requirement.body}")
     if status == "COVERED" and targets - _numbers(" ".join(c.text for c in evidence if c.chunk_id in valid)):
+        # mô hình dẫn nhầm đoạn: có đúng một đoạn khác chứa đủ mọi con số và nói về yêu cầu này thì dẫn lại, không hạ kết luận
+        fits = [c.chunk_id for c in evidence if not targets - _numbers(c.text) and not _no_shared_words(requirement.title, c.text)]
+        if len(fits) == 1:
+            valid = fits
+            flags.append("citation_corrected")
+    if status == "COVERED" and targets - _numbers(" ".join(c.text for c in evidence if c.chunk_id in valid)):
         status = "PARTIAL"  # yêu cầu định lượng: mọi con số mục tiêu phải có trong đoạn được trích
         flags.append("numbers_not_in_evidence")
     if status == "COVERED" and required_terms and missing_term_groups(" ".join(c.text for c in evidence if c.chunk_id in valid), required_terms):
@@ -320,6 +341,10 @@ async def check_requirement(provider, requirement: Requirement, evidence: list[S
         flags.append("no_shared_words")
         obj["note"] = "Đoạn được trích không có từ nào của yêu cầu này; cần người kiểm lại."
         obj["covered_points"] = []
+        action = _ACTION.search(requirement.body)
+        if action and not re.search(r"\s+".join(map(re.escape, action.group(1).split())), evidence_text, re.I):
+            status = "MISSING"  # cả việc chính ("mã hóa") cũng không có ở đâu trong phần đã đọc
+            obj["note"] = f"Tài liệu thiết kế không nhắc tới “{action.group(1)}”; cần người kiểm lại."
     if status == "COVERED" and _VI_CHARS.search(evidence_text):
         absent, total = absent_stated_phrases(requirement.body or requirement.title, " ".join(c.text for c in evidence))
         if absent:
@@ -327,6 +352,14 @@ async def check_requirement(provider, requirement: Requirement, evidence: list[S
             flags.append("terms_not_in_evidence")
             missing_points = absent
             obj["note"] = "Không thấy tài liệu ghi: " + "; ".join(absent) + "."
+            obj["covered_points"] = []
+    if status == "COVERED" and _VI_CHARS.search(evidence_text):
+        absent, total = absent_topics(requirement.body or requirement.title, evidence_text)
+        if absent and len(absent) == total:  # 14/12: kế hoạch không có chữ "y tế", "an toàn" mà vẫn được chấm Đạt
+            status = "MISSING" if total > 1 else "PARTIAL"  # một chủ đề có thể được viết bằng từ khác: để người xem
+            flags.append("terms_not_in_evidence")
+            missing_points = absent
+            obj["note"] = "Tài liệu không có chữ “" + "”, “".join(absent) + "”; cần người kiểm lại."
             obj["covered_points"] = []
     usage = getattr(response, "usage", None)
     return {

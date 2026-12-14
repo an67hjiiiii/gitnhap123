@@ -5,7 +5,7 @@ import { nearest, parseSay } from '../../utils/say';
 import React, { useMemo, useState } from 'react';
 import { AlertCircle, Download, MessageCircleQuestion, Search } from 'lucide-react';
 import { FaqItem, generateItems } from '../../services/api';
-import { Doc, docId, DocPicker, download, ToolHeader, useChunkViewer } from '../analysis/shared';
+import { Doc, docId, DocPicker, downloadWord, ToolHeader, useChunkViewer } from '../analysis/shared';
 import { Meta, useDocs } from '../CaseworkViews';
 
 export const PolicyFaq: React.FC<{ docs: Doc[] }> = ({ docs }) => {
@@ -28,8 +28,8 @@ export const PolicyFaq: React.FC<{ docs: Doc[] }> = ({ docs }) => {
   const saved = useRun({ tool: 'business_hr:faq', ready: !!result?.items.length, title: `Hỏi đáp: ${pickable.find(d => docId(d) === ids[0])?.source_file ?? ''}${ids.length > 1 ? ` và ${ids.length - 1} tệp` : ''}`, state: { count, result }, ids,
     restore: (s, src) => { setPicked(new Set(src)); setCount(s.count); setResult(s.result); } });
   const items = useMemo(() => (result?.items ?? []).filter(i => !query.trim() || `${i.question} ${i.answer}`.toLowerCase().includes(query.toLowerCase())), [result, query]);
-  const exportMd = () => result && download('hoi-dap-chinh-sach.md', ['# Hỏi đáp chính sách', '',
-    ...result.items.flatMap(i => [`### ${i.question}`, i.answer, `_Căn cứ: ${nameOf(i.citation, result.evidence ?? [])}_`, ''])].join('\n'), 'text/markdown;charset=utf-8');
+  const exportMd = () => result && downloadWord('hoi-dap-chinh-sach', ['# Hỏi đáp chính sách', '',
+    ...result.items.flatMap(i => [`### ${i.question}`, i.answer, `_Căn cứ: ${nameOf(i.citation, result.evidence ?? [])}_`, ''])].join('\n'));
 
   return (
     <main className="pg tl tone-consistency">

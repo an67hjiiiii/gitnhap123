@@ -250,7 +250,7 @@ def test_quiz_is_generated_in_batches_without_duplicates():
 def test_approver_retries_once_when_empty():
     with use_pack("business_hr"):
         p = Seq({"approver": "", "rule": "", "citation": "h1"}, {"approver": "Giám đốc khối", "rule": "từ 5 ngày trở lên do Giám đốc khối duyệt", "citation": "h1"})
-        out = run(dt.find_approver(p, "Đơn nghỉ phép 6 ngày", [HR]))
+        out = run(dt.find_approver(p, "Đơn nghỉ phép dài ngày", [HR]))  # không nêu số ngày: mã không tự xếp mức
     assert len(p.calls) == 2 and "approval levels" in p.calls[1]["user"] and out["approver"] == "Giám đốc khối" and out["input_tokens"] == 20
 
 
@@ -336,26 +336,26 @@ def test_approver_level_decided_by_day_threshold_not_by_model():
     with use_pack("business_hr"):
         six = run(dt.find_approver(Provider(wrong), "Xin nghỉ phép 6 ngày thì ai duyệt?", [HR]))
         three = run(dt.find_approver(Provider({**wrong, "approver": "Giám đốc khối"}), "Nghỉ 3 ngày ai duyệt?", [HR]))
-    assert six["approver"] == "Giám đốc khối" and six["citation"] == "h1" and "ngưỡng" in six["rule"]
+    assert six["approver"] == "Giám đốc khối" and six["citation"] == "h1" and "từ 5 ngày trở lên" in six["rule"]
     assert three["approver"] == "Trưởng phòng"
 
 
-def test_approver_by_days_rule_parser():
+def test_approver_by_rule_rule_parser():
     text = "Đơn xin nghỉ phép từ 5 ngày trở lên phải gửi trước ít nhất 7 ngày và do Giám đốc khối duyệt; dưới 5 ngày do Trưởng phòng duyệt."
-    assert dt.approver_by_days("nghỉ 5 ngày", text) == "Giám đốc khối"
-    assert dt.approver_by_days("nghỉ 4,5 ngày", text) == "Trưởng phòng"
-    assert dt.approver_by_days("nghỉ phép", text) is None  # đơn không nêu số ngày: không đoán
-    assert dt.approver_by_days("nghỉ 6 ngày", "Trưởng phòng duyệt mọi đơn.") is None
+    assert dt.approver_by_rule("nghỉ 5 ngày", text)[0] == "Giám đốc khối"
+    assert dt.approver_by_rule("nghỉ 4,5 ngày", text)[0] == "Trưởng phòng"
+    assert dt.approver_by_rule("nghỉ phép", text) is None  # đơn không nêu số ngày: không đoán
+    assert dt.approver_by_rule("nghỉ 6 ngày", "Trưởng phòng duyệt mọi đơn.") is None
 
 
-def test_approver_by_days_colon_and_must_be_approved_forms():
+def test_approver_by_rule_colon_and_must_be_approved_forms():
     """Thử theo vai 20/11: "Nghỉ từ 3 ngày trở lên: Giám đốc duyệt" phải nhận được (đơn 4 ngày → Giám đốc)."""
     rule = "2. Nghỉ dưới 3 ngày: Trưởng phòng duyệt. Nghỉ từ 3 ngày trở lên: Giám đốc duyệt."
-    assert dt.approver_by_days("Xin nghỉ phép 4 ngày", rule) == "Giám đốc"
-    assert dt.approver_by_days("Xin nghỉ phép 2 ngày", rule) == "Trưởng phòng"
-    assert dt.approver_by_days("Nghỉ 3 ngày", "3. Nghỉ từ 3 ngày liên tiếp trở lên phải được Giám đốc phê duyệt.") == "Giám đốc"
-    assert dt.approver_by_days("Nghỉ 6 ngày", "Nghỉ phép từ 5 ngày trở lên do Giám đốc duyệt; dưới 5 ngày do Trưởng phòng duyệt.") == "Giám đốc"
-    assert dt.approver_by_days("Xin nghỉ phép", rule) is None
+    assert dt.approver_by_rule("Xin nghỉ phép 4 ngày", rule)[0] == "Giám đốc"
+    assert dt.approver_by_rule("Xin nghỉ phép 2 ngày", rule)[0] == "Trưởng phòng"
+    assert dt.approver_by_rule("Nghỉ 3 ngày", "3. Nghỉ từ 3 ngày liên tiếp trở lên phải được Giám đốc phê duyệt.")[0] == "Giám đốc"
+    assert dt.approver_by_rule("Nghỉ 6 ngày", "Nghỉ phép từ 5 ngày trở lên do Giám đốc duyệt; dưới 5 ngày do Trưởng phòng duyệt.")[0] == "Giám đốc"
+    assert dt.approver_by_rule("Xin nghỉ phép", rule) is None
 
 
 def test_validity_reads_number_before_het_hieu_luc():

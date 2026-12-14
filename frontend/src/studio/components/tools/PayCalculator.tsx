@@ -110,11 +110,11 @@ export const PayCalculator: React.FC<{ docs: Doc[] }> = ({ docs }) => {
           </div>
         </section>
         {rows && <section className="dz-card">
-          <div className="tbl"><table>
+          <div className="tbl is-stack"><table>
             <thead><tr><th>Nhân viên</th><th>Ngày phép năm</th><th>Phép còn lại</th><th>Giờ làm thêm</th><th>Tiền làm thêm</th><th>Ghi chú</th></tr></thead>
-            <tbody>{rows.map((r, i) => <tr key={i}><td>{r.name}</td><td>{r.leave_days ?? '—'}</td>
-              <td className={r.leave_left != null && r.leave_left < 0 ? 'is-bad' : ''}>{r.leave_left ?? '—'}</td><td>{r.overtime_hours.toLocaleString('vi-VN')}</td>
-              <td>{money(r.overtime_pay)}</td><td>{r.notes.map((n, k) => <small key={k} className="tv-flag"><AlertCircle size={12} />{n}</small>)}</td></tr>)}</tbody>
+            <tbody>{rows.map((r, i) => <tr key={i}><td><b>{r.name}</b></td><td data-label="Phép cả năm">{r.leave_days ?? '—'}</td>
+              <td data-label="Phép còn lại" className={r.leave_left != null && r.leave_left < 0 ? 'is-bad' : ''}>{r.leave_left ?? '—'}</td><td data-label="Giờ làm thêm">{r.overtime_hours.toLocaleString('vi-VN')}</td>
+              <td data-label="Tiền làm thêm">{money(r.overtime_pay)}</td><td>{r.notes.map((n, k) => <small key={k} className="tv-flag"><AlertCircle size={12} />{n}</small>)}</td></tr>)}</tbody>
           </table></div>
           <p className="is-muted">Phép năm dưới 12 tháng tính theo tỷ lệ số tháng (làm tròn xuống); tiền làm thêm = lương giờ × số giờ × tỷ lệ. Kiểm lại với bộ phận nhân sự trước khi chi trả.</p>
           <div className="tv-actions is-end"><button className="btn btn-ghost" onClick={exportCsv}><Download size={15} />Xuất CSV</button></div>

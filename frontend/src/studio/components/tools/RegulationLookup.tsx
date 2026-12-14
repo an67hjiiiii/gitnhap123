@@ -11,6 +11,7 @@ import { Meta, useDocs } from '../CaseworkViews';
 const FLAG: Record<string, string> = {
   no_article_cited: 'Câu trả lời không dẫn được Điều nào trong các Điều đã tìm; hãy đọc trực tiếp các Điều bên dưới.',
   numbers_not_in_articles: 'Câu trả lời có con số không có trong Điều được dẫn; hãy đối chiếu với nguyên văn.',
+  not_in_articles: 'Quy chế đã chọn không nêu nội dung này, nên không dẫn Điều nào.',
   no_article: 'Không tìm thấy Điều nào liên quan.',
 };
 const key = (a: Article) => `${a.source_name}#${a.number}`;
@@ -80,7 +81,7 @@ export const RegulationLookup: React.FC<{ docs: Doc[] }> = ({ docs }) => {
             </React.Fragment>)}</ul>
           </nav>
           {current && <article className="dz-card rl-read"><small>{current.source_name}{current.chapter && ` · ${current.chapter}`}</small>
-            <h3>Điều {current.number}. {current.title}</h3><pre className="chunk-pre">{current.text || '(Điều không có nội dung bên dưới tiêu đề)'}</pre></article>}
+            <h3>Điều {current.number}. {current.title}</h3><pre className="chunk-pre rl-text">{current.text || '(Điều không có nội dung bên dưới tiêu đề)'}</pre></article>}
         </div>}
       </div>
     </main>

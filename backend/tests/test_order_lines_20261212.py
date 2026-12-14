@@ -47,3 +47,37 @@ def test_criteria_phrase_missing_from_document_is_not_covered():
 def test_verdict_codes_have_vietnamese_words():
     from app.analysis.casework import _VERDICT_VI, VERDICTS
     assert set(_VERDICT_VI) == set(VERDICTS)
+
+
+def test_order_list_is_read_from_the_named_document():
+    """13/12: danh sách nằm trong tệp đã nộp (có thêm cột nơi giao), không dán lại vào câu hỏi."""
+    from app.core.answer_checks import order_from_documents
+    from app.core.types import SourceChunk
+
+    rows = "| Tên hàng | Số lượng | Nơi giao |\n| Giấy A4 70gsm | 10 ram | Trường B (9 km) |\n| Bút bi xanh, hộp 20 cây | 5 hộp | Trường B (9 km) |"
+    price, lst = SourceChunk("src_a_c0", "src_a", "Bang_gia.docx", PRICES, 0), SourceChunk("src_b_c0", "src_b", "Danhsachtruongb.docx", rows, 0)
+    other = SourceChunk("src_c_c0", "src_c", "Don_truong_C.txt", "Giấy A4 80gsm | 3 ram\nBút bi đen | 2 hộp", 0)
+    ask = "Dựa vào tài liệu Danh_Sach_Truong_B, lập giúp tôi báo giá nháp, tính thành tiền từng dòng."
+    items, doc = order_from_documents(ask, [price, lst, other])
+    assert doc == "Danhsachtruongb.docx"
+    assert "= 900.000" in order_total_block(items, PRICES)[0]
+    assert order_from_documents("Lập báo giá theo danh sách khách gửi", [price, lst])[1] == "Danhsachtruongb.docx"
+    assert order_from_documents("Lập báo giá theo danh sách khách gửi", [price, lst, other]) == ("", "")  # hai danh sách khác nhau: không đoán
+    assert order_from_documents("Danh_Sach_Truong_B có những gì?", [price, lst]) == ("", "")
+
+
+def test_price_chunks_of_an_order_survive_the_token_budget():
+    """13/12: 'Chọn lại' một tác tử ra 6.930.000 vì đoạn giá bị trần token cắt; bảng giá của mọi món phải đứng đầu."""
+    from app.core.types import SourceChunk
+    from app.research.pipeline import _lead_order_prices
+    from app.research.token_context import TokenContextController
+
+    head, *rows = [ln for ln in PRICES.strip().splitlines() if "|" in ln]
+    parts = [SourceChunk(f"src_a_c{i}", "src_a", "Bang_gia.docx", f"{head}\n{r}", i) for i, r in enumerate(rows)]
+    noise = [SourceChunk(f"src_n_c{i}", "src_n", "Doi_tra.docx", f"Quy định đổi trả số {i} " * 12, i, score=5.0) for i in range(4)]
+    ask = "Lập báo giá:\nGiấy A4 70gsm | 10 ram\nBút bi xanh, hộp 20 cây | 5 hộp"
+    trace: dict = {}
+    lead = _lead_order_prices("Tính thành tiền từng dòng", ask, [*noise, parts[0]], parts, trace)
+    picked, _ = TokenContextController(260).select(lead, priority_ids={c.chunk_id for c in noise} | set(trace["source_coverage_pinned"]))
+    assert "= 900.000" in order_total_block(ask, "\n".join(c.text for c in picked))[0]
+    assert _lead_order_prices("Trước khi gửi khách phải hỏi ai", ask, noise, parts, {}) == noise

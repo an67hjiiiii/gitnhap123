@@ -60,6 +60,13 @@ _SOURCES_LINE = re.compile(r"\n\s*(?:\*\*)?(?:Nguồn|Sources|出典)(?:\*\*)?\s
 # "Trong Lecture 6, …", "Theo Slide 17 của tài liệu, …": chỉ chỗ, không phải ý cần đối chiếu
 # "(xem Slide 17 và các slide 4, 5)": số trang, không phải số liệu
 _ASIDE = re.compile(r"\s*\((?:xem |theo )?(?:các )?(?:slide|trang|page)s?\b[^)]*\)", re.I)
+# "(citations: [a], [b]." mô hình tự ghi, có khi thiếu dấu đóng ngoặc: gỡ mã còn "(citations:,."
+_CITE_ASIDE = re.compile(r"\s*[(\[]\s*citations?(?: ids?)?\s*:[\s,;]*(?:\[?src_[0-9a-f]+_c\d+\]?[\s,;]*)*[)\]]?", re.I)
+# bảng "Tên tài liệu | Citation ID | Mục đích" mô hình tự thêm ở cuối: trùng với ô Nguồn tham chiếu của giao diện
+_SOURCE_TABLE = re.compile(r"(?:\n\s*-{3,}\s*)?\n\s*\|[^\n]*\b(?:citation|chunk)[ _]?ids?\b[^\n]*\|(?:\s*\n\s*\|[^\n]*\|)+", re.I)
+_IDS_IN_PAREN = re.compile(r"\(([^()\n]{2,80}?)((?:[\s,;]*\[?\bsrc_[0-9a-f]+_c\d+\b\]?)+)\s*\)")
+# "*Chú thích: … OQ_02." mất dấu * đóng: giao diện in nguyên dấu *
+_LONE_STAR = re.compile(r"(?m)^(\s*)\*(?=[^\s*][^*\n]*$)")
 _LEAD = re.compile(r"^(?:cụ thể,?\s*)?(?:trong|theo|in|according to)\s+(?:lecture|slide|trang|page|tài liệu|bài|chương|document)\b[^,.:]{0,70}[,:]\s*", re.I)
 MAX_SINGLE = 6
 _SPLIT = re.compile(r"(?<=[.!?])\s+(?=\S)")
@@ -67,7 +74,7 @@ _SPLIT = re.compile(r"(?<=[.!?])\s+(?=\S)")
 _META = re.compile(r"^(?:các (?:slide|trang) khác|điều này|(?:các |những )?(?:thông tin|nội dung|khái niệm|ý|điểm|định nghĩa|chỉ số) (?:này|trên)|this|these)\b.{0,60}\b(?:slide|trang|page|mục|tài liệu|document)\b", re.I)
 _GAP = re.compile(r"không (?:được )?(?:có|tìm thấy|đề cập|nêu|quy định|ghi|cung cấp)|chưa (?:có|thấy|đề cập|nêu)|not (?:mention|state|found|provide)", re.I)
 # dòng mô hình tự ghi nguồn ("**Source**: (NIST AI 100-1, p. 3)"): chỉ chỗ, không phải ý cần đối chiếu
-_SOURCE_LABEL_LINE = re.compile(r"^[-*•\s\[(]*(?:\*\*)?(?:nguồn(?: tham khảo)?|sources?|tham khảo|references?|căn cứ|trích dẫn|chú thích|出典)(?:\*\*)?\s*:", re.I)
+_SOURCE_LABEL_LINE = re.compile(r"^[-*•\s\[(]*(?:\*\*)?(?:citations?(?: ids?)?|nguồn(?: tham khảo)?|sources?|tham khảo|references?|căn cứ|trích dẫn|chú thích|出典)(?:\*\*)?\s*:", re.I)
 # dòng chỉ liệt kê nguồn sau dấu hai chấm ("Số liệu cập nhật từ các nguồn chính thức: [a], [b]"): gỡ mã xong chỉ còn ":,,,"
 _REF_LIST_TAIL = re.compile(r":(?:\*\*)?\s*(?:\[src_[0-9a-f]+_c\d+\][\s,;.]*)+\**$")
 _CALC_LINE = re.compile(r"(?:=|:)\s*(?:\(\s*)*\d[\d.,]*%?\s*(?:\*\*|[+\-×÷^*/]|//)"
@@ -162,14 +169,16 @@ def lexical_match(sentence: str, chunks: list[SourceChunk], extra_allowed: set[s
         return None
     need = {re.sub(r"[.,]", "", n) for n in _numbers(core)}
     allowed = {re.sub(r"[.,]", "", n) for n in (extra_allowed or ())}
-    best, best_cov = None, 0.0
+    best, best_cov, best_line = None, 0.0, 0
     for c in chunks:
         have = {re.sub(r"[.,]", "", n) for n in _numbers(c.text, True) | _numbers(_locator(c))} | allowed
         if not need <= have:
             continue
         cov = len(words & set(_words(c.text))) / len(words)
-        if cov > best_cov:
-            best, best_cov = c.chunk_id, cov
+        # bằng điểm thì lấy đoạn có từ và số nằm cùng một dòng ("Ghim bấm số 10: 40 hộp" là danh sách khách gửi, không phải bảng giá)
+        line = max((len(words & set(_words(ln))) + len(need & {re.sub(r"[.,]", "", n) for n in _numbers(ln)}) for ln in c.text.splitlines()), default=0)
+        if (cov, line) > (best_cov, best_line):
+            best, best_cov, best_line = c.chunk_id, cov, line
     return best if best_cov >= 0.75 else None
 
 
@@ -266,8 +275,17 @@ def calc_match(sentence: str, chunks: list[SourceChunk], extra_allowed: set[str]
     # câu có phép tính giữa hai số ("6 năm × 0.5 tháng") được xét dù không có số nào là dữ kiện câu hỏi / kết quả máy tính
     if not need or not (need & allowed or re.search(r"\d[^\d\n]{0,25}?\s[×x*÷/+−-]\s+\d", sentence)):
         return None
+    # "3 tháng … (6 năm × 0.5 tháng)": tích đúng và một thừa số có trong đoạn thì thừa số kia và kết quả được giải thích
+    products = []
+    for a, b in re.findall(r"(\d+(?:[.,]\d+)*)[^\d\n]{0,25}?\s[×x*]\s+(\d+(?:[.,]\d+)*)", sentence):
+        va, vb = _num_val(a), _num_val(b)
+        hit = next((n for n in _numbers(_core(sentence)) if va and vb and (v := _num_val(n)) is not None and abs(v - va * vb) < 1e-9), None)
+        if hit:
+            products.append({re.sub(r"[.,]", "", n) for n in (a, b, hit)})
     for c in chunks:
         have = {re.sub(r"[.,]", "", n) for n in _numbers(c.text, True) | _numbers(_locator(c))}
+        if any(need <= have | allowed | trio and trio & have for trio in products):
+            return c.chunk_id
         if need <= have | allowed and (need - allowed) & have:
             return c.chunk_id
     return None
@@ -286,11 +304,14 @@ def rebuild(lines: list[list[Piece]], checked_ids: set[int] | None = None) -> st
                 # dòng "Sources: [mã], [mã]" mô hình tự viết: gỡ mã (nguồn đã đối chiếu được ghi lại ở cuối), còn rỗng thì bỏ ở dưới
                 if _REF_LIST_TAIL.search(p.raw.strip()) and not _SOURCE_LABEL_LINE.match(p.raw.strip()):
                     continue  # nguồn được ghi lại ở cuối
+                if re.match(r"\W*citation", p.raw, re.I):
+                    continue  # dòng "Citation IDs: …" chỉ lặp lại mã nguồn
                 parts.append(REF.sub("", p.raw) if _SOURCE_LABEL_LINE.match(p.raw.strip()) else p.raw)
                 continue
             raw = _REF_IN_PAREN.sub(r"\1)", _REF_IN_BRACKET.sub("", _REF_ASIDE.sub("", p.raw)))
             raw = _REF_OBJECT.sub(lambda m: f"{m.group(1)} tài liệu nguồn" + (" " if m.string[m.end():m.end() + 1].isalpha() else ""), raw)
             raw = clean_shells(REF.sub("", raw)).rstrip()
+            raw = re.sub(r"\(([^()\n]{2,80}?)\s*,\s*:", r"(\1):", raw)  # "(theo Điều 5, [mã]:" thiếu ngoặc đóng
             if not raw.strip():
                 continue
             if id(p) in put:
@@ -327,11 +348,19 @@ def _is_vi(text: str) -> bool:
     return letters > 0 and len(_VI_CHARS.findall(text)) >= 0.02 * letters
 
 
+def _ids_out_of_paren(m: re.Match) -> str:
+    """"(Điều 2, src_…)" → "(Điều 2) [src_…]". Xóa mã ngay trong ngoặc từng để lại "(Điều 2,," và "(các mã sản phẩm từ,."."""
+    said = re.sub(r"[\s,;:]*\b(?:từ|theo|tại|xem|ở|trong|nguồn|của|các|mã|đoạn)?[\s,;:]*$", "", m.group(1), flags=re.I).strip()
+    return (f"({said}) " if said else "") + " ".join(f"[{i}]" for i in re.findall(r"src_[0-9a-f]+_c\d+", m.group(2)))
+
+
 async def attach_sources(provider, answer: str, chunks: list[SourceChunk], metrics: RunMetrics, language: str | None,
                          extra_allowed: set[str] | None = None) -> dict:
     """{"status": ok|skipped|error, "answer", "citations", "unsourced", "checked"}. Không ném lỗi ra ngoài."""
     keep = {"status": "skipped", "answer": answer, "citations": [], "unsourced": [], "checked": 0}
-    body = _SOURCES_LINE.sub("", answer).rstrip()
+    body = _CITE_ASIDE.sub("", _SOURCES_LINE.sub("", answer)).rstrip()
+    body = _SOURCE_TABLE.sub("", body).rstrip()
+    body = _IDS_IN_PAREN.sub(_ids_out_of_paren, body)
     if not body or body[0] in "{[" or not chunks:
         return keep
     lines = split_answer(body)
@@ -382,9 +411,18 @@ async def attach_sources(provider, answer: str, chunks: list[SourceChunk], metri
             need = {re.sub(r"[.,]", "", n) for n in _numbers(_core(prev.text)) if len(n) > 1}
             if prev.check and not prev.ids and need <= {re.sub(r"[.,]", "", n) for n in _numbers(c.text, True) | _numbers(_locator(c))}:
                 prev.ids = [c.chunk_id]
-    if not any(p.ids for p in pieces):  # không khớp câu nào: có thể mô hình đối chiếu sai, không xóa nguồn sẵn có
+    # 13/12: cùng bộ đối chiếu với nút "Kiểm chứng" để hai nơi không nói ngược nhau (câu ghép điều kiện ở OQ_03 với số km ở danh sách,
+    # hoặc dùng tổng tiền máy đã cộng ở bảng); bảng tính tiền ghi nguồn là bảng giá và danh sách đã dùng
+    from app.analysis.grounding import ground_answer, ground_sentence
+    table = [r for r in ground_answer(body, chunks)["sentences"] if r["kind"] == "calc" and r["level"] == "supported"]
+    known_calc = {re.sub(r"\D", "", r["calc"].rsplit("=", 1)[-1]) for r in table}
+    for p in pieces:
+        # chỉ câu ghép nhiều nguồn hoặc có phép so đã kiểm; câu thường mà mô hình không nhận thì vẫn để "chưa thấy nguồn"
+        if not p.ids and (hit := ground_sentence(p.text, chunks, known_calc))["level"] == "supported" and (hit["calc"] or len(hit["sources"]) > 1):
+            p.ids = [hit["chunk_id"]]
+    if not any(p.ids for p in pieces) and not table:  # không khớp câu nào: có thể mô hình đối chiếu sai, không xóa nguồn sẵn có
         return {**keep, "status": "no_match", "checked": len(pieces)}
-    citations = list(dict.fromkeys(i for p in pieces for i in p.ids[:1]))
+    citations = list(dict.fromkeys([*(s["chunk_id"] for r in table for s in r["sources"]), *(i for p in pieces for i in p.ids[:1])]))
     allowed_squash = {re.sub(r"[.,]", "", n) for n in (extra_allowed or ())}
     unsourced = [
         p.text for p in pieces
@@ -409,8 +447,9 @@ async def attach_sources(provider, answer: str, chunks: list[SourceChunk], metri
     citations += [c for c in dict.fromkeys(REF.findall(text)) if c in known and c not in citations]
     if unsourced and (language or "vi") == "vi" and not any(_is_vi(c.text) for c in chunks):
         # 09/12 (X10): câu tiếng Việt dịch ý tài liệu tiếng Anh không khớp chữ được; báo "chưa đối chiếu", không báo "chưa thấy nguồn"
-        text += "\n\n> **Chưa đối chiếu được (tài liệu khác ngôn ngữ):** " + "; ".join(f"“{u}”" for u in unsourced[:4])
+        text += "\n\n> **Chưa đối chiếu được (tài liệu khác ngôn ngữ):** " + "; ".join(f"“{u.strip('*_ ')}”" for u in unsourced[:4])
     elif unsourced:
-        text += "\n\n" + NOTE.get(language or "vi", NOTE["vi"]) + "; ".join(f"“{u}”" for u in unsourced[:4])
+        text += "\n\n" + NOTE.get(language or "vi", NOTE["vi"]) + "; ".join(f"“{u.strip('*_ ')}”" for u in unsourced[:4])
     text += "\n\nNguồn: " + ", ".join(f"[{c}]" for c in citations)
+    text = _LONE_STAR.sub(r"\1", text)
     return {"status": "ok", "answer": text, "citations": citations, "unsourced": unsourced, "checked": len(pieces)}
