@@ -22,6 +22,7 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import text
 
+from app.api.events import touch
 from app.storage import source_files
 from app.core.access import Source, can_delete, load_member
 from app.core.secret_audit import log_secret_access
@@ -169,6 +170,7 @@ def build_router(
             raise HTTPException(403, "Bạn không có quyền xóa tài liệu này.")
         chunk_ids = [c["chunk_id"] for c in item.get("chunks", [])]
         with session_factory()() as db:
+            touch(db, [owner], source.space_id)
             db.execute(text("DELETE FROM knowledge_sources WHERE source_id = :s"), {"s": source_id})
             db.execute(text("DELETE FROM studio_workspace_items WHERE item_type = 'source' AND item_id = :s"), {"s": source_id})
             db.commit()

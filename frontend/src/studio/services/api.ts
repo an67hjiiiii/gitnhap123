@@ -311,6 +311,9 @@ export const DOC_TYPES: Record<string, string> = {
 export const setDocType = (sourceId: string, docType: string) =>
   call<{ source_id: string; doc_type: string }>(`/sources/${encodeURIComponent(sourceId)}/doc-type`, { method: 'PUT', body: JSON.stringify({ doc_type: docType }) });
 
+/** Hỏi qua danh sách được phép xem, không mở tài liệu, để nhật ký truy cập tài liệu Mật không có lượt xem giả. Lỗi mạng thì coi như còn quyền. */
+export const canStillRead = (sourceId: string) =>
+  getDocuments(orgScope ?? undefined).then(d => d.some(x => String(x.id) === sourceId)).catch(() => true);
 export async function getDocumentChunks(docId: number | string): Promise<ChunkInfo[]> {
   const data = await call<any>(`/sources/${encodeURIComponent(String(docId))}`);
   return (data.chunks || []).map((c: any, i: number) => {

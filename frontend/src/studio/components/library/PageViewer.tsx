@@ -3,6 +3,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { ChevronLeft, ChevronRight, Download, MessageSquare, Type, ZoomIn, ZoomOut } from 'lucide-react';
 import { getDocumentChunks, pageUrl, sourceFileUrl } from '../../services/api';
+import { useStillReadable } from '../../utils/stillReadable';
 import type { ChunkInfo } from '../../types';
 import { pageInfo } from '../../utils/pages';
 import { FileIcon } from '../FileIcon';
@@ -21,6 +22,7 @@ export function PageViewer({ sourceId, page = 1, onClose, onAsk }: Props) {
   const [words, setWords] = useState(false);
   const [chunks, setChunks] = useState<ChunkInfo[] | null>(null);
   const view = useRef<HTMLDivElement>(null);
+  useStillReadable(sourceId, onClose);
   const go = (n: number) => setAt(Math.min(Math.max(1, n), total));
   const src = pageUrl(sourceId, at);
 

@@ -5,6 +5,8 @@ import { Link } from 'react-router-dom';
 import { AlertCircle, Bell, BookOpen, Brain, Building2, Check, ChevronsUpDown, CircleHelp, FileText, History, ImageUp, LogOut, Menu, MessagesSquare, Palette, Pencil, Plus, Search, Settings2, Sun, Moon, Trash2, UserCheck, X } from 'lucide-react';
 import { NavigationTab, User, Workspace } from '../types';
 import { ActivityRow, answerInvite, DomainPack, getActivity, getNotifications, markNotificationsRead, myInvites, OrgNotification, orgTerms } from '../services/api';
+import { useLive } from '../services/live';
+import { studioToast } from './ux/StudioToast';
 import { noteIcon, orgNoteText, useDismiss } from './Header';
 import { Avatar, AvatarDialog } from './Avatar';
 import { StudioModal } from './StudioModal';
@@ -14,6 +16,8 @@ import { NAV_ICONS } from './NavIcons';
 // trang con dùng biểu tượng của mục cha
 const ICON_OF: Partial<Record<NavigationTab, string>> = { documents: 'library', consistency: 'library', compare: 'library', tasks: 'results' };
 
+// thẻ nổi đã hiện: dùng chung vì thanh này được vẽ ở nhiều vị trí
+const shownNotes = new Set<string>();
 const fold = (v: string) => v.normalize('NFD').replace(/\p{M}/gu, '').replace(/đ/gi, 'd').toLowerCase();
 const ROLE_LABEL: Record<string, string> = { tech_lead: 'Trưởng nhóm', researcher: 'Nghiên cứu', developer: 'Người dùng', admin: 'Quản trị' };
 
@@ -136,18 +140,34 @@ export const Topbar: React.FC<TopbarProps> = ({
   const [orgNotes, setOrgNotes] = useState<OrgNotification[]>([]);
   const [orgUnread, setOrgUnread] = useState(0);
   const [openInvites, setOpenInvites] = useState<Set<string>>(new Set());
+  const tabRef = useRef(activeTab); tabRef.current = activeTab;
+  const firstNotes = useRef(true);
   const loadOrg = () => Promise.all([getNotifications(), myInvites().catch(() => [])]).then(([r, inv]) => {
-    setOrgNotes(r.items.slice(0, 8)); setOrgUnread(r.unread); setOpenInvites(new Set(inv.map(i => i.invite_id)));
+    setOrgNotes(r.items.slice(0, 8)); setOrgUnread(tabRef.current === 'notifications' ? 0 : r.unread); setOpenInvites(new Set(inv.map(i => i.invite_id)));
+    // thông báo mới đến khi đang dùng thì hiện thẻ nổi; lần tải đầu chỉ ghi nhớ, không hiện lại chuyện cũ
+    const news = r.items.filter(n => !n.read && !shownNotes.has(n.notification_id));
+    news.forEach(n => shownNotes.add(n.notification_id));
+    if (!firstNotes.current) news.filter(n => n.kind !== 'doc_watch').slice(0, 3).reverse().forEach(n => pop(n, inv.some(i => i.invite_id === n.payload?.invite_id)));
+    firstNotes.current = false;
   }).catch(() => undefined);
+  const pop = (n: OrgNotification, canAnswer: boolean) => {
+    const title = orgNoteText(n, orgTerms(workspaces.find(w => w.id === n.space_id)));
+    if (!canAnswer) { studioToast.push({ kind: 'info', title, durationMs: 8000 }); return; }
+    studioToast.push({ kind: 'info', title, durationMs: 30_000, actions: (['accept', 'decline'] as const).map(d => ({
+      label: d === 'accept' ? 'Tham gia' : 'Từ chối',
+      onClick: () => { void answer(n.payload.invite_id, d).then(ok => { if (ok && d === 'accept') studioToast.success(`Bạn đã tham gia ${n.payload.space_name}`); }); },
+    })) });
+  };
   useEffect(() => {
     if (!user || (slot !== 'bottom' && slot !== 'cluster')) return;
     void loadOrg(); const t = window.setInterval(() => { if (!document.hidden) void loadOrg(); }, 30000);
     return () => window.clearInterval(t);
   }, [user?.username]);
+  useLive(() => { if (user && (slot === 'bottom' || slot === 'cluster')) void loadOrg(); });
   const [answered, setAnswered] = useState<Record<string, string>>({});
   const answer = async (invite: string, decision: 'accept' | 'decline') => {
-    try { await answerInvite(invite, decision); setAnswered(a => ({ ...a, [invite]: decision === 'accept' ? 'Đã tham gia' : 'Đã từ chối' })); onOrgChanged?.(); }
-    catch (e: any) { setAnswered(a => ({ ...a, [invite]: e.message })); }
+    try { await answerInvite(invite, decision); setAnswered(a => ({ ...a, [invite]: decision === 'accept' ? 'Đã tham gia' : 'Đã từ chối' })); onOrgChanged?.(); return true; }
+    catch (e: any) { setAnswered(a => ({ ...a, [invite]: e.message })); studioToast.error('Không trả lời được lời mời', e.message); return false; }
   };
   useEffect(() => {
     const read = () => { setOrgUnread(0); try { setSeenAt(localStorage.getItem('orchestriq-notif-seen') || ''); } catch { /* chế độ riêng tư */ } };

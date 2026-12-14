@@ -155,6 +155,29 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.ux-toast-acts {
+  display: flex;
+  gap: 8px;
+  margin-top: 9px;
+}
+.ux-toast-acts button {
+  min-height: 34px;
+  padding: 0 14px;
+  border: 1px solid var(--uxw-line, rgba(15, 23, 42, 0.14));
+  border-radius: 10px;
+  background: transparent;
+  color: var(--uxw-ink-2);
+  font: 600 13px var(--uxw-font);
+  cursor: pointer;
+}
+.ux-toast-acts button:first-child {
+  border-color: transparent;
+  background: var(--uxw-accent, #1d66c9);
+  color: #fff;
+}
+.ux-toast-acts button:hover {
+  filter: brightness(0.94);
+}
 .ux-toast-x {
   width: 28px;
   height: 28px;

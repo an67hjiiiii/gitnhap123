@@ -3,6 +3,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { ArrowLeft, BookOpen, Check, Copy, Lightbulb, Link2, X } from 'lucide-react';
 import { explainSelection, getDocumentChunks, RelatedDoc, relatedDocs } from '../services/api';
+import { useStillReadable } from '../utils/stillReadable';
 import { ChunkInfo } from '../types';
 import { Markdown } from '../utils/markdown';
 import { StudioModal } from './StudioModal';
@@ -22,6 +23,7 @@ export function DocumentReader({ sourceId, sourceName, targetChunkId, onClose }:
   const [notes, setNotes] = useState<Explained[]>([]);
   const [copied, setCopied] = useState(false);
   const artRef = useRef<HTMLDivElement>(null);
+  useStillReadable(cur.id, onClose);
 
   const targetIdx = (() => {
     if (!chunks || !cur.chunkId) return -1;

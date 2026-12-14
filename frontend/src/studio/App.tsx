@@ -18,6 +18,7 @@ import { Routes, Route, Navigate, Link, useLocation, useNavigate } from 'react-r
 import { Scale, Wrench } from 'lucide-react';
 import { PageBoundary } from '../PageBoundary';
 import type { SavedReport } from './services/api';
+import { startLive, useLive } from './services/live';
 import { REPORT_TOOL, setPendingReport } from './utils/pendingReport';
 import { Topbar } from './components/Topbar';
 import { Header } from './components/Header';
@@ -237,7 +238,7 @@ function DashboardWorkspace({
       if (sequence !== refreshSequence.current) return;
       setWorkspaces(wsList);
       if (!wsList.some(ws => ws.id === currentWorkspaceId)) {
-        setCurrentWorkspaceId(wsList[0]?.id ?? 0);
+        setCurrentWorkspaceId(wsList[0]?.id ?? 0); setActiveConversationId(null); // vừa bị gỡ khỏi tổ chức: không giữ hội thoại của nơi đó
         return;
       }
       const [h, docs] = await Promise.all([getHealth(currentWorkspaceId), getDocuments(currentWorkspaceId)]);
@@ -256,6 +257,9 @@ function DashboardWorkspace({
     const interval = setInterval(() => { if (!document.hidden) void refreshState(); }, 15000);
     return () => { clearInterval(interval); refreshSequence.current++; };
   }, [currentWorkspaceId]);
+  // người khác vừa chia sẻ, đổi quyền, mời, gỡ…: cập nhật ngay; lượt hỏi 15 giây ở trên chỉ còn là dự phòng
+  useEffect(() => (user ? startLive() : undefined), [user?.id]);
+  useLive(() => { void refreshState(); refreshConversations(); });
 
   useEffect(() => {
     const token = new URLSearchParams(window.location.search).get('join');

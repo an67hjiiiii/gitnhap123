@@ -4,6 +4,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, Bell, Building2, Check, ChevronDown, ChevronLeft, ChevronRight, ClipboardCheck, FileText, FileWarning, MailPlus, RefreshCw, X } from 'lucide-react';
 import { NavigationTab, Workspace } from '../types';
 import { ActivityRow, answerInvite, getActivity, getNotifications, markNotificationsRead, myInvites, OrgNotification, orgTerms } from '../services/api';
+import { useLive } from '../services/live';
 import { noteIcon, orgNoteText } from './Header';
 import { FileIcon } from './FileIcon';
 import { hue } from './library/LibraryParts';
@@ -55,6 +56,7 @@ export const NotificationsView: React.FC<{ workspaces: Workspace[]; onGo: (tab: 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const top = useRef<HTMLElement>(null);
+  const fresh = useRef(new Set<string>()); // mục mới trong lần xem này: giữ dấu "Mới" dù trang tự cập nhật
   // mốc "đã xem" lúc mở trang: giữ để tô dấu mới trong lần xem này
   const [seenAt] = useState(() => { try { return localStorage.getItem(SEEN_KEY) || ''; } catch { return ''; } });
 
@@ -62,7 +64,8 @@ export const NotificationsView: React.FC<{ workspaces: Workspace[]; onGo: (tab: 
     setLoading(true); setError(null);
     try {
       const [n, a, inv] = await Promise.all([getNotifications(), getActivity(400), myInvites().catch(() => [])]);
-      setOrg(n.items); setActs(a); setOpenInvites(new Set(inv.map(i => i.invite_id)));
+      n.items.forEach(x => { if (!x.read) fresh.current.add(x.notification_id); });
+      setOrg(n.items.map(x => ({ ...x, read: x.read && !fresh.current.has(x.notification_id) }))); setActs(a); setOpenInvites(new Set(inv.map(i => i.invite_id)));
       if (markRead) {
         if (n.unread) await markNotificationsRead('all').catch(() => undefined);
         try { localStorage.setItem(SEEN_KEY, a[0]?.created_at || new Date().toISOString()); } catch { /* chế độ riêng tư */ }
@@ -72,6 +75,7 @@ export const NotificationsView: React.FC<{ workspaces: Workspace[]; onGo: (tab: 
     finally { setLoading(false); }
   };
   useEffect(() => { void load(true); }, []);
+  useLive(() => { void load(true); });
 
   const items = useMemo<Item[]>(() => [
     ...org.map(n => ({ id: n.notification_id, kind: 'org' as const, ...orgKind(n), at: serverDate(n.created_at), unread: !n.read, title: orgNoteText(n, orgTerms(workspaces.find(w => w.id === n.space_id))), sourceName: n.kind === 'doc_watch' ? n.payload.source_name : undefined, conflictCount: n.kind === 'doc_watch' ? n.payload.conflicts : undefined, invite: n.kind === 'invite' ? n.payload.invite_id : undefined })),

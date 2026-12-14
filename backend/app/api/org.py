@@ -19,6 +19,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy import bindparam, delete, func, or_, select, text, update
 from sqlalchemy.exc import IntegrityError
 
+from app.api.events import touch
 from app.storage import source_files
 from app.storage.postgres.runtime import chunk_pages, page_fields
 from app.core.access import (
@@ -581,6 +582,7 @@ def build_router(*, current_user: Callable[[Request], dict], session_factory: Ca
                 if source_id not in existing:  # bàn giao = chia sẻ trực tiếp, mã vector vẫn mang tên người tải lên
                     db.add(OrgSourceShareRecord(share_id=_new_id("shr"), source_id=source_id,
                                                 target_user_id=recipient.user_id, shared_by=actor.user_id))
+        touch(db, space_id=space_id)  # trước khi xóa để người bị gỡ cũng nhận tín hiệu
         db.execute(delete(OrgMemberRecord).where(OrgMemberRecord.space_id == space_id,
                                                  OrgMemberRecord.user_id == target.user_id))
         name = _space_name(db, space_id)

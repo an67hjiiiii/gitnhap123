@@ -31,5 +31,5 @@ try {
     & $py -X utf8 (Join-Path $root 'scripts/dev/reindex_vectors.py')
     if ($LASTEXITCODE -eq 0) { Set-Content -LiteralPath $done -Value (Get-Date -Format s) } else { Write-Warning 'Chưa lập xong chỉ mục (Ollama đã chạy chưa?). Lần bật sau sẽ làm lại.' }
   }
-  & $py -X utf8 -m uvicorn app.main:app --host 127.0.0.1 --port 8000
+  & $py -X utf8 -m uvicorn app.main:app --host 127.0.0.1 --port 8000 --timeout-graceful-shutdown 8
 } finally { Pop-Location }

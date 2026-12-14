@@ -9,6 +9,7 @@ import {
   answerInvite, approveMember, createDepartment, createJoinToken, deleteDepartment, getSpace, inviteByEmail, isOrgId, joinSpace,
   deleteSpace, leaveSpace, listInvites, listMySpaces, listShares, myInvites, removeMember, revokeInvite, shareSource, unshare, updateMember, updateSource,
 } from '../services/api';
+import { useLive } from '../services/live';
 import { DocumentInfo } from '../types';
 import { ToolHeader } from './analysis/shared';
 import { Avatar } from './Avatar';
@@ -123,6 +124,7 @@ function OrgHome({ onOpenSpace, onChanged, currentId, onBack }: Pick<OrgViewProp
   const [busy, setBusy] = useState(false);
   const load = () => Promise.all([listMySpaces().then(setSpaces), myInvites().then(setInvites)]).catch(e => setError(e.message));
   useEffect(() => { void load(); }, []);
+  useLive(() => { void load(); });
 
   const run = async (fn: () => Promise<string | void>) => {
     setBusy(true); setError(''); setNotice('');
@@ -243,13 +245,14 @@ function SpaceManager({ spaceId, docs, onOpenSpace, onChanged, onAsk, onShowAll 
   const [fLevel, setFLevel] = useState('');
   const [fUnit, setFUnit] = useState('');
 
-  const load = async () => {
+  const load = async (quiet = false) => {
     try {
       const s = await getSpace(spaceId); setSpace(s);
       if (s.me.level !== 'STAFF') setInvites(await listInvites(spaceId).catch(() => []));
-    } catch (e: any) { setError(e.message); }
+    } catch (e: any) { if (!quiet) setError(e.message); }  // vừa bị gỡ thì App tự chuyển không gian, không báo lỗi thừa
   };
   useEffect(() => { void load(); }, [spaceId]);
+  useLive(() => { void load(true); });
   useEffect(() => { if (!notice) return; const t = window.setTimeout(() => setNotice(''), 6000); return () => window.clearTimeout(t); }, [notice]);
   const run = async (fn: () => Promise<string | void>, refreshDocs = false): Promise<boolean> => {
     setBusy(true); setError(''); setNotice('');
@@ -603,7 +606,7 @@ function MemberRow({ m, space, depName, busy, ownerCount, onSave, onRemove }: {
   const canRemove = exec ? !(m.is_owner && (!me.is_owner || ownerCount <= 1))
     : me.level === 'MANAGER' && m.level === 'STAFF' && m.department_id === me.department_id;
   const actions = [
-    ...(exec ? [{ label: `Đổi cấp bậc, ${t.unit}`, Icon: ShieldCheck, onClick: () => setEditing(true) }] : []),
+    ...(exec ? [{ label: `Đổi cấp bậc, ${t.unit}`, Icon: ShieldCheck, onClick: () => { setLevel(m.level); setDep(m.department_id); setOwner(m.is_owner); setEditing(true); } }] : []),
     ...(canRemove ? [{ label: `Gỡ khỏi ${t.org}`, Icon: Trash2, onClick: onRemove, danger: true }] : []),
   ];
   return <tr className={editing ? 'is-editing' : ''}>
@@ -721,6 +724,7 @@ function SharePanel({ spaceId, sourceId, space, depName, busy, onShare }: {
   const [error, setError] = useState('');
   const load = () => listShares(spaceId, sourceId).then(setShares).catch(e => setError(e.message));
   useEffect(() => { void load(); }, [sourceId, busy]);
+  useLive(() => { void load(); });
   const people = space.members.filter(m => m.status === 'ACTIVE');
   return <div className="og-share">
     <form className="og-inline" onSubmit={e => { e.preventDefault(); if (!target) return; const [kind, id] = target.split(':'); onShare(kind === 'd' ? { department_id: id } : { user_id: id }); setTarget(''); }}>

@@ -3,6 +3,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Archive, ArrowUpRight, Check, CheckCircle2, ClipboardList, Copy, EyeOff, FilePlus2, FileWarning, GitCompareArrows, ListChecks, RefreshCw, RotateCcw, Scale, Send, ShieldCheck } from 'lucide-react';
 import { listRequests, listWorkItems, OrgRequest, setWorkItemState, WorkItem, WorkKind } from '../services/api';
+import { useLive } from '../services/live';
 import type { NavigationTab } from '../types';
 import { hue } from './library/LibraryParts';
 import '../styles/results-hub.css';
@@ -59,6 +60,7 @@ export const ResultsHub: React.FC<{
       .finally(() => { if (alive.current && me === seq.current) setRefreshing(false); });
   }, [spaceId]);
   useEffect(() => { load(); }, [load]);
+  useLive(load);
 
   const mark = async (key: string, state: 'done' | 'ignored' | 'open') => {
     setBusy(key); setError('');

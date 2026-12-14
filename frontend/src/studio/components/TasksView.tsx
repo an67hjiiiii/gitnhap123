@@ -5,6 +5,7 @@ import { CheckCheck, FilePlus2, Inbox, Send, ShoppingCart, Plane, FileText, Shie
 import {
   createRequest, decideRequest, requestApprovers, listRequests, OrgRequest, runSkill, withdrawRequest, checkConditions,
 } from '../services/api';
+import { useLive } from '../services/live';
 import { suggestLevel } from '../utils/approverLevel';
 import { clearRequestDraft, peekRequestDraft } from '../utils/requestDraft';
 
@@ -43,6 +44,7 @@ export const TasksView: React.FC<Props> = ({ spaceId, docIds, levelName, onOpenO
     listRequests(spaceId).then(setReqs).catch(e => setError(e.message));
   };
   useEffect(load, [spaceId]);
+  useLive(load);
   const askText = () => [form.title, form.details, form.days ? `${form.days} ngày` : ''].filter(Boolean).join('. ');
 
   const runCheck = async () => {

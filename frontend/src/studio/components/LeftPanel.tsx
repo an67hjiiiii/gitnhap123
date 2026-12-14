@@ -7,6 +7,7 @@ import { ClassBadge } from './OrgView';
 import { DeleteIconButton, useUndoDelete } from './DocumentDeleteUndo';
 import { SidebarKnowledgeDropzone, SidebarUploadAnim } from './ux/SidebarKnowledgeDropzone';
 import { Classification, MemberLevel, OrgAudience, OrgTerms, SCOPE_ORDER, SETTABLE, classChoices, getAudience, orgTerms, scopeTitle } from '../services/api';
+import { useLive } from '../services/live';
 
 const MAX_UPLOAD_BYTES = 20 * 1024 * 1024;
 
@@ -81,6 +82,7 @@ export const LeftPanel: React.FC<LeftPanelProps> = ({
   const [aud, setAud] = useState<OrgAudience | null>(null);
   // đếm lại khi đổi không gian hoặc số tài liệu đổi (thường đi kèm thành viên, đơn vị thay đổi)
   React.useEffect(() => { setAud(null); if (spaceId) getAudience(spaceId).then(setAud).catch(() => setAud(null)); }, [spaceId, documents.length]);
+  useLive(() => { if (spaceId) getAudience(spaceId).then(setAud).catch(() => undefined); });
   const blocked = (c: Classification) => aud?.counts[c] === null;
   const [scopeOpen, setScopeOpen] = useState(false);
   const [scopeDrop, setScopeDrop] = useState({ up: false, max: 360 });  // hướng mở và chiều cao theo chỗ trống trên màn hình

@@ -1271,6 +1271,13 @@ from app.api.org import build_router as _build_org_router
 app.include_router(_build_org_router(current_user=current_user, session_factory=lambda: app.state.session_factory,
                                      vector_store=_configured_vector_store))
 
+# Kênh báo tức thì: có thay đổi thì báo ngay cho cửa sổ của người liên quan (tín hiệu không kèm nội dung).
+from app.api import events as _events
+
+app.include_router(_events.build_router(current_user=current_user))
+if app.state.session_factory is not None:
+    _events.install(app.state.session_factory)
+
 # Bộ nhớ dài hạn (V1.1 Mục 31: AI-LTM-01..24) & tự phục hồi lượt chạy gián đoạn khi khởi động (AI-JOB-07)
 from app.api.memories import build_router as _build_memories_router
 

@@ -2,7 +2,8 @@ import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from
 import { Hint } from './ui/Hint';
 import { ArchiveIcon, ArrowCounterClockwiseIcon, BookOpenIcon, FileArrowDownIcon, FileTextIcon, ListChecksIcon, RobotIcon, SpeakerHighIcon, StepsIcon, StopCircleIcon, UsersIcon } from '@phosphor-icons/react';
 import { ArrowRight, ArrowUp, Bot, Check, Wrench, Paperclip, PanelRight, Pencil, RotateCcw, CornerDownRight, Link2, X, FileDown, FileText, MessageSquareText, Mic, Microscope, RefreshCw, Sparkles, Square, Upload, Wand2, Zap } from 'lucide-react';
-import { cancelRun, ChatStreamEvent, chatScope, ProductChatMode, resumeRun, saveSkillCard, routeSkill, runSkill, stopSkill, suggestSkill, SKILL_LIST, SkillKey, SkillOutput, SkillRoute, ConversationMessage, getChunk, getConversation, getRawRun, sendAnalysis, sendChat, explainFailure, getDocuments, GroundingResult, listFeedback, listReports, getReport, Rating, answerReport, saveReport, exportDocx, canSaveReports, ocrImage } from '../services/api';
+import { canStillRead, cancelRun, ChatStreamEvent, chatScope, ProductChatMode, resumeRun, saveSkillCard, routeSkill, runSkill, stopSkill, suggestSkill, SKILL_LIST, SkillKey, SkillOutput, SkillRoute, ConversationMessage, getChunk, getConversation, getRawRun, sendAnalysis, sendChat, explainFailure, getDocuments, GroundingResult, listFeedback, listReports, getReport, Rating, answerReport, saveReport, exportDocx, canSaveReports, ocrImage } from '../services/api';
+import { useLive } from '../services/live';
 import { FileIcon } from './FileIcon';
 import { WorkspaceContext, CtxTab } from './WorkspaceContext';
 import { DocumentReader } from './DocumentReader';
@@ -274,15 +275,28 @@ export const Workspace: React.FC<WorkspaceProps> = ({ workspaceId, conversationI
   const { state, speechText, speak, setState } = useRobotAssistant();
   const typed = useTyped(speechText);
 
-  const load = useCallback(async (id: string) => {
+  const convNow = useRef(conversationId); convNow.current = conversationId;
+  const load = useCallback(async (id: string, quiet = false) => {
     try {
       const conv = await getConversation(id);
+      if (quiet && convNow.current !== id) return; // người dùng đã chuyển sang hội thoại khác trong lúc tự cập nhật
       setMessages(conv.messages);
       const need = conv.messages.filter(m => m.run_id).map(m => m.run_id as string).slice(-30);
       const loaded = await Promise.all(need.map(r => getRawRun(r).catch(() => null)));
-      setRuns(prev => ({ ...prev, ...Object.fromEntries(loaded.filter(Boolean).map(r => [r!.run_id, r!])) }));
-    } catch (err: any) { setError(err.message); }
+      // lượt không còn đọc được (nguồn bị thu hồi) thì bỏ hẳn khỏi bộ nhớ, không giữ bản đã tải trước đó
+      setRuns(prev => {
+        const next = { ...prev };
+        need.forEach((id, i) => { const r = loaded[i]; if (r) next[id] = r; else delete next[id]; });
+        return next;
+      });
+    } catch (err: any) { if (!quiet) setError(err.message); }
   }, []);
+  // có thay đổi từ người khác: mở lại hội thoại và đoạn nguồn đang xem theo quyền hiện tại
+  useLive(() => {
+    if (conversationId && !sending.current) void load(conversationId, true);
+    const sid = chunk?.sourceId;
+    if (sid) void canStillRead(sid).then(ok => { if (!ok) setChunk(c => c && c.sourceId === sid ? { id: c.id, sourceId: sid, error: 'Bạn không còn quyền xem tài liệu này.' } : c); });
+  });
 
   // Tên tài liệu cho nhãn trích dẫn, kể cả tài liệu thuộc không gian khác.
   useEffect(() => { getDocuments().then(setAllDocs).catch(() => setAllDocs([])); }, [docs.length]);
@@ -763,7 +777,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({ workspaceId, conversationI
                         {reask === run.run_id && <span className="ws-reask-menu" role="menu">{REASK.map(o => <button key={o.agent} role="menuitem" type="button" onClick={() => { setReask(null); void send(undefined, { text: q, agent: o.agent }); }}>{o.label}</button>)}</span>}</span>}
                     </div>;
                   })()}
-                  {run && !failed && run.status !== 'NO_EVIDENCE' && groundOf === run.run_id && <GroundingPanel runId={run.run_id} cache={groundCache} setCache={setGroundCache} onShowChunk={showChunk} />}
+                  {run && !failed && run.status !== 'NO_EVIDENCE' && !run.access_redacted && groundOf === run.run_id && <GroundingPanel runId={run.run_id} cache={groundCache} setCache={setGroundCache} onShowChunk={showChunk} />}
                   {hasAgents && agentsOf === run!.run_id && <div className="ws-agents">
                     {result!.agent_results.map((a, i) => <section key={i}><h4>{a.agent_role.replace('Agent', '')} · {a.subtask_title}</h4><div className="md"><Markdown text={a.content} /></div></section>)}
                   </div>}
