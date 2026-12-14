@@ -26,6 +26,7 @@ export function LoginForm({ productMode = false, onCancel, onCreateAccount, onSi
       setError(productMode
         ? cause instanceof ApiError && cause.status === 401
           ? "Email hoặc mật khẩu chưa đúng. Hãy kiểm tra lại thông tin đăng nhập."
+          : cause instanceof ApiError && (cause.status === 400 || cause.status === 429) ? cause.message
           : "Chưa thể đăng nhập lúc này. Vui lòng thử lại."
         : cause instanceof ApiError ? cause.message : "Could not sign in. Try again.");
     } finally {

@@ -76,7 +76,6 @@ const VI_ERRORS: Record<string, string> = {
   'Login identifier is required': 'Vui lòng nhập email hoặc tên đăng nhập.',
   'Account already exists': 'Email hoặc tên đăng nhập này đã có tài khoản.',
   'email or username is required': 'Vui lòng nhập email hoặc tên đăng nhập.',
-  'email is invalid': 'Email không hợp lệ.',
   'username is invalid': 'Tên đăng nhập 2–64 ký tự, chỉ gồm chữ không dấu, số, dấu chấm, gạch dưới, gạch ngang.',
   'Authentication is required': 'Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.',
   'message is required': 'Vui lòng nhập câu hỏi.',
@@ -99,6 +98,8 @@ const VI_ERRORS: Record<string, string> = {
 function viError(detail: string): string {
   const min = detail.match(/^password must be at least (\d+) characters$/);
   if (min) return `Mật khẩu cần ít nhất ${min[1]} ký tự.`;
+  const short = detail.match(/^String should have at least (\d+) characters?$/);
+  if (short) return `Cần nhập ít nhất ${short[1]} ký tự.`;
   // OCR (đợt 10): ảnh chụp, PDF scan cần Tesseract có gói tiếng Việt trên máy chủ
   if (detail.startsWith('OCR_UNAVAILABLE')) return 'Bộ OCR đã chọn chưa sẵn sàng. Kiểm tra Tesseract tiếng Việt và mô hình VietOCR trong phần chọn OCR.';
   if (detail === 'OCR_PAGE_LIMIT') return 'Tài liệu vượt giới hạn 50 trang mỗi lượt OCR. Hãy chia thành các tệp nhỏ hơn.';

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import difflib
 import hashlib
 import hmac
 import json
@@ -19,6 +20,13 @@ PASSWORD_ITERATIONS = 240_000
 PASSWORD_MIN_LENGTH = 8
 USER_ROLES = frozenset({"USER", "ADMIN"})
 _USERNAME_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{1,63}$")
+_EMAIL_LOCAL = r"[a-z0-9!#$%&'*+/=?^_`{|}~-]+"
+_EMAIL_PATTERN = re.compile(
+    rf"{_EMAIL_LOCAL}(?:\.{_EMAIL_LOCAL})*@(?:[a-z0-9](?:[a-z0-9-]{{0,61}}[a-z0-9])?\.)+(?:xn--[a-z0-9-]+|[a-z]{{2,63}})"
+)
+_MAIL_PROVIDERS = ("gmail", "yahoo", "hotmail", "outlook")
+_REAL_LOOKALIKES = frozenset({"gail", "grail"})  # miền có thật, chỉ khác gmail một chữ
+_TLD_TYPOS = frozenset({"co", "con", "cm", "om", "cmo", "comm", "vom", "xom", "cpm"})
 
 
 class DuplicateUserError(ValueError):
@@ -57,6 +65,29 @@ def _normalized_email(value: object) -> str:
     if not isinstance(value, str):
         return ""
     return value.strip().lower()
+
+
+def check_email_typo(email: str) -> None:
+    """Báo lỗi kèm gợi ý khi miền là Gmail/Yahoo/Hotmail/Outlook gõ nhầm (gmaill.co, gmial.com, yahoo.con)."""
+    local, at, domain = email.strip().lower().rpartition("@")
+    name, _, tld = domain.partition(".")
+    if not at or name in _REAL_LOOKALIKES or tld not in _TLD_TYPOS | {"com", "com.vn", "vn"}:
+        return
+    close = difflib.get_close_matches(name, _MAIL_PROVIDERS, n=1, cutoff=0.8)
+    if not close or close[0][0] != name[0]:  # mail.com, ymail.com, email.com là miền thật
+        return
+    fixed = close[0] + (".com.vn" if tld == "com.vn" and close[0] != "gmail" else ".com")
+    # Yahoo/Hotmail/Outlook có miền quốc gia (yahoo.com.vn); Gmail chỉ có gmail.com
+    if domain == fixed or (name == close[0] and name != "gmail" and tld not in _TLD_TYPOS):
+        return
+    raise ValueError(f"Tên miền email “{domain}” có vẻ gõ nhầm. Ý bạn là {local}@{fixed}?")
+
+
+def check_email(email: str) -> None:
+    """Kiểm tra email trước khi tạo tài khoản; không xác nhận hộp thư có thật (cần gửi thư xác minh)."""
+    if len(email) > 254 or not _EMAIL_PATTERN.fullmatch(email):
+        raise ValueError("Email không đúng định dạng. Ví dụ đúng: ban@gmail.com.")
+    check_email_typo(email)
 
 
 def _normalized_username(value: object) -> str:
@@ -281,8 +312,8 @@ class AuthStore:
         username_value = _normalized_username(username)
         if not email_value and not username_value:
             raise ValueError("email or username is required")
-        if email_value and ("@" not in email_value or len(email_value) > 254):
-            raise ValueError("email is invalid")
+        if email_value:
+            check_email(email_value)
         if username_value and not _USERNAME_PATTERN.fullmatch(username_value):
             raise ValueError("username is invalid")
         if not isinstance(password, str) or len(password) < PASSWORD_MIN_LENGTH:

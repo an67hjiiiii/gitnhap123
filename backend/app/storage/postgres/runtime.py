@@ -27,6 +27,7 @@ from app.auth.store import (
     InvalidSessionError,
     _iso,
     _normalized_email,
+    check_email,
     _normalized_username,
     _password_hash,
     _password_matches,
@@ -146,8 +147,8 @@ class PostgresAuthStore:
         username_value = _normalized_username(username)
         if not email_value and not username_value:
             raise ValueError("email or username is required")
-        if email_value and ("@" not in email_value or len(email_value) > 254):
-            raise ValueError("email is invalid")
+        if email_value:
+            check_email(email_value)
         if username_value and not re.fullmatch(
             r"^[A-Za-z0-9][A-Za-z0-9_.-]{1,63}$", username_value
         ):

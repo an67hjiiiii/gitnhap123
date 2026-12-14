@@ -36,6 +36,7 @@ export function RegisterForm({ productMode = false, onCancel, onRegistered }: Re
       setError(productMode
         ? cause instanceof ApiError && cause.status === 409
           ? "Email hoặc tên người dùng đã được sử dụng."
+          : cause instanceof ApiError && (cause.status === 400 || cause.status === 429) ? cause.message
           : "Chưa thể tạo tài khoản lúc này. Vui lòng thử lại."
         : cause instanceof ApiError ? cause.message : "Could not create the account. Try again.");
     } finally {

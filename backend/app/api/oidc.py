@@ -207,6 +207,8 @@ def build_router(*, secret: bytes | None = None, http: Callable[[], httpx.Client
             raise HTTPException(403, str(exc)) from exc
         except InvalidCredentialsError as exc:
             raise HTTPException(403, "Tài khoản đã bị khóa.") from exc
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
         request.state.audit_actor_id = str(user["user_id"])
         request.state.audit_target = name
         token, _ = store.create_session(user["user_id"])

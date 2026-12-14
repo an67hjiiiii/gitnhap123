@@ -13,6 +13,7 @@ from app.auth.store import (
     DuplicateUserError,
     InvalidCredentialsError,
     InvalidSessionError,
+    check_email_typo,
 )
 
 LOGIN_FAILURE_LIMIT = int(os.getenv("LOGIN_FAILURE_LIMIT", "10"))
@@ -50,6 +51,14 @@ def _record_login_failure(key: tuple[str, str]) -> None:
 
 def _clear_login_failures(key: tuple[str, str]) -> None:
     _login_by_account.clear(key)
+
+
+def _refuse_email_typo(identifier: str) -> None:
+    # tài khoản cũ lỡ đăng ký bằng email gõ nhầm vẫn vào được bằng tên đăng nhập
+    try:
+        check_email_typo(identifier)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 class RegisterRequest(BaseModel):
@@ -161,6 +170,7 @@ def login(
     )
     if identifier is None:
         raise HTTPException(status_code=400, detail="Login identifier is required")
+    _refuse_email_typo(identifier)
 
     rate_key = (_client_ip(request), identifier.casefold())
     _check_login_rate_limit(rate_key)
@@ -321,6 +331,7 @@ def revoke_other_sessions(request: Request) -> dict[str, object]:
 @router.post("/forgot-password")
 def forgot_password(body: ForgotPasswordRequest, request: Request) -> dict[str, object]:
     """Ghi nhận yêu cầu đặt lại mật khẩu (US03). Luôn trả 200 đồng nhất để tránh rò rỉ danh sách tài khoản."""
+    _refuse_email_typo(body.identifier)
     _forgot_by_ip.take((_client_ip(request), body.identifier.strip().casefold()))
     store = get_auth_store(request)
     req_fn = getattr(store, "request_password_reset", None)
