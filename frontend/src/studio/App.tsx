@@ -18,6 +18,7 @@ import { Routes, Route, Navigate, Link, useLocation, useNavigate } from 'react-r
 import { Scale, Wrench } from 'lucide-react';
 import { PageBoundary } from '../PageBoundary';
 import type { SavedReport } from './services/api';
+import { NoticeCards } from './components/ux/NoticeCards';
 import { startLive, useLive } from './services/live';
 import { REPORT_TOOL, setPendingReport } from './utils/pendingReport';
 import { Topbar } from './components/Topbar';
@@ -528,6 +529,7 @@ function DashboardWorkspace({
   if (adminMode && user) return (
     <div className="st-app is-admin" data-theme={theme} data-motion={motionAllowed() ? 'full' : 'reduced'}>
       <AdminPortal user={user} theme={theme} onThemeChange={changeTheme} onLogout={onLogout} onExit={() => switchPortal('research')} />
+      <NoticeCards />
       {toast && <div className={`st-toast is-${toast.tone}`} role="alert"><span>{toast.text}</span><button onClick={() => setToast(null)} aria-label="Đóng thông báo">×</button></div>}
     </div>
   );
@@ -684,6 +686,7 @@ function DashboardWorkspace({
         }}
       />
 
+      <NoticeCards />
       {toast && <div className={`st-toast is-${toast.tone}`} role="alert"><span>{toast.text}</span><button onClick={() => setToast(null)} aria-label="Đóng thông báo">×</button></div>}
 
       <RetrievalPlaygroundModal

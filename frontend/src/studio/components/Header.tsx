@@ -3,6 +3,8 @@ import { Link } from 'react-router-dom';
 import { SpellCheck, Users, X, UserCheck, MessagesSquare, FlaskConical, Database, Trash2, ClipboardCheck, GitCompareArrows, BarChart3, EyeOff, Search, Sparkles, AlertCircle } from 'lucide-react';
 import { HealthResponse, ExecutionMode, NavigationTab, User } from '../types';
 import { OrgNotification, OrgTerms } from '../services/api';
+import { Lock, LockOpen, MailPlus, Share2, UserPlus } from 'lucide-react';
+import type { Notice } from './ux/NoticeCards';
 import { Archive, Building2, Library, Wrench } from 'lucide-react';
 import { RESEARCH_EVENT, researchMode } from '../utils/researchMode';
 import '../styles/org.css';
@@ -57,7 +59,30 @@ export function orgNoteText(n: OrgNotification, t: OrgTerms): string {
     case 'request_submitted': return `${p.user} gửi đơn "${p.title}" chờ bạn duyệt (${p.space_name})`;
     case 'request_decided': return `Đơn "${p.title}" đã được ${p.decision === 'APPROVED' ? 'duyệt' : 'từ chối'} bởi ${p.by} (${p.space_name})`;
     case 'source_access_granted': return `Bạn giờ xem được "${p.source_name}": ${p.by} đổi sang ${level(p)}`;
+    case 'source_access_revoked': return p.reason === 'share' ? `${p.by} ngừng chia sẻ "${p.source_name}" với bạn (${p.space_name})`
+      : `Bạn không còn xem được "${p.source_name}": ${p.by} ${p.reason === 'level' ? 'đổi mức mật' : `chuyển sang ${t.unit} khác`} (${p.space_name})`;
     default: return 'Thông báo từ tổ chức';
+  }
+}
+/** Nội dung thẻ nổi: ai làm gì, tách riêng tên tệp để dễ đọc lướt. Loại không có ở đây thì dùng nguyên câu của chuông. */
+export function orgNotice(n: OrgNotification, t: OrgTerms): Omit<Notice, 'id' | 'actions'> {
+  const p = n.payload || {};
+  const lv = (l?: string) => (l && (t.level as Record<string, string>)[l]) || '';
+  const base = { avatar: n.avatar, file: p.source_name as string | undefined };
+  switch (n.kind) {
+    case 'invite': return { ...base, who: p.inviter, text: `mời bạn vào ${p.space_name}`, note: `Vai trò của bạn: ${lv(p.level)}`, Icon: MailPlus };
+    case 'join_request': return { ...base, who: p.user, text: `xin vào ${p.space_name}`, note: 'Duyệt ở trang Tổ chức', Icon: UserPlus };
+    case 'invite_accepted': return { ...base, who: p.user, text: `đã tham gia ${p.space_name}`, Icon: UserCheck };
+    case 'invite_declined': return { ...base, who: p.user, text: `từ chối lời mời vào ${p.space_name}`, Icon: X, quiet: true };
+    case 'source_shared': return { ...base, who: p.by, text: 'chia sẻ một tài liệu với bạn', Icon: Share2 };
+    case 'source_published': return { ...base, who: p.by, text: `tải tài liệu mới lên ${p.space_name}`, Icon: Upload };
+    case 'source_access_granted': return { ...base, who: p.by, text: 'mở quyền xem tài liệu cho bạn', Icon: LockOpen };
+    case 'source_access_revoked': return { ...base, who: p.by, quiet: true, Icon: Lock,
+      text: p.reason === 'share' ? 'ngừng chia sẻ một tài liệu với bạn' : `${p.reason === 'level' ? 'đổi mức mật' : `chuyển tài liệu sang ${t.unit} khác`}, bạn không còn xem được tài liệu này` };
+    case 'request_submitted': return { ...base, who: p.user, text: 'gửi đơn chờ bạn duyệt', note: p.title, Icon: ClipboardCheck };
+    case 'request_decided': return { ...base, who: p.by, text: p.decision === 'APPROVED' ? 'đã duyệt đơn của bạn' : 'từ chối đơn của bạn', note: p.title, Icon: ClipboardCheck };
+    case 'member_removed': case 'space_deleted': return { text: orgNoteText(n, t), Icon: Building2, quiet: true };
+    default: return { text: orgNoteText(n, t), Icon: Building2 };
   }
 }
 // Đóng menu khi bấm ra ngoài hoặc nhấn Esc.

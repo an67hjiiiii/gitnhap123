@@ -321,9 +321,16 @@ def build_router(*, current_user: Callable[[Request], dict], session_factory: Ca
         if not fresh:
             return
         dep = db.get(OrgDepartmentRecord, row.department_id) if row.department_id else None
-        _notify(db, sorted(fresh), row.space_id, kind, {
+        _notify(db, sorted(fresh), row.space_id, kind, {"actor_id": actor_uid,
             "space_name": _space_name(db, row.space_id), "source_name": row.source_name, "by": _user_label(db, actor_uid),
             "classification": row.classification, "department": dep.name if dep else None})
+
+    def _notify_lost_viewers(db, row: KnowledgeSourceRecord, before: set[str], actor_uid: str, reason: str) -> None:
+        """Báo cho người VỪA mất quyền xem, để tài liệu biến mất khỏi màn hình mà họ hiểu vì sao. Không nói mức mật mới."""
+        db.flush()
+        _notify(db, sorted(before - _viewers(db, row) - {actor_uid}), row.space_id, "source_access_revoked", {
+            "actor_id": actor_uid, "by": _user_label(db, actor_uid), "reason": reason,
+            "space_name": _space_name(db, row.space_id), "source_name": row.source_name})
 
     def _space_source(db, space_id: str, source_id: str, user_id: str) -> KnowledgeSourceRecord:
         """Tài liệu của không gian mà người hỏi được xem; không xem được thì như không tồn tại (404)."""
@@ -660,7 +667,7 @@ def build_router(*, current_user: Callable[[Request], dict], session_factory: Ca
                                        department_id=department_id, level=body.level, created_by=uid,
                                        expires_at=_now() + timedelta(days=body.expires_days)))
                 _notify(db, [invitee.user_id], space_id, "invite",
-                        {"invite_id": invite_id, "space_name": _space_name(db, space_id),
+                        {"actor_id": uid, "invite_id": invite_id, "space_name": _space_name(db, space_id),
                          "inviter": _user_label(db, uid), "level": body.level, "department_id": department_id})
                 _commit(db)
                 return {"invite_id": invite_id, "kind": "USER"}
@@ -748,7 +755,7 @@ def build_router(*, current_user: Callable[[Request], dict], session_factory: Ca
                                        department_id=row.department_id, status="ACTIVE"))
             if row.created_by:
                 _notify(db, [row.created_by], space_id, {"accept": "invite_accepted", "decline": "invite_declined"}[decision],
-                        {"space_name": _space_name(db, space_id), "user": _user_label(db, uid)})
+                        {"actor_id": uid, "space_name": _space_name(db, space_id), "user": _user_label(db, uid)})
             _commit(db)
         return {"invite_id": invite_id, "decision": decision, "space_id": space_id}
 
@@ -987,7 +994,7 @@ def build_router(*, current_user: Callable[[Request], dict], session_factory: Ca
         with _db() as db:
             actor = _actor(db, uid, space_id)
             row = _space_source(db, space_id, source_id, uid)
-            before = _viewers(db, row)
+            before, old_class = _viewers(db, row), row.classification
             if body.department_id is not None and body.department_id != row.department_id:
                 if not actor.executive:
                     raise HTTPException(403, "Bạn không có quyền chuyển tài liệu sang đơn vị khác.")
@@ -1003,6 +1010,7 @@ def build_router(*, current_user: Callable[[Request], dict], session_factory: Ca
                 row.classification = body.classification
             try:
                 _notify_new_viewers(db, row, before, uid, "source_access_granted")
+                _notify_lost_viewers(db, row, before, uid, "level" if row.classification != old_class else "unit")
             except IntegrityError as exc:  # mức mật cần phòng ban mà tài liệu chưa có: báo lỗi rõ thay vì 500
                 db.rollback()
                 raise HTTPException(409, "Mức này chỉ đặt được khi tài liệu thuộc một đơn vị: chọn đơn vị cho tài liệu trước.") from exc
@@ -1038,7 +1046,7 @@ def build_router(*, current_user: Callable[[Request], dict], session_factory: Ca
                 OrgMemberRecord.space_id == space_id, OrgMemberRecord.department_id == body.department_id,
                 OrgMemberRecord.status == "ACTIVE")))
             _notify(db, [r for r in recipients if r != uid], space_id, "source_shared",
-                    {"space_name": _space_name(db, space_id), "source_name": row.source_name, "by": _user_label(db, uid)})
+                    {"actor_id": uid, "space_name": _space_name(db, space_id), "source_name": row.source_name, "by": _user_label(db, uid)})
             _commit(db, "Tài liệu đã được chia sẻ cho đích này.")
         return {"share_id": share_id}
 
@@ -1063,7 +1071,9 @@ def build_router(*, current_user: Callable[[Request], dict], session_factory: Ca
                 raise HTTPException(404, "Không tìm thấy lượt chia sẻ.")
             if not (actor.executive or row.shared_by == uid or actor.manages(source.department_id)):
                 raise HTTPException(403, "Bạn không có quyền gỡ lượt chia sẻ này.")
+            before = _viewers(db, source)
             db.delete(row)
+            _notify_lost_viewers(db, source, before, uid, "share")
             _commit(db)
         return {"deleted": share_id}
 
@@ -1076,8 +1086,12 @@ def build_router(*, current_user: Callable[[Request], dict], session_factory: Ca
                 NotificationRecord.created_at.desc()).limit(max(1, min(limit, 200)))).all()
             unread = int(db.scalar(select(func.count()).select_from(NotificationRecord).where(
                 NotificationRecord.user_id == uid, NotificationRecord.read_at.is_(None))) or 0)
+            # ảnh người gửi chỉ kèm cho vài mục mới nhất chưa đọc (thẻ nổi cần); ảnh lưu dạng data URL nên không gửi cho cả danh sách
+            actors = {r.payload.get("actor_id") for r in rows[:8] if r.read_at is None} - {None}
+            faces = dict(db.execute(select(UserRecord.user_id, UserRecord.avatar).where(UserRecord.user_id.in_(actors))).all()) if actors else {}
             return {"unread": unread, "items": [
-                {"notification_id": r.notification_id, "kind": r.kind, "space_id": r.space_id, "payload": r.payload,
+                {"notification_id": r.notification_id, "kind": r.kind, "space_id": r.space_id,
+                 "payload": {k: v for k, v in r.payload.items() if k != "actor_id"}, "avatar": faces.get(r.payload.get("actor_id")),
                  "read": r.read_at is not None, "created_at": _iso(r.created_at)} for r in rows]}
 
     @router.post("/notifications/read")

@@ -1,7 +1,7 @@
 // Trang Thông báo (dựng lại 01/12): việc cần làm tách riêng, hoạt động lặp liền nhau gộp một dòng, lọc theo loại và theo ngày, phân trang.
 // Mở trang thì đánh dấu đã đọc ở máy chủ, nhưng dấu "Mới" vẫn giữ trong lần xem này để người dùng thấy cái mới.
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { AlertTriangle, Bell, Building2, Check, ChevronDown, ChevronLeft, ChevronRight, ClipboardCheck, FileText, FileWarning, MailPlus, RefreshCw, X } from 'lucide-react';
+import { AlertTriangle, Bell, Building2, Check, ChevronDown, ChevronLeft, ChevronRight, ClipboardCheck, FileText, FileWarning, Lock, MailPlus, RefreshCw, X } from 'lucide-react';
 import { NavigationTab, Workspace } from '../types';
 import { ActivityRow, answerInvite, getActivity, getNotifications, markNotificationsRead, myInvites, OrgNotification, orgTerms } from '../services/api';
 import { useLive } from '../services/live';
@@ -25,6 +25,7 @@ type Filter = 'all' | 'unread' | 'org' | 'activity' | 'bad';
 function orgKind(n: OrgNotification): Pick<Item, 'sub' | 'Icon' | 'go' | 'tone'> {
   if (n.kind === 'invite') return { sub: 'Lời mời', Icon: MailPlus, tone: 'violet' };
   if (n.kind === 'doc_watch') return n.payload?.conflicts ? { sub: 'Tài liệu', Icon: FileWarning, go: 'consistency', tone: 'orange' } : { sub: 'Tài liệu', Icon: FileText, go: 'library', tone: 'teal' };
+  if (n.kind === 'source_access_revoked') return { sub: 'Tài liệu', Icon: Lock, tone: 'pink' };
   if (/^source_|^drafts_/.test(n.kind)) return { sub: 'Tài liệu', Icon: FileText, go: 'library', tone: 'teal' };
   if (/^request_/.test(n.kind)) return { sub: 'Đơn từ', Icon: ClipboardCheck, go: 'tasks', tone: 'amber' };
   return { sub: 'Tổ chức', Icon: Building2, go: 'organization', tone: 'violet' };

@@ -262,6 +262,33 @@ def test_new_document_notifies_only_people_who_can_now_see_it(env):
     assert [p for p in ("an", "binh", "chi", "dung") if seen(p, "source_access_granted") == ["sap_nhap.txt"]] == ["binh", "chi", "dung"]
 
 
+def test_nguoi_vua_mat_quyen_xem_duoc_bao(env):
+    """Đợt 2 báo tức thì: thu hồi chia sẻ, nâng mức mật thì chỉ người thật sự mất quyền nhận lời báo, không lộ mức mật mới."""
+    factory, u = env
+    sp, kd, _ = _setup_company(factory, u)
+    with factory.begin() as s:
+        s.get(UserRecord, "an").avatar = "preset:x"
+    src = _upload(factory, "an", "luong.txt")
+    u["an"].post(f"/api/org/spaces/{sp}/sources/{src}/publish", json={"classification": "SECRET"})
+
+    def lost(who):
+        return [n for n in u[who].get("/api/org/notifications").json()["items"] if n["kind"] == "source_access_revoked"]
+
+    to_chi = u["an"].post(f"/api/org/spaces/{sp}/sources/{src}/shares", json={"user_id": "chi"}).json()["share_id"]
+    to_dep = u["an"].post(f"/api/org/spaces/{sp}/sources/{src}/shares", json={"department_id": kd}).json()["share_id"]
+    u["an"].delete(f"/api/org/spaces/{sp}/shares/{to_chi}")
+    assert lost("chi") == []  # vẫn xem được nhờ chia sẻ cho cả phòng
+    u["an"].delete(f"/api/org/spaces/{sp}/shares/{to_dep}")
+    note, = lost("chi")
+    assert note["payload"] == {"by": "An", "reason": "share", "space_name": "Công ty ABC", "source_name": "luong.txt"}
+    assert note["avatar"] == "preset:x" and len(lost("binh")) == 1 and lost("an") == []
+
+    u["an"].patch(f"/api/org/spaces/{sp}/sources/{src}", json={"classification": "COMPANY"})
+    assert len(lost("chi")) == 1
+    u["an"].patch(f"/api/org/spaces/{sp}/sources/{src}", json={"classification": "SECRET"})
+    assert [n["payload"]["reason"] for n in lost("chi")] == ["level", "share"] and "SECRET" not in str(lost("chi"))
+
+
 def test_preset_only_renames_never_changes_access(env):
     """Đợt A đa lĩnh vực: mẫu tổ chức và tên tự đặt chỉ là nhãn; quyền xem phải y hệt doanh nghiệp."""
     factory, u = env

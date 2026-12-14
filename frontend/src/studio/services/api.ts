@@ -1005,7 +1005,7 @@ export interface OrgInvite { invite_id: string; kind: 'USER' | 'LINK' | 'CODE'; 
 export interface MyInvite extends OrgNaming { invite_id: string; space_id: string; space_name: string; inviter: string; level: MemberLevel; department_id: string | null; expires_at: string | null }
 export interface OrgSource { source_id: string; source_name: string; status: string; chunk_count: number; classification: Classification; department_id: string | null; owner: string; mine: boolean; can_delete: boolean; created_at: string | null; doc_type?: string | null }
 export interface OrgShare { share_id: string; user_id: string | null; user: string | null; department_id: string | null; shared_by: string }
-export interface OrgNotification { notification_id: string; kind: string; space_id: string | null; payload: Record<string, any>; read: boolean; created_at: string }
+export interface OrgNotification { notification_id: string; kind: string; space_id: string | null; payload: Record<string, any>; read: boolean; created_at: string; avatar?: string | null }
 
 const enc = encodeURIComponent;
 const send = <T>(method: string, path: string, body?: unknown) => call<T>(path, { method, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });

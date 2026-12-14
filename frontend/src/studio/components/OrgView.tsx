@@ -590,6 +590,10 @@ function PendingRow({ member, space, busy, onApprove, onReject }: {
   </li>;
 }
 
+function FreshNote({ text, onUse }: { text: string; onUse: () => void }) {
+  return <span className="og-fresh" role="status"><span>{text}</span><button type="button" onClick={onUse}>Dùng bản mới</button></span>;
+}
+
 function MemberRow({ m, space, depName, busy, ownerCount, onSave, onRemove }: {
   m: OrgDetail['members'][number]; space: OrgDetail; depName: Record<string, string>; busy: boolean; ownerCount: number;
   onSave: (body: { level: MemberLevel; department_id: string | null; is_owner: boolean }) => void; onRemove: () => void;
@@ -601,12 +605,16 @@ function MemberRow({ m, space, depName, busy, ownerCount, onSave, onRemove }: {
   const [level, setLevel] = useState<MemberLevel>(m.level);
   const [dep, setDep] = useState<string | null>(m.department_id);
   const [owner, setOwner] = useState(m.is_owner);
+  // đang sửa mà người khác vừa đổi đúng người này: giữ phần đang sửa, chỉ báo để người dùng tự chọn
+  const now = `${m.level}|${m.department_id}|${m.is_owner}`;
+  const [since, setSince] = useState(now);
+  const start = () => { setLevel(m.level); setDep(m.department_id); setOwner(m.is_owner); setSince(now); setEditing(true); };
   const only = onlyUnit(space);
   const unit = level === 'EXECUTIVE' ? dep : dep ?? only;
   const canRemove = exec ? !(m.is_owner && (!me.is_owner || ownerCount <= 1))
     : me.level === 'MANAGER' && m.level === 'STAFF' && m.department_id === me.department_id;
   const actions = [
-    ...(exec ? [{ label: `Đổi cấp bậc, ${t.unit}`, Icon: ShieldCheck, onClick: () => { setLevel(m.level); setDep(m.department_id); setOwner(m.is_owner); setEditing(true); } }] : []),
+    ...(exec ? [{ label: `Đổi cấp bậc, ${t.unit}`, Icon: ShieldCheck, onClick: start }] : []),
     ...(canRemove ? [{ label: `Gỡ khỏi ${t.org}`, Icon: Trash2, onClick: onRemove, danger: true }] : []),
   ];
   return <tr className={editing ? 'is-editing' : ''}>
@@ -616,7 +624,8 @@ function MemberRow({ m, space, depName, busy, ownerCount, onSave, onRemove }: {
     <td>{editing
       ? <span className="og-inline"><select value={level} onChange={e => { const l = e.target.value as MemberLevel; setLevel(l); if (l !== 'EXECUTIVE') setOwner(false); }} aria-label="Cấp bậc">
           {LEVELS.map(l => <option key={l} value={l}>{t.level[l]}</option>)}</select>
-          {me.is_owner && level === 'EXECUTIVE' && <label className="og-check"><input type="checkbox" checked={owner} onChange={e => setOwner(e.target.checked)} />Chủ</label>}</span>
+          {me.is_owner && level === 'EXECUTIVE' && <label className="og-check"><input type="checkbox" checked={owner} onChange={e => setOwner(e.target.checked)} />Chủ</label>}
+          {since !== now && <FreshNote text={`Người khác vừa đổi thành ${t.level[m.level]}${!only && m.department_id ? `, ${depName[m.department_id]}` : ''}`} onUse={start} />}</span>
       : <span className={`og-level is-${m.level.toLowerCase()}`}>{t.level[m.level]}{m.is_owner ? ' · Chủ' : ''}</span>}</td>
     <td className="ua-acts">{editing ? <>
         <button className="btn btn-dark is-sm" disabled={busy || (level !== 'EXECUTIVE' && !unit)} onClick={() => { onSave({ level, department_id: unit, is_owner: owner }); setEditing(false); }}><Check size={14} />Lưu</button>
@@ -753,11 +762,15 @@ function NamingPanel({ space, busy, shakeKey, onDirtyChange, onSave }: {
   const [preset, setPreset] = useState<OrgPreset>(start);
   const [labels, setLabels] = useState<OrgLabels>(space.labels ?? {});
   const t = orgTerms({ preset, labels: preset === 'custom' ? labels : null, departments: space.departments });
-  const initialLabels = space.labels ?? {};
-  const labelChanges = preset === 'custom'
-    ? LABEL_FIELDS.filter(([k]) => (labels[k] ?? '').trim() !== (initialLabels[k] ?? '').trim()).length
-    : 0;
-  const dirtyCount = (preset !== start ? 1 : 0) + labelChanges;
+  // base = bản máy chủ lúc bắt đầu sửa. Chưa sửa gì thì theo bản mới; đang sửa dở thì giữ nguyên và báo có bản mới.
+  const [base, setBase] = useState<{ preset: OrgPreset; labels: OrgLabels }>({ preset: start, labels: space.labels ?? {} });
+  const changes = (from: { preset: OrgPreset; labels: OrgLabels }, p = preset, l = labels) => (p !== from.preset ? 1 : 0)
+    + (p === 'custom' ? LABEL_FIELDS.filter(([k]) => (l[k] ?? '').trim() !== (from.labels[k] ?? '').trim()).length : 0);
+  const server = { preset: start, labels: space.labels ?? {} };
+  const serverMoved = changes(base, server.preset, server.labels) > 0;
+  const dirtyCount = changes(base);
+  const useServer = () => { setPreset(server.preset); setLabels(server.labels); setBase(server); };
+  useEffect(() => { if (serverMoved && (dirtyCount === 0 || changes(server) === 0)) useServer(); }, [space.preset, space.labels]);
 
   useEffect(() => {
     onDirtyChange?.(dirtyCount > 0);
@@ -771,8 +784,9 @@ function NamingPanel({ space, busy, shakeKey, onDirtyChange, onSave }: {
       shakeKey={shakeKey}
       saveLabel="Lưu cách gọi"
       onSave={() => onSave({ preset, labels: preset === 'custom' ? labels : null })}
-      onDiscard={() => { setPreset(start); setLabels(space.labels ?? {}); }}
+      onDiscard={useServer}
     />
+    {serverMoved && dirtyCount > 0 && <FreshNote text="Người khác vừa đổi cách gọi. Lưu bây giờ sẽ thay bản của họ." onUse={useServer} />}
     <form onSubmit={e => { e.preventDefault(); void onSave({ preset, labels: preset === 'custom' ? labels : null }); }}>
       <NamingFields preset={preset} labels={labels} onPreset={setPreset} onLabels={setLabels} disabled={busy} />
       <p className="is-muted og-small">Các cấp: {t.EXECUTIVE} · {t.MANAGER} · {t.STAFF}. Phạm vi tài liệu: "{t.cls.COMPANY}"{t.single ? '' : `, "${t.cls.DEPARTMENT}"`}. Đổi cách gọi không làm thay đổi quyền xem tài liệu của ai.</p>

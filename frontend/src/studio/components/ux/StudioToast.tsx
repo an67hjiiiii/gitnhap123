@@ -11,7 +11,6 @@ export interface ToastInput {
   title: string;
   detail?: string;
   durationMs?: number;
-  actions?: { label: string; onClick: () => void }[];
 }
 
 interface ToastItem extends ToastInput {
@@ -215,7 +214,6 @@ export const StudioToastStack: React.FC = () => {
             <span className="ux-toast-tx">
               <b>{t.title}</b>
               {t.detail && <small title={t.detail}>{t.detail}</small>}
-              {t.actions && <span className="ux-toast-acts">{t.actions.map(a => <button key={a.label} type="button" onClick={() => { studioToast.dismiss(t.id); a.onClick(); }}>{a.label}</button>)}</span>}
             </span>
             <button
               type="button"
