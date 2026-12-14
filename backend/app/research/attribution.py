@@ -63,7 +63,7 @@ _ASIDE = re.compile(r"\s*\((?:xem |theo )?(?:các )?(?:slide|trang|page)s?\b[^)]
 # "(citations: [a], [b]." mô hình tự ghi, có khi thiếu dấu đóng ngoặc: gỡ mã còn "(citations:,."
 _CITE_ASIDE = re.compile(r"\s*[(\[]\s*citations?(?: ids?)?\s*:[\s,;]*(?:\[?src_[0-9a-f]+_c\d+\]?[\s,;]*)*[)\]]?", re.I)
 # bảng "Tên tài liệu | Citation ID | Mục đích" mô hình tự thêm ở cuối: trùng với ô Nguồn tham chiếu của giao diện
-_SOURCE_TABLE = re.compile(r"(?:\n\s*-{3,}\s*)?\n\s*\|[^\n]*\b(?:citation|chunk)[ _]?ids?\b[^\n]*\|(?:\s*\n\s*\|[^\n]*\|)+", re.I)
+_SOURCE_TABLE = re.compile(r"(?:\n\s*-{3,}\s*)?\n\s*\|(?:[^\n]*\b(?:citation|chunk)[ _]?ids?\b[^\n]*|\s*(?:tên )?tài liệu\s*\|\s*(?:trích dẫn|nguồn)\s*)\|[ \t]*(?:\s*\n\s*\|[^\n]*\|)+", re.I)
 _IDS_IN_PAREN = re.compile(r"\(([^()\n]{2,80}?)((?:[\s,;]*\[?\bsrc_[0-9a-f]+_c\d+\b\]?)+)\s*\)")
 # "*Chú thích: … OQ_02." mất dấu * đóng: giao diện in nguyên dấu *
 _LONE_STAR = re.compile(r"(?m)^(\s*)\*(?=[^\s*][^*\n]*$)")

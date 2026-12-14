@@ -256,6 +256,8 @@ def test_model_made_citation_table_is_removed():
     from app.research.attribution import _SOURCE_TABLE
     text = "Tổng 5.180.000 đ.\n\n---\n| Tên tài liệu | Citation ID | Mục đích |\n|---|---|---|\n| Bảng giá | [src_aa_c0002] | Tính tiền |\n\nGhi chú"
     assert _SOURCE_TABLE.sub("", text) == "Tổng 5.180.000 đ.\n\nGhi chú"
+    two = "Xong.\n\n---\n| Tên tài liệu | Trích dẫn | \n|---|---|\n| Báo giá nháp | [src_aa_c0002], [src_aa_c0003] |\n\nGhi chú"
+    assert _SOURCE_TABLE.sub("", two) == "Xong.\n\nGhi chú"
     keep = "Bảng:\n| Tên hàng | Số lượng |\n|---|---|\n| Giấy | 30 |"
     assert _SOURCE_TABLE.sub("", keep) == keep
 
