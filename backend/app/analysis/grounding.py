@@ -134,6 +134,16 @@ def _line_with(name: str, value: int, chunks: list[SourceChunk], *, skip: str | 
     return best[1:] if best else None
 
 
+def _pair_for(name: str, amount: int, chunks: list[SourceChunk]) -> tuple[int, int] | None:
+    """Số lượng và đơn giá của món này ở hai tài liệu khác nhau, nhân ra đúng thành tiền (bảng gọn chỉ ghi "Dòng hàng | Thành tiền")."""
+    want, vals = set(_content_tokens(name)), []
+    for c in chunks:
+        for line in (c.text or "").splitlines():
+            if "|" in line and len(want & set(_content_tokens(line))) / max(1, len(want)) >= .6:
+                vals += [(v, c.chunk_id) for cell in _cells(line) if (v := _value(re.sub(r"(?i)[^\d.,\s]+", " ", cell)))]
+    return next(((q, p) for p, pc in vals for q, qc in vals if qc != pc and 1 < q < p and q * p == amount), None)
+
+
 def _table_rows(rows: list[list[str]], chunks: list[SourceChunk], computed: set[str]) -> list[dict]:
     head = [_fold(c.replace("*", "")) for c in rows[0]]
     col = lambda *keys: next((i for i, h in enumerate(head) if any(k in h for k in keys)), None)  # noqa: E731
@@ -145,13 +155,15 @@ def _table_rows(rows: list[list[str]], chunks: list[SourceChunk], computed: set[
     for cells in rows[1:]:
         cells = [_CHUNK_REF.sub("", c).replace("*", "").strip() for c in cells]
         text = " · ".join(c for c in cells if c and c != "-")
-        if len(cells) != len(head) or None in (name_i, qty_i, price_i, sum_i):
+        # 15/12: mô hình có lúc bỏ cột số lượng, đơn giá: vẫn tính lại được nếu tài liệu có đủ hai số đó
+        compact = len(cells) == len(head) and sum_i is not None and None in (qty_i, price_i)
+        if len(cells) != len(head) or (None in (qty_i, price_i, sum_i) and not compact):
             # bảng không phải bảng tính tiền: mỗi dòng là một ý so theo chữ
             if len(_content_tokens(text)) >= 3:
                 out.append(ground_sentence(text, chunks, computed))
             continue
         amount = _value(cells[sum_i])
-        if amounts and not _value(cells[qty_i]) and amount is not None and any("tong" in _fold(c) for c in cells):
+        if amounts and not (qty_i is not None and _value(cells[qty_i])) and amount is not None and any("tong" in _fold(c) for c in cells):
             total, calc = sum(amounts), " + ".join(map(_vnd, amounts))
             if total == amount:
                 computed.add(str(amount))
@@ -160,7 +172,14 @@ def _table_rows(rows: list[list[str]], chunks: list[SourceChunk], computed: set[
                 out.append(_row(text, "unsupported", 0.0, kind="calc", calc=f"{calc} = {_vnd(total)}", missing=[_vnd(amount)],
                                 note=f"Cộng lại được {_vnd(total)}, câu trả lời ghi {_vnd(amount)}"))
             continue
-        qty, price = _value(re.sub(r"(?i)[^\d.,\s]+", " ", cells[qty_i])), _value(cells[price_i])
+        if compact:
+            if not (pair := _pair_for(cells[name_i], amount, chunks) if amount else None):
+                if len(_content_tokens(text)) >= 3:
+                    out.append(ground_sentence(text, chunks, computed))
+                continue
+            qty, price = pair
+        else:
+            qty, price = _value(re.sub(r"(?i)[^\d.,\s]+", " ", cells[qty_i])), _value(cells[price_i])
         if None in (qty, price, amount):
             out.append(_row(text, "unsupported", 0.0, kind="calc", note="Dòng chưa đủ số lượng, đơn giá và thành tiền để tính lại"))
             continue

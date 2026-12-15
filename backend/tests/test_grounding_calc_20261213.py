@@ -93,3 +93,15 @@ def test_first_column_name_total_outside_table_and_quoted_semicolon():
 def test_quoted_table_cell_stays_in_one_piece():
     from app.analysis.grounding import _sentences
     assert _sentences("Câu hỏi: 'Có đủ hàng không? | Vận hành'. Câu sau.") == ["Câu hỏi: 'Có đủ hàng không? | Vận hành'.", "Câu sau."]
+
+
+def test_bang_gon_chi_co_thanh_tien_van_tinh_lai_duoc():
+    """15/12 (diễn tập câu 4): bảng "Dòng hàng | Thành tiền" bị ghi "số không thấy trong nguồn" dù 30 × 69.000 đúng."""
+    from app.analysis.grounding import ground_answer
+    from app.core.types import SourceChunk
+    ch = [SourceChunk("src_c2_c0003", "src_c2", "OQ_02.docx", "G01 | Giấy Double A A4 70gsm, 500 tờ | Ram | 69.000\nB01 | Bút bi xanh, 20 cây | Hộp | 84.000", 3),
+          SourceChunk("src_ds_c0001", "src_ds", "Danh_sach_Hoa_Mai.txt", "Tên hàng | Số lượng\nGiấy Double A A4 70gsm | 30 ram\nBút bi xanh, hộp 20 cây | 20 hộp", 1)]
+    ans = "| Dòng hàng | Thành tiền (đ) |\n|---|---|\n| Giấy Double A A4 70gsm | 2.070.000 |\n| Bút bi xanh | 1.680.000 |\n| Tổng tiền hàng | 3.750.000 |"
+    assert [r["level"] for r in ground_answer(ans, ch)["sentences"]] == ["supported"] * 3
+    bad = ground_answer(ans.replace("1.680.000", "1.700.000").replace("3.750.000", "3.770.000"), ch)["sentences"]
+    assert [r["level"] for r in bad][1:] != ["supported", "supported"]  # số sai vẫn không được nhận
