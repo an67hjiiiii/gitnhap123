@@ -8,6 +8,7 @@ $defaults = [ordered]@{
   PROVIDER = 'ollama'; LOCAL_LLM_MODEL = 'qwen3:4b'; IMPLEMENTATION_PROFILE = 'm2'; PRODUCT_CONDITION = 'C'
   MAX_OUTPUT_TOKENS = '700'; TASK_PLAN_MAX_OUTPUT_TOKENS = '1400'
   VECTOR_BACKEND = 'qdrant'; VECTOR_INDEX_BACKEND = 'qdrant'; VECTOR_INDEX_PATH = (Join-Path $root 'data/qdrant/v2')
+  SOURCE_FILES_DIR = (Join-Path $root 'data/files')  # tệp gốc để xem trang; không có dòng này thì máy chủ suy ra data/qdrant/files từ chỉ mục v2 và không thấy tệp cũ
   CONTEXT_POLICY = 'adaptive_qwen'; EMBEDDING_BACKEND = 'ollama'; VECTOR_COLLECTION = 'domain_nomic_v2'; EMBEDDING_NOMIC_PREFIX = '1'
   RUN_WALL_TIMEOUT_S = '420'  # laptop nóng bị hạ xung, lượt Điều phối có thể quá 240 giây
 }
