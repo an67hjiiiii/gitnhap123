@@ -169,6 +169,9 @@ def _words(text: str) -> list[str]:
     return [w for w in _plain(text).split() if w not in _STOP and not w.isdigit()]
 
 
+_UNIT_DEF = re.compile(r"^\W*1\s+[^\d=]{1,20}=\s*\d")
+
+
 def lexical_match(sentence: str, chunks: list[SourceChunk], extra_allowed: set[str] | None = None) -> str | None:
     """Đoạn chứa gần đủ từ và đủ mọi con số của câu (tất định, không gọi mô hình).
     Vì sao: mô hình 4B hay trả rỗng cho câu chép gần nguyên văn ("Nam: đủ 62 tuổi vào năm 2028") nên câu đúng bị ghi "Chưa thấy nguồn"."""
@@ -177,6 +180,8 @@ def lexical_match(sentence: str, chunks: list[SourceChunk], extra_allowed: set[s
     if len(words) < 3:
         return None
     need = {re.sub(r"[.,]", "", n) for n in _numbers(core)}
+    if _UNIT_DEF.match(core):  # 15/12: "1 ram = 500 tờ (G01)": số 1 của phép quy đổi tài liệu không viết ra ("500 tờ | Ram")
+        need.discard("1")
     allowed = {re.sub(r"[.,]", "", n) for n in (extra_allowed or ())}
     best, best_cov, best_line = None, 0.0, 0
     for c in chunks:

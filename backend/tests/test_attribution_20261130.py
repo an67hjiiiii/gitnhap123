@@ -291,3 +291,12 @@ def test_cau_nhac_lai_loi_nguoi_hoi_hoac_anh_khong_bi_ghi_chua_thay_nguon():
     out = asyncio.run(at.attach_sources(Provider([[], [], [1], []]), ans, ch, RunMetrics(), "vi", given=q))
     assert out["unsourced"] == ["Công ty được miễn thuế 12 tháng."]
     assert "given" not in out["citations"]
+
+
+def test_dong_quy_doi_don_vi_dung_bang_gia_khong_bi_gan_co():
+    """15/12 (câu 3 demo): "1 ram = 500 tờ (G01)" đúng bảng giá nhưng bị ghi "Chưa thấy nguồn" vì tài liệu không viết số 1."""
+    ch = [SourceChunk("src_cc_c0003", "src_cc", "OQ_02.docx", "G01 | Giấy Double A A4 70gsm, 500 tờ | Ram | 69.000\n"
+                      "B01 | Bút bi xanh, 20 cây | Hộp | 84.000\nK03 | Ghim bấm số 10, 1.000 ghim | Hộp | 6.000", 3)]
+    ans = "Giấy G01 giá 69.000 đồng một ram.\n\n- 1 ram = 500 tờ (G01)\n- 1 hộp = 20 cây (B01)\n- 1 hộp = 1.000 ghim (K03)\n- 1 hộp = 50 ghim (K03)"
+    out = asyncio.run(at.attach_sources(Provider([[1], [], [], [], []]), ans, ch, RunMetrics(), "vi"))
+    assert out["unsourced"] == ["1 hộp = 50 ghim (K03)"]  # quy đổi sai số vẫn bị nêu
