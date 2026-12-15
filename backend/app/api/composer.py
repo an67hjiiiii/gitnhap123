@@ -19,11 +19,13 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field, StringConstraints
 
 from app.analysis import composer as composer_core
+from app.analysis import composer_personal as personal
+from app.analysis.composer_personal import PERSONAL_TEMPLATES
 from app.core.secret_audit import log_secret_access
 from app.providers.factory import get_provider
 
 TemplateId = Literal["briefing", "announcement", "comparison", "plan", "report", "compliance", "custom",
-                     "official_letter", "decision", "minutes", "email", "application", "proposal", "progress", "guide", "faq", "lesson"]
+                     "official_letter", "decision", "minutes", "email", "application", "petition", "proposal", "progress", "guide", "faq", "lesson"]
 LengthId = Literal["short", "standard", "long"]
 Details = dict[Annotated[str, StringConstraints(max_length=32)], Annotated[str, StringConstraints(max_length=300)]]
 ToneId = Literal["formal", "concise", "technical"]
@@ -31,16 +33,18 @@ RewriteMode = Literal["shorten", "expand", "table", "formal", "simple", "fix", "
 
 
 class OutlineRequest(BaseModel):
-    source_ids: list[str] = Field(min_length=1, max_length=40)
+    source_ids: list[str] = Field(default_factory=list, max_length=40)
     template_id: TemplateId = "briefing"
     instruction: str = Field(default="", max_length=2000)
     length: LengthId = "standard"
-    details: Details = Field(default_factory=dict, max_length=8)
+    details: Details = Field(default_factory=dict, max_length=12)
 
 
 class PickRequest(BaseModel):
     instruction: str = Field(default="", max_length=2000)
     template_id: TemplateId = "briefing"
+    # 15/12 (kiểm toán QA-12): chỉ chọn trong tài liệu đang hiện ở kho người dùng đang mở; None = mọi tài liệu được xem (như cũ)
+    source_ids: list[str] | None = Field(default=None, max_length=2000)
 
 
 class SectionSpec(BaseModel):
@@ -55,10 +59,10 @@ class GenerateRequest(BaseModel):
     template_id: TemplateId = "briefing"
     tone: ToneId = "formal"
     instruction: str = Field(default="", max_length=2000)
-    source_ids: list[str] = Field(min_length=1, max_length=40)
+    source_ids: list[str] = Field(default_factory=list, max_length=40)
     sections: list[SectionSpec] = Field(default_factory=list, max_length=10)
     length: LengthId = "standard"
-    details: Details = Field(default_factory=dict, max_length=8)
+    details: Details = Field(default_factory=dict, max_length=12)
 
 
 class RewriteSectionRequest(BaseModel):
@@ -70,7 +74,10 @@ class RewriteSectionRequest(BaseModel):
     custom_instruction: str = Field(default="", max_length=1500)
     tone: ToneId = "formal"
     agent_id: str | None = Field(default="auto", max_length=32)
-    source_ids: list[str] = Field(min_length=1, max_length=40)
+    source_ids: list[str] = Field(default_factory=list, max_length=40)
+    template_id: TemplateId = "custom"
+    instruction: str = Field(default="", max_length=2000)
+    details: Details = Field(default_factory=dict, max_length=12)
 
 
 class AddSectionRequest(BaseModel):
@@ -81,19 +88,21 @@ class AddSectionRequest(BaseModel):
     section_title: str = Field(min_length=1, max_length=200)
     section_guidance: str = Field(default="", max_length=800)
     agent_id: str | None = Field(default="auto", max_length=32)
-    source_ids: list[str] = Field(min_length=1, max_length=40)
+    source_ids: list[str] = Field(default_factory=list, max_length=40)
     existing_titles: list[str] = Field(default_factory=list, max_length=15)
+    existing_text: str = Field(default="", max_length=20000)
     section_id: str | None = Field(default=None, max_length=40)
     length: LengthId = "standard"
-    details: Details = Field(default_factory=dict, max_length=8)
+    details: Details = Field(default_factory=dict, max_length=12)
 
 
 class CheckSectionRequest(BaseModel):
     section_title: str = Field(min_length=1, max_length=200)
     content: str = Field(min_length=1, max_length=20000)
     template_id: TemplateId = "briefing"
-    source_ids: list[str] = Field(min_length=1, max_length=40)
-    details: Details = Field(default_factory=dict, max_length=8)
+    instruction: str = Field(default="", max_length=2000)
+    source_ids: list[str] = Field(default_factory=list, max_length=40)
+    details: Details = Field(default_factory=dict, max_length=12)
 
 
 class RewriteTextRequest(BaseModel):
@@ -101,7 +110,11 @@ class RewriteTextRequest(BaseModel):
     context: str = Field(default="", max_length=20000)
     mode: Literal["shorten", "expand", "formal", "simple", "custom"] = "simple"
     custom_instruction: str = Field(default="", max_length=500)
-    source_ids: list[str] = Field(min_length=1, max_length=40)
+    source_ids: list[str] = Field(default_factory=list, max_length=40)
+
+
+def _said(body: Any) -> str:
+    return " ".join([body.instruction, *body.details.values()])
 
 
 def _ndjson(payload: dict[str, Any]) -> bytes:
@@ -115,10 +128,13 @@ def _embed_fn_of(pipeline: Any) -> Callable[[str], tuple[float, ...]] | None:
     return None
 
 
-def _validated_chunks(pipeline: Any, source_ids: list[str]) -> list[Any]:
+def _validated_chunks(pipeline: Any, source_ids: list[str], said: str | None = None) -> list[Any]:
+    """said: lời người dùng. Không chọn tài liệu thì vẫn viết được nếu người dùng đã nói rõ việc cần viết."""
     dedup_ids = list(dict.fromkeys(s.strip() for s in source_ids if s and s.strip()))
     if not dedup_ids:
-        raise HTTPException(400, "Vui lòng chọn ít nhất 1 tài liệu nguồn.")
+        if said is None or len(said.strip()) >= 12:
+            return []
+        raise HTTPException(400, "Hãy chọn tài liệu, hoặc ghi rõ việc cần viết để hệ thống viết theo lời bạn.")
     visible_ids = {str(s["source_id"]) for s in pipeline.source_store.list_sources()}
     denied = [sid for sid in dedup_ids if sid not in visible_ids]
     if denied:
@@ -142,6 +158,58 @@ def build_router(
         if source_ids:
             log_secret_access(session_factory(), str(user["user_id"]), source_ids, "ASK")
 
+    async def _personal_stream(user: dict, body: GenerateRequest, provider: Any, chunks: list[Any], title: str,
+                               sections: list[SectionSpec], template: dict[str, Any], started_all: float) -> AsyncIterator[bytes]:
+        """Thư, đơn: đọc hồ sơ và tài liệu bên nhận, điền thông tin, viết cả thư một lượt rồi kiểm từng câu."""
+        lang = personal.language_of(body.instruction)
+        yield _ndjson({"type": "outline_thinking", "message": "Đang đọc hồ sơ và tài liệu bên nhận để điền thông tin, đối chiếu yêu cầu…" if chunks
+                       else "Đang đọc yêu cầu của bạn để điền thông tin…"})
+        try:
+            plain = body.template_id not in PERSONAL_TEMPLATES
+            pre = {"details": body.details, "filled": [], "match": [], "notes": {}, "has_profile": False, "total_tokens": 0,
+                   "title": "" if body.title.strip() else await composer_core.suggest_title(provider, body.template_id, body.instruction, [])} if plain else \
+                await composer_core.prepare_personal(provider, template_id=body.template_id, instruction=body.instruction, chunks=chunks,
+                                                     details=body.details, lang=lang)
+            title = body.title.strip() or pre["title"]
+            specs = sections or ([] if plain else [SectionSpec(id=f"sec_{i + 1}", title=s["title"], guidance=s["guidance"], agent_id="hr")
+                                 for i, s in enumerate(personal.default_sections(template, body.instruction))])
+            if specs and not sections:
+                yield _ndjson({"type": "outline_ready", "title": title, "sections": [
+                    {"id": s.id, "title": s.title, "guidance": s.guidance, "agent_id": "hr"} for s in specs]})
+            yield _ndjson({"type": "details", "title": title, **{k: pre[k] for k in ("details", "filled", "match", "notes", "has_profile")}})
+            yield _ndjson({"type": "session_start", "title": title, "template_id": template["id"], "docx_kind": template["docx_kind"],
+                           "tone": body.tone, "total_sections": max(1, len(specs))})
+            yield _ndjson({"type": "section_thinking", "index": 0, "section_id": specs[0].id if specs else "sec_1", "title": specs[0].title if specs else title, **composer_core.agent_metadata("hr")})
+            rows = [{"id": s.id, "title": s.title, "guidance": s.guidance} for s in specs]
+            if not chunks and body.template_id == "application" and not sections:  # chưa có hồ sơ: ép đủ bốn đoạn thì mô hình bịa kinh nghiệm
+                plain, rows = True, []
+                body = body.model_copy(update={"details": {k: v for k, v in pre["details"].items() if k != "pronoun"}})
+            if lang == "en" and not chunks and not personal.no_vietnamese(body.instruction):
+                common = dict(template_id=body.template_id, tone_id=body.tone, instruction=body.instruction, sections=rows, details=pre["details"], length=body.length)
+                done, evidence = await (composer_core.write_then_translate(provider, composer_core.write_plain, **common) if plain else
+                                        composer_core.write_then_translate(provider, composer_core.write_personal, chunks=[], match=[], **common)), []
+            else:
+                done, evidence = (await composer_core.write_plain(provider, template_id=body.template_id, tone_id=body.tone, instruction=body.instruction, sections=rows,
+                                                                  details=body.details, length=body.length, lang=lang), []) if plain else await composer_core.write_personal(
+                    provider, template_id=body.template_id, tone_id=body.tone, instruction=body.instruction, chunks=chunks, sections=rows,
+                    details=pre["details"], match=pre["match"], length=body.length, lang=lang)
+        except Exception as exc:
+            yield _ndjson({"type": "section_error", "index": 0, "section_id": sections[0].id if sections else "sec_1", "title": title,
+                           "error": "Mô hình AI chưa phản hồi." if isinstance(exc, (httpx.HTTPError, OSError)) else "Mô hình không trả về nội dung. Bạn thử lại nhé."})
+            yield _ndjson({"type": "session_done", "completed_sections": 0, "total_sections": max(1, len(sections)), "grounded_complete": 0, "total_tokens": 0,
+                           "total_latency_ms": round((time.perf_counter() - started_all) * 1000)})
+            return
+        _audit_secret(user, {c.source_id for c in evidence})
+        if [s["section_id"] for s in done] != [s.id for s in specs]:  # có mục được bỏ vì không có gì để viết, hoặc bài tự chia mục
+            yield _ndjson({"type": "outline_ready", "title": title, "sections": [
+                {"id": s["section_id"], "title": s["title"], "guidance": s.get("guidance", ""), "agent_id": s["agent_id"]} for s in done]})
+        for i, section in enumerate(done):
+            yield _ndjson({"type": "section_done", "index": i, "section": section})
+        yield _ndjson({"type": "session_done", "completed_sections": sum(bool(s["content"]) for s in done), "total_sections": len(done),
+                       "grounded_complete": sum(s["status"] == "COMPLETE" for s in done),
+                       "total_tokens": sum(s["total_tokens"] for s in done) + pre["total_tokens"],
+                       "total_latency_ms": round((time.perf_counter() - started_all) * 1000)})
+
     @router.get("/templates")
     def list_templates(request: Request) -> dict[str, Any]:
         current_user(request)
@@ -160,6 +228,9 @@ def build_router(
         if len(body.instruction.strip()) < 6:
             return {"source_ids": []}
         chunks = list(pipeline.source_store.chunks(None))
+        if body.source_ids is not None:
+            shown = set(body.source_ids)
+            chunks = [c for c in chunks if c.source_id in shown]
         picked = composer_core.pick_sources(chunks, body.instruction)
         return {"source_ids": composer_core.drop_replaced(picked, chunks, body.instruction, body.template_id)}
 
@@ -167,8 +238,15 @@ def build_router(
     async def suggest_outline_endpoint(body: OutlineRequest, request: Request) -> dict[str, Any]:
         user = current_user(request)
         pipeline = owner_pipeline(user)
-        chunks = _validated_chunks(pipeline, body.source_ids)
+        chunks = _validated_chunks(pipeline, body.source_ids, _said(body))
         _audit_secret(user, {c.source_id for c in chunks})
+        if body.template_id in PERSONAL_TEMPLATES:  # thư, đơn có thể thức cố định: không để mô hình tự chia mục
+            template = composer_core.get_template(body.template_id)
+            agent = composer_core.agent_metadata("hr")
+            title = template["default_title"] if body.template_id == "application" else personal.petition_title(body.instruction)
+            return {"title": title, "template_id": template["id"], "docx_kind": template["docx_kind"], "latency_ms": 0, "total_tokens": 0,
+                    "sections": [{"id": f"sec_{i + 1}", **s, **{k: agent[k] for k in ("agent_id", "agent_name", "agent_title_vi")}}
+                                 for i, s in enumerate(personal.default_sections(template, body.instruction))]}
         try:
             return await composer_core.suggest_outline(
                 provider_factory(),
@@ -189,7 +267,7 @@ def build_router(
     async def generate_document_endpoint(body: GenerateRequest, request: Request) -> StreamingResponse:
         user = current_user(request)
         pipeline = owner_pipeline(user)
-        chunks = _validated_chunks(pipeline, body.source_ids)
+        chunks = _validated_chunks(pipeline, body.source_ids, _said(body))
         dedup_source_ids = list(dict.fromkeys(body.source_ids))
         embed_fn = _embed_fn_of(pipeline)
         provider = provider_factory()
@@ -205,6 +283,11 @@ def build_router(
 
             active_title = body.title.strip() or template["default_title"]
             active_sections: list[SectionSpec] = list(body.sections)
+
+            if body.template_id in PERSONAL_TEMPLATES or not chunks:
+                async for event in _personal_stream(user, body, provider, chunks, active_title, active_sections, template, started_all):
+                    yield event
+                return
 
             # Chế độ 1 chạm: nếu người dùng bấm 'Soạn ngay' không nhập dàn ý trước,
             # Orchestrator tự đọc tài liệu nguồn lập tiêu đề + dàn ý + phân công 11 Agent rồi stream thẳng.
@@ -303,6 +386,9 @@ def build_router(
                     )
                     used_source_ids.update(c.source_id for c in evidence)
                     total_tokens += int(result.get("total_tokens", 0) or 0)
+                    if result.pop("repeated", False):  # thư: mục này chỉ nhắc lại mục trước thì bỏ hẳn, không in hai lần
+                        yield _ndjson({"type": "section_skipped", "index": idx, "section_id": sec.id})
+                        continue
                     completed += 1
                     if result.get("status") == "COMPLETE":
                         grounded_complete += 1
@@ -361,6 +447,9 @@ def build_router(
                 all_chunks=chunks,
                 source_ids=list(dict.fromkeys(body.source_ids)),
                 embed=_embed_fn_of(pipeline),
+                template_id=body.template_id,
+                instruction=body.instruction,
+                details=body.details,
             )
             _audit_secret(user, {c.source_id for c in evidence})
             return result
@@ -380,6 +469,14 @@ def build_router(
         chunks = _validated_chunks(pipeline, body.source_ids)
         clean_title = composer_core._clean_section_title(body.section_title) or body.section_title.strip()
         try:
+            if body.template_id in PERSONAL_TEMPLATES:
+                (result,), evidence = await composer_core.write_personal(
+                    provider_factory(), template_id=body.template_id, tone_id=body.tone, instruction=body.instruction, chunks=chunks,
+                    sections=[{"id": body.section_id or f"sec_{uuid4().hex[:8]}", "title": clean_title, "guidance": body.section_guidance.strip()}],
+                    details=body.details, match=[], length=body.length, lang=personal.language_of(body.instruction),
+                    before=body.existing_text or "\n".join(body.existing_titles) or " ")
+                _audit_secret(user, {c.source_id for c in evidence})
+                return result
             result, evidence = await composer_core.draft_section(
                 provider_factory(),
                 pipeline,
@@ -417,7 +514,7 @@ def build_router(
             result, evidence = await composer_core.check_section(
                 provider_factory(), pipeline, section_title=body.section_title, content=body.content,
                 template_id=body.template_id, details=body.details, all_chunks=chunks,
-                source_ids=list(dict.fromkeys(body.source_ids)),
+                source_ids=list(dict.fromkeys(body.source_ids)), instruction=body.instruction,
             )
         except (httpx.HTTPError, OSError, RuntimeError) as exc:
             raise HTTPException(503, "Không thể kết nối mô hình AI cục bộ (Ollama). Hãy kiểm tra Ollama đang chạy rồi thử lại.") from exc

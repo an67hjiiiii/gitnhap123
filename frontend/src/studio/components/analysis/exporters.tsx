@@ -47,10 +47,10 @@ th,td{border:1px solid #bfc5cc;padding:5px 8px;text-align:left;vertical-align:to
 hr{border:0;border-top:1px solid #d5dde6;margin:18px 0}h2,h3{break-after:avoid}tr,li{break-inside:avoid}`;
 
 /** Mở bản in trong cửa sổ mới; người dùng chọn "Lưu thành PDF" trong hộp thoại in. */
-export function printPdf(title: string, markdown: string) {
+export function printPdf(title: string, markdown: string, html = mdToHtml(markdown)) {
   const w = window.open('', '_blank', 'width=900,height=1100');
   if (!w) throw new Error('Trình duyệt đã chặn cửa sổ in. Hãy cho phép cửa sổ bật lên rồi thử lại.');
-  w.document.write(`<!doctype html><html lang="vi"><head><meta charset="utf-8"><title>${esc(title)}</title><style>${PRINT_CSS}</style></head><body>${mdToHtml(markdown)}</body></html>`);
+  w.document.write(`<!doctype html><html lang="vi"><head><meta charset="utf-8"><title>${esc(title)}</title><style>${PRINT_CSS}</style></head><body>${html}</body></html>`);
   w.document.close();
   w.focus();
   window.setTimeout(() => w.print(), 300);

@@ -24,7 +24,7 @@ from sqlalchemy import text
 
 from app.api.events import touch
 from app.storage import source_files
-from app.core.access import Source, can_delete, load_member
+from app.core.access import can_delete, load_member, source_from_row
 from app.core.secret_audit import log_secret_access
 from app.research.decomposer import detect_domains
 from app.research.registry import OFFICE_PACK, PACKS, use_pack
@@ -164,7 +164,7 @@ def build_router(
             if row is None:
                 raise HTTPException(404, "Không tìm thấy tài liệu.")
             member = None if row.space_id is None else load_member(db, uid, row.space_id)
-            source = Source(row.source_id, row.owner_user_id, row.space_id, row.department_id, row.classification)
+            source = source_from_row(db, row)
             owner = row.owner_user_id
         if not can_delete(uid, member, source):
             raise HTTPException(403, "Bạn không có quyền xóa tài liệu này.")

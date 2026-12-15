@@ -21,7 +21,7 @@ from sqlalchemy.exc import IntegrityError
 
 from app.api.events import touch
 from app.storage import source_files
-from app.storage.postgres.runtime import chunk_pages, page_fields
+from app.storage.postgres.runtime import chunk_pages, drop_derived, move_into_space, page_fields
 from app.core.access import (
     SETTABLE,
     can_decide_request,
@@ -34,11 +34,14 @@ from app.core.access import (
     can_invite,
     can_remove_member,
     can_share,
+    can_share_any,
     can_update_member,
     can_upload,
     can_view,
     load_member,
+    manages_source,
     require_active_member,
+    source_from_row,
     visible_source_ids,
 )
 from app.core.rate_limit import SlidingLimiter
@@ -295,9 +298,6 @@ def build_router(*, current_user: Callable[[Request], dict], session_factory: Ca
         row = db.get(UserRecord, user_id) if user_id else None
         return "" if row is None else (row.display_name or row.email or row.username or "")
 
-    def _source(row: KnowledgeSourceRecord) -> Source:
-        return Source(row.source_id, row.owner_user_id, row.space_id, row.department_id, row.classification)
-
     def _viewers(db, row: KnowledgeSourceRecord) -> set[str]:
         """Thành viên đang xem được tài liệu này (cùng luật can_view, tính cả chia sẻ trực tiếp)."""
         if row.space_id is None:
@@ -307,10 +307,10 @@ def build_router(*, current_user: Callable[[Request], dict], session_factory: Ca
         to_deps = {s.target_department_id for s in shares if s.target_department_id}
         members = db.scalars(select(OrgMemberRecord).where(
             OrgMemberRecord.space_id == row.space_id, OrgMemberRecord.status == "ACTIVE")).all()
-        out = set()
+        out, source = set(), source_from_row(db, row)
         for m in members:
             member = Member(m.user_id, m.space_id, m.department_id, m.level, bool(m.is_owner), m.status)
-            if can_view(m.user_id, member, _source(row), m.user_id in to_users or (m.department_id in to_deps)):
+            if can_view(m.user_id, member, source, m.user_id in to_users or (m.department_id in to_deps)):
                 out.add(m.user_id)
         return out
 
@@ -795,16 +795,24 @@ def build_router(*, current_user: Callable[[Request], dict], session_factory: Ca
             rows = db.scalars(select(OrgMemberRecord).where(
                 OrgMemberRecord.space_id == space_id, OrgMemberRecord.status == "ACTIVE")).all()
             members = [Member(m.user_id, m.space_id, m.department_id, m.level, bool(m.is_owner), m.status) for m in rows]
+            def viewers(level: str, dept: str | None) -> int:
+                src = Source("_", uid, space_id, dept, level)
+                return sum(can_view(m.user_id, m, src) for m in members)
+
             counts: dict[str, int | None] = {}
             for level in sorted(SETTABLE.get(me.level, ())):
                 bound = level in ("DEPARTMENT", "RESTRICTED")
                 if bound and unit is None:
                     counts[level] = None  # cần chọn đơn vị: không đoán
                     continue
-                src = Source("_", uid, space_id, unit if bound else None, level)
-                counts[level] = sum(can_view(m.user_id, m, src) for m in members)
+                counts[level] = viewers(level, unit if bound else None)
             dep = db.get(OrgDepartmentRecord, unit) if unit else None
-            return {"counts": counts, "total": len(members), "unit_name": dep.name if dep else None}
+            # chỉ Ban giám đốc được gắn tài liệu vào đơn vị bất kỳ (can_upload): trả từng đơn vị để giao diện cho chọn
+            units = [{"department_id": d.department_id, "name": d.name,
+                      "counts": {level: viewers(level, d.department_id) for level in ("DEPARTMENT", "RESTRICTED")}}
+                     for d in db.scalars(select(OrgDepartmentRecord).where(OrgDepartmentRecord.space_id == space_id)
+                                         .order_by(OrgDepartmentRecord.name))] if me.executive else []
+            return {"counts": counts, "total": len(members), "unit_name": dep.name if dep else None, "units": units}
 
     # ---------------- Đơn từ và duyệt theo cấp (đợt 10)
     def _request_out(db, r: OrgRequestRecord, uid: str, me) -> dict:
@@ -930,8 +938,10 @@ def build_router(*, current_user: Callable[[Request], dict], session_factory: Ca
                      "chunk_count": int(counts.get(r.source_id, 0)),
                      "classification": r.classification, "department_id": r.department_id,
                      "owner": _user_label(db, r.owner_user_id), "mine": r.owner_user_id == uid,
-                     "can_delete": can_delete(uid, me, _source(r)), "created_at": _iso(r.created_at),
-                     "doc_type": (r.display_metadata or {}).get("doc_type"), **page_fields(r, pages)} for r in rows]
+                     "can_delete": can_delete(uid, me, s), "can_share": can_share_any(me, s), "by_executive": s.by_executive,
+                     "created_at": _iso(r.created_at),
+                     "doc_type": (r.display_metadata or {}).get("doc_type"), **page_fields(r, pages)}
+                    for r in rows for s in (source_from_row(db, r),)]
 
     @router.post("/spaces/{space_id}/sources/{source_id}/publish")
     def publish(space_id: str, source_id: str, body: PublishBody, request: Request) -> dict:
@@ -948,7 +958,7 @@ def build_router(*, current_user: Callable[[Request], dict], session_factory: Ca
             _department(db, space_id, department_id)
             if not can_upload(actor, body.classification, department_id):
                 raise HTTPException(403, "Bạn không được đặt mức mật hoặc đơn vị này.")
-            row.space_id, row.department_id, row.classification = space_id, department_id, body.classification
+            row, dropped = move_into_space(db, row, space_id, department_id, body.classification)
             # rời thư mục cá nhân (Studio); bảng chỉ có trên PostgreSQL thật
             db.execute(text("DELETE FROM studio_workspace_items WHERE item_type = 'source' AND item_id = :s"),
                        {"s": source_id})
@@ -956,8 +966,14 @@ def build_router(*, current_user: Callable[[Request], dict], session_factory: Ca
             db.execute(text("UPDATE studio_activity SET target = :mask WHERE owner_user_id = :o "
                             "AND action = 'Nạp tài liệu' AND target = :name"),
                        {"mask": ORG_AUDIT_MASK, "o": uid, "name": row.source_name[:200]})
-            _notify_new_viewers(db, row, set(), uid, "source_published")
+            if dropped is None:  # tải lại tệp đã có: người xem không đổi, không báo lại
+                _notify_new_viewers(db, row, set(), uid, "source_published")
             _commit(db)
+            result = {"source_id": row.source_id, "space_id": space_id, "classification": row.classification,
+                      "department_id": row.department_id, "already_in_space": dropped is not None}
+        if dropped is not None:
+            drop_derived(dropped, vector_store)
+            return result
         # RET-04: kiểm tra văn bản thay thế/mâu thuẫn trong không gian sau khi công bố (lỗi phụ không làm hỏng publish)
         try:
             from app.analysis.watch import notify_findings, watch_findings
@@ -985,8 +1001,7 @@ def build_router(*, current_user: Callable[[Request], dict], session_factory: Ca
                     notify_findings(session_factory(), uid, row.source_name, findings)
         except Exception:
             _log.warning("Bỏ qua lỗi phụ", exc_info=True)
-        return {"source_id": source_id, "space_id": space_id, "classification": body.classification,
-                "department_id": department_id}
+        return result
 
     @router.patch("/spaces/{space_id}/sources/{source_id}")
     def update_source(space_id: str, source_id: str, body: SourceUpdate, request: Request) -> dict:
@@ -1002,12 +1017,17 @@ def build_router(*, current_user: Callable[[Request], dict], session_factory: Ca
                 row.department_id = body.department_id
             if body.classification is not None and body.classification != row.classification:
                 if body.classification in ("DEPARTMENT", "RESTRICTED") and row.department_id is None:
+                    # gắn đơn vị là bước trao quyền quản lý cho Trưởng phòng: chỉ Ban giám đốc hoặc chính người đăng làm được
+                    if not (actor.executive or row.owner_user_id == uid):
+                        raise HTTPException(403, "Tài liệu này do người khác đăng cho cả tổ chức. Chỉ người đăng hoặc Ban giám đốc được đổi mức.")
                     row.department_id = actor.department_id or _only_department(db, space_id)
                     if row.department_id is None:
                         raise HTTPException(409, "Mức này chỉ đặt được khi tài liệu thuộc một đơn vị: chọn đơn vị cho tài liệu trước.")
-                if not can_change_classification(actor, _source(row), body.classification):
+                if not can_change_classification(actor, source_from_row(db, row), body.classification):
                     raise HTTPException(403, "Bạn không được đổi sang mức mật này.")
                 row.classification = body.classification
+                if row.classification == "SECRET":  # đóng dấu Mật là thu lại mọi lượt chia sẻ cũ; cần thì Ban giám đốc chia lại
+                    db.execute(delete(OrgSourceShareRecord).where(OrgSourceShareRecord.source_id == source_id))
             try:
                 _notify_new_viewers(db, row, before, uid, "source_access_granted")
                 _notify_lost_viewers(db, row, before, uid, "level" if row.classification != old_class else "unit")
@@ -1032,7 +1052,7 @@ def build_router(*, current_user: Callable[[Request], dict], session_factory: Ca
             if body.department_id:
                 _department(db, space_id, body.department_id)
                 target_department = Department(space_id, body.department_id)
-            if not can_share(actor, _source(row), target_member=target_member, target_department=target_department):
+            if not can_share(actor, source_from_row(db, row), target_member=target_member, target_department=target_department):
                 raise HTTPException(403, "Bạn không có quyền chia sẻ tài liệu này cho đích đó.")
             share_id = _new_id("shr")
             db.add(OrgSourceShareRecord(share_id=share_id, source_id=source_id, target_user_id=body.user_id,
@@ -1069,7 +1089,7 @@ def build_router(*, current_user: Callable[[Request], dict], session_factory: Ca
             source = None if row is None else db.get(KnowledgeSourceRecord, row.source_id)
             if row is None or source is None or source.space_id != space_id:
                 raise HTTPException(404, "Không tìm thấy lượt chia sẻ.")
-            if not (actor.executive or row.shared_by == uid or actor.manages(source.department_id)):
+            if not (actor.executive or row.shared_by == uid or manages_source(actor, source_from_row(db, source))):
                 raise HTTPException(403, "Bạn không có quyền gỡ lượt chia sẻ này.")
             before = _viewers(db, source)
             db.delete(row)

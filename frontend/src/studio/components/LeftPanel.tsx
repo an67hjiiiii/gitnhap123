@@ -6,16 +6,14 @@ import { useDismiss } from './Header';
 import { ClassBadge } from './OrgView';
 import { DeleteIconButton, useUndoDelete } from './DocumentDeleteUndo';
 import { SidebarKnowledgeDropzone, SidebarUploadAnim } from './ux/SidebarKnowledgeDropzone';
-import { Classification, MemberLevel, OrgAudience, OrgTerms, SCOPE_ORDER, SETTABLE, classChoices, getAudience, orgTerms, scopeTitle } from '../services/api';
-import { useLive } from '../services/live';
+import { Classification, MemberLevel, OrgTerms, UploadScope, orgTerms } from '../services/api';
+import { SCOPE_ICON, ScopeOptions, useUploadScope } from './UploadScope';
 
 const MAX_UPLOAD_BYTES = 20 * 1024 * 1024;
 
-const SCOPE_ICON: Record<Classification, React.ElementType> = { COMPANY: Globe, DEPARTMENT: UsersRound, RESTRICTED: ShieldCheck, SECRET: ShieldAlert, PRIVATE: FilePen };
-
 interface LeftPanelProps {
   documents: DocumentInfo[];
-  onUpload: (file: File, publish?: { classification: Classification }) => Promise<void>;
+  onUpload: (file: File, publish?: UploadScope) => Promise<void>;
   onClear: () => Promise<void>;
   onInspectDocument?: (doc: DocumentInfo) => void;
   onOpenPlayground?: () => void;
@@ -78,21 +76,12 @@ export const LeftPanel: React.FC<LeftPanelProps> = ({
   const menuRef = useDismiss(menuOpen, closeMenu);
   // mức mật chọn TRƯỚC khi tải: tài liệu Mật không bao giờ hiện cho phòng ban dù một khoảnh khắc
   const t = terms ?? orgTerms();
-  const levels = orgLevel ? classChoices(t, SETTABLE[orgLevel]).sort((a, b) => SCOPE_ORDER.indexOf(a) - SCOPE_ORDER.indexOf(b)) : [];
-  const [aud, setAud] = useState<OrgAudience | null>(null);
-  // đếm lại khi đổi không gian hoặc số tài liệu đổi (thường đi kèm thành viên, đơn vị thay đổi)
-  React.useEffect(() => { setAud(null); if (spaceId) getAudience(spaceId).then(setAud).catch(() => setAud(null)); }, [spaceId, documents.length]);
-  useLive(() => { if (spaceId) getAudience(spaceId).then(setAud).catch(() => undefined); });
-  const blocked = (c: Classification) => aud?.counts[c] === null;
+  // đếm lại người xem khi số tài liệu đổi (thường đi kèm thành viên, đơn vị thay đổi)
+  const { scopes, scope, setKey: setScope } = useUploadScope(spaceId, orgLevel, t, documents.length);
   const [scopeOpen, setScopeOpen] = useState(false);
   const [scopeDrop, setScopeDrop] = useState({ up: false, max: 360 });  // hướng mở và chiều cao theo chỗ trống trên màn hình
   const closeScope = React.useCallback(() => setScopeOpen(false), []);
   const scopeRef = useDismiss(scopeOpen, closeScope);  // mức cần đơn vị mà bạn không thuộc đơn vị nào
-  const safeDefault = orgLevel === 'EXECUTIVE' && levels.includes('COMPANY') ? 'COMPANY' : 'DEPARTMENT';
-  const [level, setLevel] = useState<Classification>(safeDefault);
-  // đổi không gian (cấp bậc khác) thì về mặc định an toàn: Ban giám đốc thường không thuộc phòng nên mặc định Toàn công ty
-  React.useEffect(() => { if (orgLevel) setLevel(safeDefault); }, [orgLevel, safeDefault]);
-  React.useEffect(() => { if (blocked(level)) setLevel(levels.find(c => !blocked(c)) ?? 'PRIVATE'); }, [aud]);
 
   // mở/thu kho trong thanh bên; nhớ theo trình duyệt (chỉ là tiện ích, lỗi bộ nhớ thì mặc định thu gọn)
   const [open, setOpen] = useState(() => { try { return localStorage.getItem('studio-kb-open') === '1'; } catch { return false; } });
@@ -199,7 +188,7 @@ export const LeftPanel: React.FC<LeftPanelProps> = ({
 
         let uploadErr: string | null = null;
         try {
-          await onUpload(file, orgLevel ? { classification: level } : undefined);
+          await onUpload(file, orgLevel ? scope : undefined);
         } catch (err: any) {
           uploadErr = err?.message || 'Lỗi tải tệp';
         }
@@ -338,31 +327,22 @@ export const LeftPanel: React.FC<LeftPanelProps> = ({
         </div>
       </div>
 
-      {orgLevel && (() => { const Cur = SCOPE_ICON[level]; const n = aud?.counts[level];
+      {scope && (() => { const Cur = SCOPE_ICON[scope.classification];
         return <div className={`og-scope${scopeOpen ? ' is-open' : ''}`} ref={scopeRef}>
           <span className="og-scope-label" id="og-scope-label">Tài liệu tải lên sẽ hiện với</span>
-          <button type="button" className={`og-scope-cur is-${level.toLowerCase()}`} aria-haspopup="listbox" aria-expanded={scopeOpen} aria-labelledby="og-scope-label og-scope-cur" id="og-scope-cur"
+          <button type="button" className={`og-scope-cur is-${scope.classification.toLowerCase()}`} aria-haspopup="listbox" aria-expanded={scopeOpen} aria-labelledby="og-scope-label og-scope-cur" id="og-scope-cur"
             onClick={e => {
               const r = e.currentTarget.getBoundingClientRect(), below = innerHeight - r.bottom - 16, above = r.top - 48;
               const up = below < 300 && above > below;
               setScopeDrop({ up, max: Math.max(140, up ? above : below) }); setScopeOpen(v => !v);
             }}>
             <span className="og-scope-ico" aria-hidden="true"><Cur size={15} /></span>
-            <span className="og-scope-txt"><b>{scopeTitle(t, level, aud?.unit_name)}</b>
-              <small>{level === 'PRIVATE' ? 'Bản nháp, công bố sau' : typeof n === 'number' ? `${n} người xem được` : t.cls[level]}</small></span>
+            <span className="og-scope-txt"><b>{scope.title}</b>
+              <small>{scope.note}</small></span>
             <ChevronDown size={15} className="og-scope-caret" aria-hidden="true" />
           </button>
           {scopeOpen && <div className={`og-scope-list${scopeDrop.up ? ' is-up' : ''}`} style={{ maxHeight: scopeDrop.max }} role="listbox" aria-labelledby="og-scope-label">
-            {levels.map(c => { const Icon = SCOPE_ICON[c]; const k = aud?.counts[c]; const off = blocked(c);
-              return <button key={c} type="button" role="option" aria-selected={level === c} disabled={off}
-                className={`og-scope-opt is-${c.toLowerCase()}${level === c ? ' is-on' : ''}`} onClick={() => { setLevel(c); setScopeOpen(false); }}>
-                <span className="og-scope-ico" aria-hidden="true"><Icon size={15} /></span>
-                <span className="og-scope-txt"><b>{scopeTitle(t, c, aud?.unit_name)}</b>
-                  <small>{off ? `Cần thuộc một ${t.unit} để chọn mức này`
-                    : c === 'PRIVATE' ? 'Bản nháp, công bố sau'
-                    : typeof k === 'number' ? `${k} người xem được · ${t.cls[c]}` : t.cls[c]}</small></span>
-                {level === c && <Check size={15} className="og-scope-check" aria-hidden="true" />}
-              </button>; })}
+            <ScopeOptions scopes={scopes} value={scope.key} onPick={k => { setScope(k); setScopeOpen(false); }} />
           </div>}
         </div>; })()}
 

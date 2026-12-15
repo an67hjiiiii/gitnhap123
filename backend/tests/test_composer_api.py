@@ -105,8 +105,8 @@ def test_composer_templates_returns_six_standard_plus_custom() -> None:
     assert res.status_code == 200
     data = res.json()
     ids = [t["id"] for t in data["templates"]]
-    assert ids[:6] == ["briefing", "announcement", "comparison", "plan", "report", "compliance"] and ids[-1] == "custom" and len(ids) == 17
-    assert all(t["group"] and t["layout"] in ("numbered", "letter") for t in data["templates"])
+    assert ids[:6] == ["briefing", "announcement", "comparison", "plan", "report", "compliance"] and ids[-1] == "custom" and len(ids) == 18
+    assert all(t["group"] and t["layout"] in ("numbered", "letter", "petition") for t in data["templates"])
     assert len(data["tones"]) == 3
     specialist_ids = {a["agent_id"] for a in data["specialists"]}
     assert {"integrator", "analyst", "software", "business", "marketing", "hr", "finance", "education"} <= specialist_ids

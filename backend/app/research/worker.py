@@ -601,8 +601,8 @@ async def execute_task(provider, task: Task, evidence: list[SourceChunk], metric
                 fix_note += (
                     "\n\n[BẢN NHÁP CẦN SỬA]:\n" + answer
                     + "\n\n[SỬA KẾT LUẬN]: Máy đã so sánh: " + "; ".join(cond_issues[:3])
-                    + " trong EVIDENCE. Quy định trong EVIDENCE được áp dụng khi giá trị THỎA điều kiện đó, vì vậy kết luận phải là CÓ "
-                    "(ví dụ: CÓ bị cảnh báo / CÓ thuộc trường hợp). Viết lại câu trả lời với kết luận này, giữ nguồn."
+                    + " trong EVIDENCE. Quy định chỉ áp dụng khi giá trị THỎA mọi điều kiện của dòng đó: THỎA thì kết luận CÓ, "
+                    "KHÔNG THỎA thì kết luận KHÔNG và nói rõ điều kiện nào không đạt. Viết lại câu trả lời với kết luận này, giữ nguồn."
                 )
             retry_kw = _extra_ollama_kwargs(provider, include_reasoning=False, repeat_penalty=1.08 if has_degen else None)
             redo = (
@@ -622,6 +622,8 @@ async def execute_task(provider, task: Task, evidence: list[SourceChunk], metric
         answer = drop_foreign_conclusions(answer, user_request or "", f"{own_req} {task.goal}")
         answer = drop_invented_discounts(_format_json_answer_to_markdown(clean(answer)), f"{user_request or ''} {task.goal} {evidence_text} {upstream_text}")
         if still_cond:  # sửa một lần vẫn ngược kết quả so sánh của máy: báo thẳng cho người đọc, không để kết luận sai đứng một mình
+            if status == "COMPLETE":
+                status = "PARTIAL"  # 15/12 (QA-08): kết luận trái phép so của máy thì không gắn "Đủ bằng chứng"
             answer += ("\n\n> **Cần kiểm tra lại:** máy so sánh " + "; ".join(still_cond[:2])
                        + " trong tài liệu, trái với kết luận ở trên. Hãy đối chiếu đoạn nguồn.")
         answer, computed_set = apply_calc_with_values(answer)

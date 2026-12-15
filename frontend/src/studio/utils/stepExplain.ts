@@ -102,7 +102,10 @@ export function stepView(raw: any, step: StepLike): StepView {
         stats.push({ value: found, label: 'đoạn tìm thấy' }, { value: used, label: 'đoạn được dùng' });
         blocks.push({ k: 'funnel', found, used, dropped });
         if (used) blocks.push({ k: 'docs', ids: arr(v.selected) });
-        if (v.retrieval_fallback) blocks.push({ k: 'note', tone: 'warn', text: 'Cách tìm chính không trả kết quả, hệ thống đã chuyển sang tìm theo từ khóa.' });
+        // 15/12 (kiểm toán QA-13): retrieval_fallback là sổ ghi của tìm kết hợp, không phải cờ thất bại
+        const rf = v.retrieval_fallback, nv = Number(rf?.vector_candidates), nb = Number(rf?.bm25_candidates);
+        if (rf && nv === 0 && nb > 0) blocks.push({ k: 'note', tone: 'warn', text: 'Tìm theo nghĩa không trả kết quả, hệ thống dùng kết quả tìm theo từ khóa.' });
+        else if (rf && nv > 0 && nb > 0) blocks.push({ k: 'note', tone: 'ok', text: `Tìm kết hợp: ${nv} đoạn theo nghĩa và ${nb} đoạn theo từ khóa, rồi xếp hạng chung.` });
         summary = used ? `Tìm trong tài liệu được ${found} đoạn liên quan, giữ ${used} đoạn tốt nhất để mô hình đọc.` : 'Không tìm thấy đoạn tài liệu nào đủ liên quan đến câu hỏi.';
       } else if (p) {
         const used = arr(p.selected).length;

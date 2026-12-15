@@ -37,7 +37,7 @@ def page_png(data: bytes, page: int) -> bytes:
     import io
     import tempfile
     from pathlib import Path
-    if data.startswith(b'%PDF'):
+    if b'%PDF' in data[:1024]:  # chuẩn PDF cho phép vài byte trước đầu tệp (CV từ TopCV có ký tự xuống dòng)
         from app.ingestion.page_render import _run
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / 'preview.pdf'

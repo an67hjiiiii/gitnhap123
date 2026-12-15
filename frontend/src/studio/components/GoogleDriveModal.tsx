@@ -42,7 +42,9 @@ import {
   saveGoogleDriveConfig,
   streamGoogleDriveImport,
   WorkspaceId,
+  orgTerms,
 } from '../services/api';
+import { ScopeSelect, useUploadScope } from './UploadScope';
 
 declare global {
   interface Window {
@@ -91,7 +93,6 @@ type BatchRow = {
 
 const FOLDER_MIME = 'application/vnd.google-apps.folder';
 const DRIVE_SCOPE = 'https://www.googleapis.com/auth/drive.readonly';
-const ORG_CLS_OPTIONS: Classification[] = ['PRIVATE', 'DEPARTMENT', 'COMPANY', 'RESTRICTED', 'SECRET'];
 const MAX_SELECT = 25;
 
 const SUPPORTED_DRIVE_MIMES = [
@@ -237,7 +238,7 @@ export const GoogleDriveModal: React.FC<GoogleDriveModalProps> = ({
   const [viewMode, setViewMode] = useState<ViewMode>('grid');
   const [searchInput, setSearchInput] = useState('');
   const [debouncedQuery, setDebouncedQuery] = useState('');
-  const [classification, setClassification] = useState<Classification>(inOrg ? 'DEPARTMENT' : 'PRIVATE');
+  const { scopes, scope, setKey: setScope } = useUploadScope(inOrg && open ? String(workspaceId) : undefined, inOrg ? orgLevel : undefined, terms ?? orgTerms());
 
   const [accessToken, setAccessToken] = useState<string>(() => getValidCachedToken());
   const [connecting, setConnecting] = useState(false);
@@ -263,13 +264,6 @@ export const GoogleDriveModal: React.FC<GoogleDriveModalProps> = ({
   const fetchSeq = useRef(0);
   const originHint = typeof window !== 'undefined' ? window.location.origin : 'http://127.0.0.1:5173';
   const isUrlInput = /^https?:\/\//i.test(searchInput.trim());
-
-  const allowedClasses = useMemo(() => {
-    if (!inOrg) return [];
-    if (orgLevel === 'STAFF') return ORG_CLS_OPTIONS.filter(c => c === 'PRIVATE' || c === 'DEPARTMENT');
-    if (orgLevel === 'MANAGER') return ORG_CLS_OPTIONS.filter(c => c !== 'SECRET');
-    return ORG_CLS_OPTIONS;
-  }, [inOrg, orgLevel]);
 
   const selectedList = useMemo(() => Object.values(selected), [selected]);
 
@@ -512,7 +506,7 @@ export const GoogleDriveModal: React.FC<GoogleDriveModalProps> = ({
         {
           access_token: token,
           files,
-          classification: inOrg ? classification : undefined,
+          ...(inOrg && scope ? { classification: scope.classification, department_id: scope.department_id } : {}),
         },
         (ev: GoogleDriveImportEvent) => {
           if (ev.type === 'file_start') {
@@ -566,7 +560,7 @@ export const GoogleDriveModal: React.FC<GoogleDriveModalProps> = ({
         setError('');
         setNotice('');
         try {
-          await onImportUrl({ url: val, classification: inOrg ? classification : undefined });
+          await onImportUrl({ url: val, ...(inOrg && scope ? { classification: scope.classification, department_id: scope.department_id } : {}) });
           setSearchInput('');
           setNotice('Đã nạp thành công tài liệu từ đường dẫn vào kho cục bộ.');
           await onImported(1);
@@ -1090,16 +1084,8 @@ export const GoogleDriveModal: React.FC<GoogleDriveModalProps> = ({
                 <span>Chỉ đọc tài liệu bạn chọn · Tối đa {MAX_SELECT} tệp/lần · Lưu cục bộ</span>
               </span>
             )}
-            {inOrg && allowedClasses.length > 0 && tab !== 'computer' && (
-              <select
-                className="gd-m3-cls"
-                value={classification}
-                onChange={e => setClassification(e.target.value as Classification)}
-                disabled={importing}
-                aria-label="Mức mật tài liệu"
-              >
-                {allowedClasses.map(cls => <option key={cls} value={cls}>{terms?.cls?.[cls] ?? cls}</option>)}
-              </select>
+            {inOrg && scopes.length > 0 && tab !== 'computer' && (
+              <ScopeSelect className="gd-m3-cls" scopes={scopes} value={scope?.key} onPick={setScope} disabled={importing} />
             )}
           </div>
 

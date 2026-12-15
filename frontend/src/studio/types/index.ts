@@ -165,6 +165,8 @@ export interface DocumentInfo {
   owner?: string;
   mine?: boolean;
   can_delete?: boolean;
+  can_share?: boolean;
+  by_executive?: boolean;  // do Ban giám đốc đăng: cấp dưới chỉ xem
 }
 
 export interface ChunkInfo {

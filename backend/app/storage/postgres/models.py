@@ -783,11 +783,13 @@ class StudioReportRecord(Base):
     """Kết quả các kỹ năng phân tích đã lưu trong Studio."""
 
     __tablename__ = "studio_reports"
-    __table_args__ = (Index("ix_studio_reports_owner_kind", "owner_user_id", "kind", "created_at"),)
+    __table_args__ = (Index("ix_studio_reports_owner_kind", "owner_user_id", "kind", "created_at"), Index("ix_studio_reports_space", "space_id", "owner_user_id"))
 
     report_id: Mapped[str] = mapped_column(String(64), primary_key=True)
     owner_user_id: Mapped[str] = mapped_column(String(64), ForeignKey("users.user_id", ondelete="CASCADE"), nullable=False)
     workspace_id: Mapped[str | None] = mapped_column(String(64), ForeignKey("studio_workspaces.workspace_id", ondelete="SET NULL"), nullable=True)
+    # NULL = cá nhân. Trong tổ chức chỉ lưu bài đang soạn; chỉ tác giả thấy, và chỉ khi còn quyền với mọi tài liệu nguồn.
+    space_id: Mapped[str | None] = mapped_column(String(64), ForeignKey("org_spaces.space_id", ondelete="CASCADE"), nullable=True)
     kind: Mapped[str] = mapped_column(String(32), nullable=False)
     title: Mapped[str] = mapped_column(String(200), nullable=False)
     payload: Mapped[dict[str, Any]] = mapped_column(JSON().with_variant(postgresql.JSONB(), "postgresql"), nullable=False)

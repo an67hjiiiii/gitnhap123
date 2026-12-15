@@ -66,6 +66,8 @@ from app.storage.postgres.runtime import (
     PostgresConversationStore,
     PostgresRunStore,
     PostgresSourceStore,
+    drop_derived,
+    move_into_space,
 )
 
 BASE = Path(__file__).resolve().parent.parent
@@ -266,6 +268,8 @@ def _create_vector_store(backend: str):
 def _watch_new_source(user: dict, source_store, imported: dict) -> dict:
     """Theo dõi tài liệu mới (đợt 10): kiểm hiệu lực và mâu thuẫn với tài liệu cũ bằng luật, báo qua chuông nếu có phát hiện."""
     source_id = str(imported.get("source_id") or "")
+    if imported.get("already_in_space"):
+        return imported
     try:
         findings = watch_findings(source_id, source_store.chunks())
         imported = {**imported, "watch": findings}
@@ -278,7 +282,8 @@ def _watch_new_source(user: dict, source_store, imported: dict) -> dict:
 def _index_imported_source(user: dict, source_store, imported: dict) -> dict:
     """Index a READY source only when an explicit derived backend is enabled."""
 
-    if VECTOR_BACKEND in {"", "disabled", "off", "none"}:
+    # bản đang có trong tổ chức đã lập chỉ mục: không đụng vào, kẻo Ollama tắt đúng lúc lại đánh dấu nó hỏng
+    if VECTOR_BACKEND in {"", "disabled", "off", "none"} or imported.get("already_in_space"):
         return imported
     source_id = str(imported.get("source_id") or "")
     try:
@@ -546,9 +551,7 @@ def _attach_source_to_space(
         row = db.get(KnowledgeSourceRecord, source_id)
         if row is None or row.owner_user_id != uid:
             raise HTTPException(404, "Không tìm thấy tài liệu vừa tải lên.")
-        row.space_id = space_id
-        row.department_id = department_id
-        row.classification = classification
+        row, dropped = move_into_space(db, row, space_id, department_id, classification)
         try:
             db.execute(
                 sa_text("DELETE FROM studio_workspace_items WHERE item_type = 'source' AND item_id = :s"),
@@ -557,7 +560,10 @@ def _attach_source_to_space(
         except Exception:
             logging.getLogger(__name__).warning("Bỏ qua lỗi phụ", exc_info=True)
         db.commit()
-    return {**imported, "space_id": space_id, "classification": classification, "department_id": department_id}
+        placed = {"source_id": row.source_id, "space_id": space_id, "classification": row.classification,
+                  "department_id": row.department_id, "already_in_space": row.source_id != source_id}
+    drop_derived(dropped, _configured_vector_store)
+    return {**imported, **placed}
 
 
 @app.post("/api/sources/file")

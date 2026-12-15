@@ -254,11 +254,11 @@ def _runs(text: str, bold: bool = False) -> str:
     return "".join(out)
 
 
-def _para(text: str, style: str | None = None, indent: int = 0, justify: bool = False) -> str:
+def _para(text: str, style: str | None = None, indent: int = 0, justify: bool = False, first: int = 0) -> str:
     ppr = (
         (f'<w:pStyle w:val="{style}"/>' if style else "")
         + ('<w:jc w:val="both"/>' if justify and not style else "")
-        + (f'<w:ind w:left="{indent}" w:hanging="260"/>' if indent else "")
+        + (f'<w:ind w:left="{indent}" w:hanging="260"/>' if indent else f'<w:ind w:firstLine="{first}"/>' if first else "")
     )
     return f"<w:p>{f'<w:pPr>{ppr}</w:pPr>' if ppr else ''}{_runs(text)}</w:p>"
 
@@ -531,10 +531,67 @@ def _signature(signer: str) -> str:
     return "<w:p/>" + line("NGƯỜI LẬP", b=True) + line("(Ký, ghi rõ họ tên)", i=True) + "<w:p/><w:p/><w:p/>" + line(signer or "", b=True)
 
 
+def _line(text: str, *, align: str = "left", bold: bool = False, italic: bool = False, size: int | None = None, left: int = 0, before: int = 0, after: int = 60,
+          keep: bool = False) -> str:
+    """Một dòng của khung thư, đơn. keep: không tách khỏi dòng sau (khối chữ ký luôn nằm trọn một trang)."""
+    props = ("<w:b/>" if bold else "") + ("<w:i/>" if italic else "") + (f'<w:sz w:val="{size}"/>' if size else "")
+    return (f'<w:p><w:pPr>{"<w:keepNext/><w:keepLines/>" if keep else ""}<w:spacing w:before="{before}" w:after="{after}"/>'
+            f'{f"""<w:ind w:left="{left}"/>""" if left else ""}<w:jc w:val="{align}"/></w:pPr>'
+            f'<w:r><w:rPr>{props}</w:rPr><w:t xml:space="preserve">{escape(_CTRL.sub("", text))}</w:t></w:r></w:p>')
+
+
+def letter_frame(template: dict, today: date) -> tuple[list[str], list[str]]:
+    """15/12: phần đầu và phần ký của thư (mode "letter") và đơn (mode "petition"), để tệp xuất ra là nộp được ngay.
+    Ô nào người dùng chưa điền thì bỏ dòng đó; riêng tên người làm đơn để dấu chấm cho điền tay."""
+    d = {k: str(v).strip() for k, v in (template.get("details") or {}).items() if str(v or "").strip()}
+    title, signer = str(template.get("title") or "").strip(), d.get("signer", "")
+    when = d.get("date") or f"ngày {today.day:02d} tháng {today.month:02d} năm {today.year}"
+    dated = f"{d['place']}, {when}" if d.get("place") else when[:1].upper() + when[1:]
+    contact = lambda sep, tel, mail: sep.join(x for x in (f"{tel}: {d['phone']}" if d.get("phone") else "", f"{mail}: {d['email']}" if d.get("email") else "") if x)  # noqa: E731
+    if template.get("mode") == "petition":
+        me = "Em" if d.get("pronoun", "").casefold() == "em" else "Tôi"
+        head = [_line("CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM", align="center", bold=True, size=26, after=0),
+                _line("Độc lập - Tự do - Hạnh phúc", align="center", bold=True, size=28, after=0),
+                _line("———————", align="center", size=20, after=240),
+                _line(title.upper(), align="center", bold=True, size=32, after=200)]
+        if d.get("recipient"):
+            head.append(_line(f"Kính gửi: {d['recipient']}", align="center", bold=True, after=200))
+        head.append(_line(f"{me} tên là: {signer or '…' * 14}"))
+        head += [_line(f"{name}: {d[k]}") for k, name in (("birthday", "Ngày sinh"), ("study", "Hiện là")) if d.get(k)]
+        if reach := contact("          ", "Điện thoại", "Email"):
+            head.append(_line(reach, after=160))
+        tail = [_line(dated, align="center", italic=True, left=4300, before=240, after=0, keep=True),
+                _line("NGƯỜI LÀM ĐƠN", align="center", bold=True, left=4300, after=0, keep=True),
+                _line("(Ký, ghi rõ họ tên)", align="center", italic=True, left=4300, after=1100, keep=True),
+                _line(signer, align="center", bold=True, left=4300)]
+        return head, tail
+    english = template.get("lang") == "en"
+    head = []
+    if signer and (d.get("phone") or d.get("email")):
+        head += [_line(signer, bold=True, size=30, after=20)]
+        head += [_line(x, after=20) for x in (d.get("study", ""), contact("   |   ", "Phone" if english else "Điện thoại", "Email")) if x]
+    if english:
+        head.append(_line(d.get("date") or f"{today:%B} {today.day}, {today.year}", before=200, after=160))
+        head += [_line(x.strip(), after=0) for x in d.get("recipient", "").split(", ", 1) if x.strip()]
+        if title:
+            head.append(_line(f"Re: {title}", bold=True, before=200, after=160))
+        head.append(_line("Dear Hiring Manager," if d.get("position") else "Dear Sir or Madam,", after=140))
+        return head, [_line("Yours sincerely,", before=200, after=700, keep=True), _line(signer, bold=True)]
+    if not d.get("no_date"):  # email không ghi địa danh, ngày ở đầu thư
+        head.append(_line(dated, align="right", italic=True, before=120 if head else 0, after=200))
+    if title:
+        head.append(_line(title, align="center", bold=True, size=30, after=200))
+    if d.get("recipient"):
+        head.append(_line(f"Kính gửi: {d['recipient']}", bold=True, after=140))
+    return head, [_line("Trân trọng,", align="center", left=4800, before=200, after=800, keep=True), _line(signer, align="center", bold=True, left=4800)]
+
+
 def markdown_to_docx(markdown: str, template: dict | None = None, *, include_charts: bool = True) -> bytes:
     """Markdown (đề mục, đoạn, danh sách, bảng kẻ chuẩn, biểu đồ OOXML thật) thành tệp .docx mở được bằng Word."""
     is_academic = bool(template and template.get("mode") == "academic")
-    is_admin = bool(template and not is_academic)
+    is_letter = bool(template and template.get("mode") in ("letter", "petition"))
+    is_admin = bool(template and not is_academic and not is_letter)
+    even = is_academic or is_letter  # canh đều hai bên
     blocks: list[str] = []
     para: list[str] = []
     table: list[list[str]] = []
@@ -561,7 +618,7 @@ def markdown_to_docx(markdown: str, template: dict | None = None, *, include_cha
 
     def flush() -> None:
         if para:
-            blocks.append(_para(" ".join(para), justify=is_academic))
+            blocks.append(_para(" ".join(para), justify=even, first=0 if not is_letter or template.get("lang") == "en" else 567))
             para.clear()
         emit_table()
 
@@ -569,7 +626,7 @@ def markdown_to_docx(markdown: str, template: dict | None = None, *, include_cha
         line = raw.strip()
         if line.startswith("|") and line.endswith("|"):
             if para:
-                blocks.append(_para(" ".join(para), justify=is_academic)); para.clear()
+                blocks.append(_para(" ".join(para), justify=even)); para.clear()
             cells = [c.strip() for c in line.strip("|").split("|")]
             if not all(re.fullmatch(r":?-{2,}:?", c) for c in cells if c):
                 table.append(cells)
@@ -594,7 +651,8 @@ def markdown_to_docx(markdown: str, template: dict | None = None, *, include_cha
             if level == 1 and first_heading:
                 doc_h1_title = h_text
                 first_heading = False
-                if not is_academic:
+                # tên văn bản đã in ở phần thể thức thì không lặp lại bên dưới
+                if not is_academic and not ((is_admin or is_letter) and _fold(h_text) == _fold(template.get("title") or "")):
                     blocks.append(_para(h_text, "Title"))
             else:
                 first_heading = False
@@ -603,16 +661,19 @@ def markdown_to_docx(markdown: str, template: dict | None = None, *, include_cha
                 blocks.append(_para(h_text, style))
         elif bullet:
             flush()
-            blocks.append(_para("•\t" + bullet.group(1), indent=520, justify=is_academic))
+            blocks.append(_para("•\t" + bullet.group(1), indent=520, justify=even))
         elif number:
             flush()
-            blocks.append(_para(f"{number.group(1)}\t{number.group(2)}", indent=520, justify=is_academic))
+            blocks.append(_para(f"{number.group(1)}\t{number.group(2)}", indent=520, justify=even))
         else:
             para.append(line)
     flush()
 
     if is_academic and template is not None:
         blocks = [_academic_cover(template, doc_h1_title, date.today()), _academic_toc(toc_headings), *blocks]
+    elif is_letter and template is not None:
+        head, tail = letter_frame(template, date.today())
+        blocks = [*head, *blocks, *tail]
     elif is_admin and template is not None:
         blocks = [
             _admin_header(
@@ -643,7 +704,7 @@ def markdown_to_docx(markdown: str, template: dict | None = None, *, include_cha
     else:
         sect_pr = (
             '<w:sectPr><w:pgSz w:w="11906" w:h="16838"/>'
-            '<w:pgMar w:top="1134" w:right="1134" w:bottom="1134" w:left="1134" w:header="708" w:footer="708" w:gutter="0"/></w:sectPr>'
+            f'<w:pgMar w:top="1134" w:right="1134" w:bottom="1134" w:left="{1701 if is_letter or is_admin else 1134}" w:header="708" w:footer="708" w:gutter="0"/></w:sectPr>'
         )
 
     document = f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document {ns}><w:body>{"".join(blocks)}{sect_pr}</w:body></w:document>'
@@ -653,8 +714,8 @@ def markdown_to_docx(markdown: str, template: dict | None = None, *, include_cha
                 f'<w:next w:val="Normal"/><w:qFormat/><w:pPr><w:keepNext/><w:spacing w:before="{before}" w:after="120"/></w:pPr>'
                 f'<w:rPr>{"<w:b/>" if bold else ""}<w:color w:val="{color}"/><w:sz w:val="{size}"/></w:rPr></w:style>')
 
-    font, size, line_sp = ("Times New Roman", 26, 312) if is_academic else (("Times New Roman", 26, 288) if is_admin else ("Calibri", 22, 288))
-    h1_color = "1B3B6F" if is_academic else "0E5E6F"
+    font, size, line_sp = ("Times New Roman", 26, 312) if is_academic else (("Times New Roman", 26, 288) if is_admin or is_letter else ("Calibri", 22, 288))
+    h1_color = "1B3B6F" if is_academic else "000000" if is_admin or is_letter else "0E5E6F"
     styles = (
         f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:styles {ns}><w:docDefaults><w:rPrDefault><w:rPr>'
         f'<w:rFonts w:ascii="{font}" w:hAnsi="{font}" w:eastAsia="{font}" w:cs="{font}"/><w:sz w:val="{size}"/><w:lang w:val="vi-VN"/>'

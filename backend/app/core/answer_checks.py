@@ -546,6 +546,16 @@ _JUNK = [re.compile(p, re.I | re.M) for p in (
 
 
 _OP_LOOP_RE = re.compile(r"(?:\s*(?:\*\*|[*/+-])\s*\d+(?:[.,]\d+)?){5,}")
+
+
+def _op_loop(text: str) -> re.Match[str] | None:
+    """Chuỗi toán tử–số thật sự lặp ("*100*100*100…"), không phải phép tính dài hợp lệ.
+    15/12 (QA-06): "[[=40*65000+20*84000+30*26000]]" có 5 cặp khác nhau bị coi là lặp và cắt còn "[[=40"."""
+    for m in _OP_LOOP_RE.finditer(text or ""):
+        pairs = re.findall(r"(\*\*|[*/+-])\s*(\d+(?:[.,]\d+)?)", m.group(0))
+        if len(set(pairs)) <= 2 or len(m.group(0)) > 400:
+            return m
+    return None
 _NGRAM_LOOP_RE = re.compile(r"([^\n]{3,18})\1{4,}")
 
 
@@ -561,13 +571,13 @@ def _find_real_ngram_loop(text: str) -> re.Match[str] | None:
 def detect_degeneration(text: str) -> bool:
     """Phát hiện vòng lặp token degeneration (vd. '*100*100*100...' hoặc lặp n-gram chữ/số >= 5 lần)."""
     s = text or ""
-    return bool(_OP_LOOP_RE.search(s) or _find_real_ngram_loop(s) is not None)
+    return bool(_op_loop(s) or _find_real_ngram_loop(s) is not None)
 
 
 def strip_degeneration(text: str) -> str:
     """Cắt bỏ phần đuôi lặp toán tử / lặp n-gram chữ/số bị suy biến; bảo toàn toàn vẹn bảng Markdown."""
     s = text or ""
-    m_op = _OP_LOOP_RE.search(s)
+    m_op = _op_loop(s)
     if m_op:
         s = s[:m_op.start()].rstrip(" *,;:-")
     m_ng = _find_real_ngram_loop(s)
@@ -635,7 +645,7 @@ def check_equation_consistency(text: str) -> list[str]:
         lhs, rhs = m.group(1).strip(), m.group(2).strip()
         while lhs.count("(") > lhs.count(")") and lhs.startswith("("):  # "(12.000.000 * 8 = ..." trong ngoặc giải thích
             lhs = lhs[1:].lstrip()
-        if len(lhs) > 120 or _OP_LOOP_RE.search(lhs):
+        if len(lhs) > 120 or _op_loop(lhs):
             continue
         try:
             actual = float(_eval(ast.parse(_plain(lhs), mode="eval")))
@@ -1451,6 +1461,31 @@ def only_gap(query: str, answer: str) -> str | None:
     return " ".join(x[:1].upper() + x[1:] for x in said if x) or None
 
 
+_YES_NO = re.compile(r"\bcó\s+(?:(?:được|phải|bị|cần)\s+)?([^?.,;\n]{3,80}?)\s+(?:hay\s+)?không\s*\?*\s*$", re.I)
+_INTERNAL_SUBJECT = re.compile(r"\b(?:công ty|nhân viên|phòng ban|cơ quan|tổ chức|nhà trường|trường mình|trường ta|khoa|bệnh viện|nhóm mình)\b", re.I)
+
+
+def unfounded_no(query: str, answer: str, evidence: str, *, general: bool = False) -> str | None:
+    """Câu hỏi có/không mà máy trả "Không, …" nhưng không dẫn được nguồn nào và tài liệu không nhắc tới việc được hỏi
+    → nói rõ là chưa có thông tin. Tài liệu im lặng không có nghĩa là "không". Còn lại trả None.
+    14/12 (rà soát): "Công ty có hỗ trợ tiền gửi xe không?" → "Không, công ty không hỗ trợ tiền gửi xe" dù không tệp nào nhắc gửi xe.
+    general: trả lời bằng kiến thức chung; chỉ xét câu hỏi về nội bộ đơn vị ("Trái Đất có phẳng không?" thì "Không" là đúng)."""
+    asked = _YES_NO.search((query or "").strip())
+    if not asked or (query or "").count("?") > 1 or re.search(r"src_[0-9a-f]+_c\d+", answer or ""):
+        return None
+    if general and not _INTERNAL_SUBJECT.search(query):
+        return None
+    lines = [ln.strip(" *_>-") for ln in (answer or "").splitlines()]
+    lines = [ln for ln in lines if ln and not ln.endswith(("?", ":"))]
+    if not lines or not re.match(r"(?:dạ,?\s+)?không(?!\s+tìm thấy)\b", lines[0], re.I):
+        return None
+    words = lambda t: set(re.findall(r"\w+", (t or "").casefold()))
+    if words(asked.group(1)) <= words(evidence):  # tài liệu có nhắc đủ: để các bước đối chiếu nguồn khác xử lý
+        return None
+    return (f"Các tài liệu bạn được xem không nhắc đến việc “{asked.group(1).strip()}”, nên chưa thể kết luận là có hay không. "
+            "Bạn nên hỏi người phụ trách hoặc tải lên văn bản có quy định này.")
+
+
 __all__ = [
     "IMG_MARK",
     "apply_calc",
@@ -1603,6 +1638,33 @@ _DISCOUNT = re.compile(r"(?:giảm(?: giá)?|chiết khấu|ưu đãi)\b[^.|\n%]
 _AFTER_DISCOUNT = re.compile(r"sau (?:khi )?(?:giảm|chiết khấu|ưu đãi)[^|\n]*?\d", re.I)
 
 
+def drop_duplicate_tables(answer: str) -> str:
+    """Bỏ bảng Markdown trùng hệt một bảng đã có phía trên (so không phân biệt hoa thường, khoảng trắng, chữ đậm).
+    15/12 (kiểm toán QA-09, DA-C4): câu trả lời và tệp Word có hai bảng báo giá giống nhau."""
+    lines = (answer or "").split("\n")
+    out: list[str] = []
+    seen: set[tuple[str, ...]] = set()
+    i = 0
+    while i < len(lines):
+        if lines[i].lstrip().startswith("|"):
+            j = i
+            while j < len(lines) and lines[j].lstrip().startswith("|"):
+                j += 1
+            key = tuple(re.sub(r"[\s*_]+", "", x).casefold() for x in lines[i:j])
+            if len(key) >= 3 and key in seen:
+                while out and not out[-1].strip():
+                    out.pop()
+                i = j
+                continue
+            seen.add(key)
+            out.extend(lines[i:j])
+            i = j
+            continue
+        out.append(lines[i])
+        i += 1
+    return "\n".join(out)
+
+
 def drop_invented_discounts(answer: str, known: str) -> str:
     """Bỏ câu/dòng áp mức giảm giá mà yêu cầu và tài liệu đều không có.
     13/12 (demo C4): khách "nếu được thì giảm giá", việc tính tiền tự trừ 5% dù người hỏi không có quyền xem quy chế chiết khấu."""
@@ -1660,11 +1722,47 @@ _LIMIT_CITED = re.compile(r"(?:trên|dưới|quá|giới hạn|phạm vi|bán k�
 _ASKED_EFFECT = re.compile(r"\bcó\s+(?:được|bị|phải|thuộc)\s+([^?.,;\n]{4,40}?)\s+(?:hay\s+)?không\b", re.I)
 
 
+_ASKED_EFFECT_ANY = re.compile(r"\bcó\s+(?:(?:được|bị|phải|thuộc)\s+)?([^?.,;\n]{4,40}?)\s+(?:nữa\s+)?(?:hay\s+)?không\b", re.I)
+
+
+def _granted_without_condition(answer: str, question: str, evidence: str) -> list[str]:
+    """Câu trả lời kết luận CÓ hệ quả được hỏi, mà mọi dòng quy định cho hệ quả đó đều có điều kiện KHÔNG THỎA.
+    15/12 (kiểm toán QA-05, WGT-DIST): 20,1 km với dòng «Từ 5.000.000 đồng; không quá 20 km | Miễn phí giao hàng» vẫn kết luận được miễn."""
+    first = re.split(r"(?<=[.!?])\s|\n", re.sub(r"[*_#>`]+", "", answer or "").strip(), maxsplit=1)[0]
+    for what in _ASKED_EFFECT_ANY.findall(question or ""):
+        key = r"\s+".join(map(re.escape, what.split()[:2]))
+        if re.match(r"\W*(?:không|chưa)\b", first, re.I) or re.search(rf"\b(?:không|chưa)\s+(?:được\s+|bị\s+)?(?:\w+\s+){{0,2}}?{key}", first, re.I):
+            continue
+        if not (re.match(r"\W*(?:có|được)\b", first, re.I) or re.search(rf"\b(?:được|đủ điều kiện)\s+(?:\w+\s+){{0,2}}?{key}", first, re.I)):
+            continue
+        grants = []
+        for line in (evidence or "").splitlines():
+            cells = [c.strip() for c in line.strip().strip("|").split("|")]
+            if len(cells) < 2:
+                continue
+            eff = " ".join(cells[1:])
+            m = re.search(key, eff, re.I)
+            if m and not re.search(r"\b(?:không|chưa)\b[^.;,]{0,20}$", eff[:m.start()], re.I):
+                grants.append((cells[0], eff))
+        failed = []
+        for cond, eff in grants:
+            hint = comparison_hint(question, cond, limit=20)
+            bad = re.findall(r"(\S+) (?:NHỎ HƠN|LỚN HƠN|BẰNG) \S+ → KHÔNG THỎA điều kiện «([^»]+)»", hint)
+            if not bad:
+                return []  # có một dòng cho hưởng mà máy không thấy điều kiện hỏng: không kết luận thay
+            failed += [f"{q} KHÔNG THỎA điều kiện «{c}» của dòng «{eff.rstrip('.')}»" for q, c in bad]
+        if grants:
+            return list(dict.fromkeys(failed))
+    return []
+
+
 def condition_conflicts(answer: str, question: str, evidence: str) -> list[str]:
     """Câu hỏi có/không mà máy thấy giá trị THỎA ngưỡng nêu trong tài liệu, câu trả lời lại kết luận phủ định ("không bị ...").
     09/12 (X07): "Vì 1,3 < 1,4, nên không thỏa mãn điều kiện cảnh báo" với quy định "bị cảnh báo khi dưới 1,4"."""
     if not re.search(r"\bcó\b[^?]*\bkhông\b", question or "", re.I):
         return []
+    if granted := _granted_without_condition(answer, question, evidence):
+        return granted
     # 13/12 (demo C4): hỏi "có được miễn phí giao hàng không", dòng quy định nêu đúng hệ quả đó có mọi ngưỡng đều THỎA
     # mà câu trả lời vẫn "không được miễn phí giao hàng", không nhắc ngưỡng nào
     for what in _ASKED_EFFECT.findall(question):
@@ -1683,8 +1781,9 @@ def condition_conflicts(answer: str, question: str, evidence: str) -> list[str]:
         return []
     # 10/12: điều kiện LOẠI TRỪ ("không được hưởng khi dưới …") thỏa thì kết luận phủ định là đúng: không ép "CÓ"
     def excluding(cond: str) -> bool:
-        sent = next((s for s in re.split(r"(?<=[.;\n])\s*", evidence or "") if cond in s), cond)
-        return bool(re.search(r"\bkhông\s+(?:được|áp dụng|thuộc|phải)|loại trừ|trừ trường hợp", sent, re.I))
+        # 15/12 (QA-05, N06): dòng «Trên 20 km | … không mặc định miễn phí» viết hoa đầu dòng nên trước đây không tìm thấy
+        sent = next((s for s in re.split(r"(?<=[.;\n])\s*", evidence or "") if cond.casefold() in s.casefold()), cond)
+        return bool(re.search(r"\bkhông\s+(?:được|áp dụng|thuộc|phải|mặc định)|loại trừ|trừ trường hợp", sent, re.I))
 
     # 13/12 (demo C4): mô hình kết luận phủ định bằng ngưỡng tự bịa ("trên 3 km", "giới hạn 5 km") nên không nhắc ngưỡng thật
     invented = any(not re.search(rf"(?<![\d.,]){re.escape(n)}\s*{u}\b", f"{question} {evidence}", re.I)
@@ -1806,7 +1905,40 @@ def extra_hints(query: str, evidence: str) -> str:
         return ""
     return (yes_no_hint(query) + multi_subject_hint(query, evidence) + sibling_code_hint(query, evidence) + range_band_hint(query, evidence)
             + unmet_condition_hint(query, evidence) + deadline_hint(query, evidence) + hypothetical_hint(query)
-            + named_item_hint(query, evidence) + checklist_hint(query, evidence) + discrepancy_hint(query) + pack_unit_hint(query, evidence))
+            + named_item_hint(query, evidence) + checklist_hint(query, evidence) + discrepancy_hint(query) + pack_unit_hint(query, evidence)
+            + ambiguous_item_hint(query, evidence) + stock_gap_hint(query, evidence))
+
+
+def stock_gap_hint(query: str, evidence: str) -> str:
+    """Hỏi còn hàng / tồn kho mà tài liệu không có số tồn: không được suy ra "hết hàng" hay "còn hàng".
+    15/12 (kiểm toán QA-10, HM-STOCK): catalogue không có số lượng tồn mà câu trả lời khẳng định không có sẵn."""
+    if not re.search(r"còn hàng|hết hàng|tồn kho|còn sẵn|có sẵn|đủ hàng|in stock|out of stock", query or "", re.I):
+        return ""
+    if re.search(r"(?:tồn(?: kho)?|còn lại|số lượng có sẵn|stock)\W{0,3}[^\n|]{0,20}?\d", evidence or "", re.I):
+        return ""
+    return ("\n\nTÀI LIỆU KHÔNG CÓ SỐ LƯỢNG TỒN KHO: không kết luận còn hàng hay hết hàng. Nói rõ tài liệu chưa có số tồn "
+            "và nêu bộ phận phải xác nhận (theo quy trình trong tài liệu, nếu có).")
+
+
+_ITEM_STOP = {"gia", "bao", "nhieu", "sao", "the", "nao", "mot", "cua", "cho", "toi", "minh", "hoi", "la", "co", "khong", "ban", "mua",
+              "theo", "catalogue", "bang", "tien", "don", "ma", "hang", "loai", "san", "pham", "vay", "a", "nhi", "oi", "voi", "va"}
+
+
+def ambiguous_item_hint(query: str, evidence: str) -> str:
+    """Tên hàng người hỏi gọi khớp nhiều mã khác giá ("Giấy A4 70gsm" = G01 69.000 và G02 65.000): nêu đủ hoặc hỏi lại.
+    15/12 (kiểm toán QA-11, AMB-Q): mô hình chọn một mã duy nhất và gắn "Đủ bằng chứng"."""
+    groups = {label: r for label, r in _code_tables(evidence).items() if re.search(r"đơn giá|giá bán", label, re.I)}
+    if not groups or _Q_CODE.search(query or "") and _asked_codes(query, groups):
+        return ""
+    want = {w for w in _item_words(query) if w not in _ITEM_STOP and not w.isdigit()}
+    if len(want) < 2:
+        return ""
+    hits = {code: v for rows in groups.values() for code, v in rows.items() if want <= _item_words(v[0])}
+    if len(hits) < 2 or len({v[2] for v in hits.values()}) < 2:
+        return ""
+    opts = "; ".join(f"{c} {n} = {p}đ/{u}" for c, (n, u, p) in list(hits.items())[:5])
+    return ("\n\nNHIỀU MÃ CÙNG KHỚP TÊN NGƯỜI HỎI GỌI (giá khác nhau): " + opts
+            + ". Không tự chọn một mã: nêu đủ các lựa chọn này kèm giá, hoặc hỏi người dùng muốn mã nào.")
 
 
 # bảng có cột mã ("Mã | Tên và quy cách | ĐVT | Đơn giá (đ)"): gom dòng theo tên cột giá trị cuối để không lẫn giá bán với giá vốn
@@ -1855,30 +1987,69 @@ def _item_words(text: str) -> set[str]:
     return set(_ITEM_WORD.findall(plain))
 
 
+_QTY_INT = re.compile(r"\d{1,3}(?:\.\d{3})+|\d+")
+
+
+def _parse_order(query: str, evidence: str) -> tuple[list[tuple[int, str, str, str, int]], list[str]]:
+    """(dòng đã ghép bảng giá, dòng có vấn đề). Một dòng mua là "<số lượng> <đơn vị> <tên hàng hoặc mã>".
+    15/12 (kiểm toán QA-03/04): "35 ram G01" bị bỏ qua vì tên quá ngắn nên vẫn ra tổng của 2/3 dòng; "-1 ram" đọc thành 1 ram, "0 ram" vẫn tính."""
+    rows = {code: v for label, r in _code_tables(evidence).items() if re.search(r"đơn giá|giá bán", label, re.I) for code, v in r.items()}
+    sell = {u.casefold() for _n, u, _p in rows.values()}
+    if not sell:
+        return [], []
+    pack = {"cây", "tờ", "ghim", "cái", "chiếc", "quyển", "cuộn", "viên", "gói", "tập", "lít", "kg"}
+    units = "|".join(sorted({re.escape(u) for u in sell | pack}, key=len, reverse=True))
+    out: list[tuple[int, str, str, str, int]] = []
+    problems: list[str] = []
+    for line in (query or "").splitlines():
+        cell = re.search(rf"(?i)^\W*(?:\d+[.)]\s+)?(.+?)\s*\|\s*(?:[^|\d]*:\s*)?(-\s?)?(\d[\d.,]*)\s+({units})\s*\|?\s*$", line)
+        if cell:
+            asked = [(cell.group(2), cell.group(3), cell.group(4), cell.group(1))]
+        else:
+            asked = []
+            for part in re.split(r"[,;]\s+|(?<=\D)\.\s+|\s+và\s+(?=-?\d|[A-Z]{1,3}\d)", line):
+                if m := re.search(rf"(?i)(?<![\w.,])(-\s?)?(\d[\d.,]*)\s+({units})\s+(\w.{{2,}})$", part.strip()):
+                    asked.append(m.groups())
+                elif (m := re.search(rf"(?<![\w])([A-Z]{{1,3}}\d{{1,3}})\b[^\d\n-]{{0,20}}?(-\s?)?(\d[\d.,]*)\s+((?i:{units}))\b", part)) and m.group(1) in rows:
+                    asked.append((m.group(2), m.group(3), m.group(4), m.group(1)))  # "G01 số lượng -1 ram", "B01: mua 30 cây"
+        for neg, qty, unit, name in asked:
+            label = f"«{'-' if neg else ''}{qty} {unit} {name.strip(' .;:')}»"
+            if unit.casefold() not in sell and not rows:
+                continue
+            tok = re.sub(r"[^\w]", "", name.split()[0]).upper() if name.split() else ""
+            if tok in rows:
+                code = tok
+            else:
+                want = _item_words(name)
+                score = lambda cands: sorted(((len(want & (have := _item_words(n))) / len(want), len(want & have) / len(want | have), c)  # noqa: E731
+                                              for c, (n, _u, _p) in cands), reverse=True)
+                scored = score([(c, v) for c, v in rows.items() if v[1].casefold() == unit.casefold()])
+                if not scored or scored[0][0] < .6 or (len(scored) > 1 and scored[1][:2] == scored[0][:2]):
+                    other = score(rows.items())
+                    if unit.casefold() in pack and other and other[0][0] >= .6:
+                        code = other[0][2]  # đúng hàng nhưng gọi theo quy cách ("30 cây bút bi"): kiểm đơn vị ở dưới
+                    else:
+                        if unit.casefold() in sell:
+                            problems.append(f"{label}: không khớp chắc chắn một dòng trong bảng giá")
+                        continue
+                else:
+                    code = scored[0][2]
+            n, u, price = rows[code]
+            if unit.casefold() != u.casefold():
+                problems.append(f"{label}: {code} bán theo {u}, không bán lẻ theo {unit}; cần hỏi lại số {u}")
+                continue
+            if neg or not _QTY_INT.fullmatch(qty) or int(qty.replace(".", "")) == 0:
+                problems.append(f"{label}: số lượng không hợp lệ (phải là số nguyên dương)")
+                continue
+            out.append((int(qty.replace(".", "")), code, n, u, int(price.replace(".", ""))))
+    return out, problems
+
+
 def order_items(query: str, evidence: str) -> list[tuple[int, str, str, str, int]]:
     """Danh sách mua hàng trong câu hỏi ghép với bảng giá: (số lượng, mã, tên, ĐVT, đơn giá). Rỗng nếu có món không khớp chắc chắn.
     12/12 (ảnh danh sách khách gửi): nhận "30 ram giấy Double A A4" và dòng bảng "Giấy Double A A4 | 30 ram"; ĐVT lấy từ bảng giá."""
-    rows = {code: v for label, r in _code_tables(evidence).items() if re.search(r"đơn giá|giá bán", label, re.I) for code, v in r.items()}
-    units = "|".join(sorted({re.escape(u.casefold()) for _n, u, _p in rows.values()}, key=len, reverse=True))
-    if not units:
-        return []
-    out = []
-    for line in (query or "").splitlines():
-        cell = re.search(rf"(?i)^\W*(?:\d+[.)]\s+)?(.+?)\s*\|\s*(?:[^|\d]*:\s*)?(\d[\d.]*)\s+({units})\s*\|?\s*$", line)
-        if cell:
-            asked = [(cell.group(2), cell.group(3), cell.group(1))]
-        else:
-            asked = [m.groups() for part in re.split(r"[,;]\s+|\s+và\s+(?=\d)", line)
-                     if (m := re.search(rf"(?i)(?<![\w.,])(\d[\d.]*)\s+({units})\s+(\w.{{3,}})$", part.strip()))]
-        for qty, unit, name in asked:
-            want = _item_words(name)
-            scored = sorted(((len(want & (have := _item_words(n))) / len(want), len(want & have) / len(want | have), code)
-                             for code, (n, u, _p) in rows.items() if u.casefold() == unit.casefold()), reverse=True)
-            if not scored or scored[0][0] < .6 or (len(scored) > 1 and scored[1][:2] == scored[0][:2]):
-                return []
-            n, u, price = rows[scored[0][2]]
-            out.append((int(qty.replace(".", "")), scored[0][2], n, u, int(price.replace(".", ""))))
-    return out
+    items, problems = _parse_order(query, evidence)
+    return [] if problems else items
 
 
 _ORDER_ASK = re.compile(r"báo giá|thành tiền|tổng tiền|tính tiền|bao nhiêu tiền|hết bao nhiêu|đơn này|đơn hàng này", re.I)
@@ -1890,8 +2061,9 @@ def order_from_documents(query: str, chunks) -> tuple[str, str]:
     if not _ORDER_ASK.search(query or ""):
         return "", ""
     prices = "\n".join(c.text or "" for c in chunks if "|" in (c.text or ""))
-    if len(order_items(query, prices)) >= 2:
-        return "", ""  # câu hỏi đã tự mang danh sách
+    own, bad = _parse_order(query, prices)
+    if own or bad:
+        return "", ""  # câu hỏi đã tự mang danh sách (15/12 QA-02: "34 ram G01, 25 hộp B01" bị nối thêm đơn Hoa Mai)
     units = "|".join(sorted({re.escape(u.casefold()) for r in _code_tables(prices).values() for _n, u, _v in r.values()}, key=len, reverse=True))
     if not units:
         return "", ""
@@ -1937,10 +2109,16 @@ def order_price_chunks(query: str, chunks) -> list:
 
 def order_total_block(query: str, evidence: str) -> tuple[str, set[str]]:
     """Thành tiền từng dòng và tổng của danh sách mua, do mã tính từ bảng giá (không qua mô hình)."""
-    items = order_items(query, evidence)
+    items, problems = _parse_order(query, evidence)
+    vnd = lambda v: f"{v:,}".replace(",", ".")  # noqa: E731
+    if problems and (items or any("không khớp" not in p for p in problems)):
+        # 15/12 (QA-03/04): thiếu một dòng hoặc số lượng sai thì không công bố tổng của cả đơn
+        done = "; ".join(f"{q} {u} {c} × {vnd(p)} = {vnd(q * p)}" for q, c, _n, u, p in items)
+        return ("\n\n[KIỂM TRA DANH SÁCH MUA BẰNG MÁY]: " + "; ".join(problems)
+                + ". KHÔNG tính tổng tiền cho cả đơn khi còn dòng chưa hợp lệ hoặc chưa khớp bảng giá; nêu rõ dòng nào cần người hỏi xác nhận lại."
+                + (f" Các dòng đã khớp bảng giá: {done}." if done else "")), {str(v) for q, _c, _n, _u, p in items for v in (q * p, p)}
     if len(items) < 2:
         return "", set()
-    vnd = lambda v: f"{v:,}".replace(",", ".")  # noqa: E731
     total = sum(q * p for q, _c, _n, _u, p in items)
     lines = [f"- tien_{c} = {q} {u} × {vnd(p)} ({n}) = {vnd(q * p)} (raw: {q * p})" for q, c, n, u, p in items]
     lines.append("- tong_tien_hang = " + " + ".join(f"tien_{c}" for _q, c, *_ in items) + f" = {vnd(total)} (raw: {total})")

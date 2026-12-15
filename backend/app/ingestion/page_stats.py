@@ -18,6 +18,7 @@ class PageProbe:
     def __init__(self, page):
         self.images: list[tuple[object, float]] = []
         self.content = 0
+        self.hidden_text = False  # lớp chữ vô hình do máy quét chèn dưới ảnh trang (Tr 3)
         try:
             box = page.mediabox
             self.area = abs(float(box.width) * float(box.height)) or 1.0
@@ -34,6 +35,8 @@ class PageProbe:
             self.area, self.names = 1.0, {}
 
     def __call__(self, op, args, cm, _tm) -> None:
+        if op == b"Tr" and args and int(args[0]) == 3:
+            self.hidden_text = True
         if op == b"Do" and args and args[0] in self.names:
             self.images.append((self.names[args[0]], min(1.0, abs(cm[0] * cm[3] - cm[1] * cm[2]) / self.area)))
 

@@ -1,5 +1,6 @@
 // Trang Soạn thảo AI (30/11): kiểu dữ liệu, giấy mẫu thu nhỏ và cách ráp văn bản dùng chung cho ba màn hình.
 import React from 'react';
+import { langOf } from './LetterFrame';
 import type { ComposerLayout, ComposerSectionResult, ComposerTemplate, ComposerTemplateId } from '../../services/api';
 
 /** Mục trên giấy: ngoài trạng thái của máy chủ còn có "lỗi/chưa viết" và "đã sửa tay, chưa kiểm lại". */
@@ -11,6 +12,7 @@ export const TONES = [['formal', 'Trang trọng'], ['concise', 'Súc tích'], ['
 export const LENGTHS = [['short', 'Ngắn'], ['standard', 'Vừa'], ['long', 'Dài']] as const;
 export const STATUS: Record<Sec['status'], [string, string]> = {
   COMPLETE: ['ok', 'Đủ căn cứ'], PARTIAL: ['warn', 'Cần đối chiếu'], NO_EVIDENCE: ['none', 'Thiếu tài liệu'], FAILED: ['bad', 'Chưa viết được'], EDITED: ['edit', 'Đã sửa, chưa kiểm lại'],
+  USER_INPUT: ['user', 'Viết theo lời bạn'],
 };
 
 /** Đoán loại văn bản từ lời yêu cầu (chưa bấm chọn loại nào). */
@@ -18,13 +20,16 @@ export function inferTemplate(text: string): ComposerTemplateId | null {
   const t = text.toLowerCase();
   const rules: [RegExp, ComposerTemplateId][] = [
     [/công văn/, 'official_letter'], [/quyết định/, 'decision'], [/biên bản (?:cuộc )?họp|họp giao ban/, 'minutes'],
-    [/xin (?:việc|(?:vào |đi |được )?thực tập)|ứng tuyển|thư xin/, 'application'],
+    [/(?:đơn|giấy)\s+(?:xin|đề nghị|đăng ký|khiếu nại|xác nhận|cam kết|tường trình)/, 'petition'],
+    [/xin (?:việc|(?:vào |đi |được )?thực tập)|ứng tuyển|thư xin|cover letter/, 'application'],
     [/email|e-mail|thư (?:gửi|mời|điện tử)|viết thư/, 'email'], [/thông báo/, 'announcement'], [/tiến độ|báo cáo (?:tuần|tháng)/, 'progress'],
     [/rà soát|tuân thủ|biên bản/, 'compliance'], [/so sánh|ưu nhược|đối chiếu phương án/, 'comparison'], [/kế hoạch|lộ trình/, 'plan'],
     [/tờ trình|báo cáo/, 'report'], [/đề xuất/, 'proposal'], [/hướng dẫn|quy trình từng bước/, 'guide'], [/hỏi đáp|faq/, 'faq'],
     [/bài giảng|giáo án|đề cương/, 'lesson'], [/tóm tắt|tổng hợp/, 'briefing'],
   ];
-  return rules.find(([re]) => re.test(t))?.[1] ?? null;
+  // thể thức được gọi tên trước là loại văn bản: "biên bản họp…; quyết định giao Lan" là biên bản
+  const named = rules.slice(0, 7).map(([re, id]) => [t.search(re), id] as const).filter(([at]) => at >= 0).sort((a, b) => a[0] - b[0]);
+  return named[0]?.[1] ?? rules.find(([re]) => re.test(t))?.[1] ?? null;
 }
 
 export const cleanTitle = (raw: string) => (raw || '').replace(/^(?:(?:phần|mục|chương)\s+)?(?:\d+(?:\.\d+)*|[IVXLCDM]+)\s*[.):\-–]\s+/i, '').trim() || raw;
@@ -45,11 +50,22 @@ export function toMarkdown(title: string, sections: Sec[], layout: ComposerLayou
   const mark = (s: Sec) => (cites && s.sources?.length ? ` ${s.sources.map(r => `[${refs.no(r.chunk_id)}]`).join('')}` : '');
   const withMark = (s: Sec) => { const c = s.content.trim(); return /\|\s*$/.test(c) ? (mark(s) ? `${c}\n\nNguồn:${mark(s)}` : c) : c + mark(s); };
   const tail = cites && refs.list.length ? `\n\n## Tài liệu căn cứ\n\n${refs.list.map((r, i) => `[${i + 1}] ${r.source_name}, đoạn ${r.index + 1}`).join('\n\n')}\n` : '\n';
+  if (layout === 'petition') {
+    const v = (k: string) => details[k]?.trim(), me = v('pronoun')?.toLowerCase() === 'em' ? 'Em' : 'Tôi';
+    const lines = [v('signer') && `${me} tên là: ${v('signer')}`, v('birthday') && `Ngày sinh: ${v('birthday')}`, v('study') && `Hiện là: ${v('study')}`, v('phone') && `Điện thoại: ${v('phone')}`, v('email') && `Email: ${v('email')}`].filter(Boolean);
+    return `# ${title}\n\n${v('recipient') ? `Kính gửi: ${v('recipient')}\n\n` : ''}${lines.length ? `${lines.join('\n\n')}\n\n` : ''}${done.map(withMark).join('\n\n')}\n\nNgười làm đơn${v('signer') ? `\n\n**${v('signer')}**` : ''}${tail}`;
+  }
   if (layout === 'letter') {
     const to = details.recipient?.trim(), by = details.signer?.trim();
+    if (langOf(done.map(s => s.content).join(' ')) === 'en') return `# ${title}\n\n${details.position ? 'Dear Hiring Manager,' : 'Dear Sir or Madam,'}\n\n${done.map(withMark).join('\n\n')}\n\nYours sincerely,${by ? `\n\n**${by}**` : ''}${tail}`;
     return `# ${title}\n\n${to ? `Kính gửi: ${to}\n\n` : ''}${done.map(withMark).join('\n\n')}\n\nTrân trọng,${by ? `\n\n**${by}**` : ''}${tail}`;
   }
   return `# ${title}\n\n${done.map((s, i) => `## ${i + 1}. ${cleanTitle(s.title)}\n\n${withMark(s)}`).join('\n\n')}${tail}`;
+}
+
+/** Chỉ phần thân, dùng khi phần đầu và chữ ký do mẫu thư, đơn in ra. */
+export function bodyMarkdown(sections: Sec[], cites: boolean): string {
+  return toMarkdown('', sections, 'letter', {}, cites).replace(/^# \n\n/, '').replace(/^Dear [^\n]+\n\n/, '').replace(/\n\n(?:Trân trọng|Yours sincerely),(?=\n|$)/, '');
 }
 
 /** Đầu tờ giấy theo thể thức: văn bản hành chính có quốc hiệu, email có khung thư, còn lại chỉ có tên loại. Có onOrg thì điền thẳng trên giấy. */

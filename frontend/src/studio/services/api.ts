@@ -289,7 +289,7 @@ export async function getDocuments(ws?: WorkspaceId): Promise<DocumentInfo[]> {
     return rows.map(s => ({
       id: s.source_id, source_file: s.source_name, chunks_count: s.chunk_count, file_type: (s.source_name.split('.').pop() || '').toLowerCase(),
       domain_tags: [], status: String(s.status || '').toLowerCase() === 'failed' ? 'failed' : 'indexed',
-      classification: s.classification, department_id: s.department_id, owner: s.owner, mine: s.mine, can_delete: s.can_delete,
+      classification: s.classification, department_id: s.department_id, owner: s.owner, mine: s.mine, can_delete: s.can_delete, can_share: s.can_share, by_executive: s.by_executive,
       created_at: s.created_at ?? undefined, doc_type: s.doc_type ?? null, ...withPages(s),
     })) as unknown as DocumentInfo[];
   }
@@ -339,7 +339,7 @@ export async function getDocumentChunks(docId: number | string): Promise<ChunkIn
 }
 
 export const MAX_UPLOAD_MB = 20;  // khớp MAX_DOCUMENT_BYTES ở backend
-export async function uploadDocument(file: File, ws?: WorkspaceId, publish?: { classification: Classification; department_id?: string | null }): Promise<{ filename: string; chunks_created: number; status: string; message: string; source_id?: string }> {
+export async function uploadDocument(file: File, ws?: WorkspaceId, publish?: UploadScope): Promise<{ filename: string; chunks_created: number; status: string; message: string; source_id?: string; already?: Classification }> {
   if (file.size > MAX_UPLOAD_MB * 1_000_000) throw new Error(`Tệp vượt quá ${MAX_UPLOAD_MB} MB.`);
   const form = new FormData();
   form.append('file', file);
@@ -355,9 +355,16 @@ export async function uploadDocument(file: File, ws?: WorkspaceId, publish?: { c
   }
   const data = await call<any>('/sources/file', { method: 'POST', body: form });
   // trong không gian tổ chức: nộp ngay với mức mật đã chọn trước khi tải (tài liệu Mật không lộ dù một khoảnh khắc)
-  if (data.source_id && isOrgId(ws)) await publishSource(ws, data.source_id, publish ?? { classification: 'DEPARTMENT' });
+  let sourceId = data.source_id;
+  let already: Classification | undefined;
+  if (sourceId && isOrgId(ws)) {
+    const put = await publishSource(ws, sourceId, publish ?? { classification: 'DEPARTMENT' })
+      .catch((e: Error) => { throw new Error(`${e.message} Tệp chưa vào tổ chức, đang nằm ở kho cá nhân của bạn.`); });
+    // tải lại đúng tệp đã có: máy chủ giữ bản cũ cùng mức mật của nó
+    sourceId = put.source_id; already = put.already_in_space ? put.classification : undefined;
+  }
   else if (data.source_id) await assignToWorkspace(ws ?? '', 'source', data.source_id);
-  return { filename: file.name, chunks_created: data.chunks_added ?? 0, status: 'ok', message: '', source_id: data.source_id };
+  return { filename: file.name, chunks_created: data.chunks_added ?? 0, status: 'ok', message: '', source_id: sourceId, already };
 }
 
 export async function importRemoteDocument(
@@ -647,6 +654,7 @@ export type ChatStreamEvent =
   | { type: 'progress'; stage: string; run_id?: string; task_id?: string; domain?: string; classification?: string; mode_requested?: string; route_effective?: string; agents?: string[] }
   | { type: 'answer'; text: string }
   | { type: 'queue'; position: number };
+const STREAM_QUIET_MS = 45_000;
 async function postStream(payload: Record<string, unknown>, onEvent: (e: ChatStreamEvent) => void): Promise<Cap1Run> {
   const res = await netFetch(`${API}${scoped('/chat/stream')}`, {
     method: 'POST', credentials: 'same-origin', body: JSON.stringify(payload),
@@ -666,14 +674,21 @@ async function postStream(payload: Record<string, unknown>, onEvent: (e: ChatStr
       for (let i = 0; i < 60; i++) {
         await new Promise(r => setTimeout(r, 5000));
         const run = await call<Cap1Run>(`/runs/${encodeURIComponent(runId)}`).catch(() => null);
-        if (run) return run;
+        // đang chạy thì máy chủ đã có bản ghi nhưng câu trả lời còn trống: chờ tiếp
+        if (run?.status === 'INTERRUPTED') throw new Error('Máy chủ vừa khởi động lại khi đang trả lời. Câu hỏi vẫn được giữ, bạn gửi lại nhé.');
+        if (run && !/^(PENDING|RUNNING)$/.test(run.lifecycle_status ?? '')) return run;
       }
     }
     throw new Error('Kết nối bị ngắt trước khi có câu trả lời. Câu hỏi vẫn được giữ, bạn thử gửi lại nhé.');
   };
   for (;;) {
     let value: string | undefined, done: boolean;
-    try { ({ value, done } = await reader.read()); } catch { return recover(); }
+    // máy chủ gửi nhịp đều đặn; im lặng quá lâu là kết nối đã chết dù trình duyệt không báo lỗi (máy chủ tắt đột ngột sau proxy, máy vừa ngủ dậy)
+    let quiet: ReturnType<typeof setTimeout> | undefined;
+    try {
+      ({ value, done } = await Promise.race([reader.read(), new Promise<never>((_, no) => { quiet = setTimeout(() => no(new Error('im lặng')), STREAM_QUIET_MS); })]));
+    } catch { void reader.cancel().catch(() => undefined); return recover(); }
+    finally { clearTimeout(quiet); }
     if (value) buf += value;
     let nl: number;
     while ((nl = buf.indexOf('\n')) >= 0) {
@@ -704,7 +719,7 @@ export interface TraceResult {
   covered_points: string[]; missing_points: string[]; note: string; flags: string[];
   input_tokens: number; output_tokens: number; latency_ms: number;
 }
-export interface SavedReport { report_id: string; workspace_id: string | null; kind: string; title: string; created_at: string; updated_at?: string; pinned?: boolean; tool?: string | null; payload?: any }
+export interface SavedReport { report_id: string; workspace_id: string | null; kind: string; title: string; created_at: string; updated_at?: string; pinned?: boolean; tool?: string | null; payload?: any; template_id?: string | null; source_count?: number; space_id?: string | null; locked?: boolean }
 
 /** coded: yêu cầu có mã FR-/NFR-…; list: dòng gạch đầu dòng/đánh số của một tài liệu danh mục. */
 export const extractRequirements = (sourceId: string, mode: 'coded' | 'list' = 'coded') =>
@@ -734,7 +749,9 @@ export const checkConditions = (question: string, caseText: string, sourceIds: s
 export const extractProcedure = (topic: string, sourceIds: string[]) =>
   post<ProcedureResult>('/studio/casework/procedure', { topic, source_ids: sourceIds, domain_pack: domainPack ?? undefined });
 export const getSecurityControls = () => call<{ standard: string; controls: TraceRequirement[] }>('/studio/security/controls');
-export const listReports = (kind: string) => call<SavedReport[]>(`/studio/reports?kind=${encodeURIComponent(kind)}`);
+export const listReports = (kind: string, q = '', offset = 0) => call<SavedReport[]>(`/studio/reports?kind=${encodeURIComponent(kind)}${offset ? `&offset=${offset}` : ''}${q ? `&q=${encodeURIComponent(q)}` : ''}`);
+/** Bài đang soạn nằm đúng không gian đang mở (cá nhân hoặc tổ chức) thì sửa tiếp được; không thì chỉ lưu thành bản mới. */
+export const savedHere = (r: SavedReport) => (r.space_id ?? null) === orgScope;
 export const REPORT_PAGE = 100;
 export const listAllReports = (q = '', offset = 0) => call<SavedReport[]>(`/studio/reports?offset=${offset}${q ? `&q=${encodeURIComponent(q)}` : ''}`);
 /** Kết quả có nguồn đã bị xóa hoặc đã có bản thay thế. */
@@ -860,7 +877,9 @@ export const explainSelection = (sourceName: string, selection: string, context:
   post<{ explanation: string; example: string } & Measured>('/studio/explain', { source_name: sourceName, selection, context });
 export const answerReport = (runId: string) => post<{ title: string; markdown: string } & Measured>('/studio/answer-report', { run_id: runId });
 export interface DocxTemplatePayload {
-  mode?: 'admin' | 'academic';
+  mode?: 'admin' | 'academic' | 'letter' | 'petition';
+  details?: Record<string, string>;
+  lang?: 'vi' | 'en';
   org: string;
   unit?: string;
   place: string;
@@ -882,6 +901,16 @@ export async function exportDocx(markdown: string, template?: DocxTemplatePayloa
   return res.blob();
 }
 export interface QualityIssue { level: 'high' | 'medium' | 'low'; code: string; message: string }
+/** PDF do máy chủ tạo từ đúng bản Word đó. null: máy chủ không có công cụ đổi PDF, nơi gọi dùng hộp thoại in. */
+export async function exportPdf(markdown: string, template?: DocxTemplatePayload): Promise<Blob | null> {
+  const res = await fetch(`${API}${scoped('/studio/export/pdf')}`, {
+    method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ markdown, template, include_charts: template?.include_charts ?? true }),
+  });
+  if (res.status === 503 || res.status === 404) return null;
+  if (!res.ok) throw new Error(`Không tạo được tệp PDF (HTTP ${res.status})`);
+  return res.blob();
+}
 export interface LibraryQuality {
   documents: number; with_issues: number;
   duplicates: { a: string; b: string; a_id: string; b_id: string; score: number; numbers_differ?: boolean }[];
@@ -1003,7 +1032,7 @@ export interface OrgMember { user_id: string; display_name: string; email: strin
 export interface OrgDetail extends OrgNaming { space_id: string; name: string; description: string; me: { level: MemberLevel; department_id: string | null; is_owner: boolean }; departments: OrgDepartment[]; members: OrgMember[] }
 export interface OrgInvite { invite_id: string; kind: 'USER' | 'LINK' | 'CODE'; invitee: string | null; level: MemberLevel; department_id: string | null; expires_at: string | null; max_uses: number | null; use_count: number; revoked: boolean }
 export interface MyInvite extends OrgNaming { invite_id: string; space_id: string; space_name: string; inviter: string; level: MemberLevel; department_id: string | null; expires_at: string | null }
-export interface OrgSource { source_id: string; source_name: string; status: string; chunk_count: number; classification: Classification; department_id: string | null; owner: string; mine: boolean; can_delete: boolean; created_at: string | null; doc_type?: string | null }
+export interface OrgSource { source_id: string; source_name: string; status: string; chunk_count: number; classification: Classification; department_id: string | null; owner: string; mine: boolean; can_delete: boolean; can_share: boolean; by_executive: boolean; created_at: string | null; doc_type?: string | null }
 export interface OrgShare { share_id: string; user_id: string | null; user: string | null; department_id: string | null; shared_by: string }
 export interface OrgNotification { notification_id: string; kind: string; space_id: string | null; payload: Record<string, any>; read: boolean; created_at: string; avatar?: string | null }
 
@@ -1036,15 +1065,17 @@ export const revokeInvite = (id: string, invite: string) => send('DELETE', `/org
 export const myInvites = () => call<MyInvite[]>('/org/invites');
 export const answerInvite = (invite: string, decision: 'accept' | 'decline') => post<{ space_id: string }>(`/org/invites/${enc(invite)}/${decision}`, {});
 export const joinSpace = (token: string) => post<{ space_id: string; space_name: string; status: string }>('/org/join', { token });
-export const publishSource = (id: string, source: string, body: { classification: Classification; department_id?: string | null }) =>
-  post(`/org/spaces/${enc(id)}/sources/${enc(source)}/publish`, body);
+export const publishSource = (id: string, source: string, body: UploadScope) =>
+  post<{ source_id: string; classification: Classification; already_in_space: boolean }>(`/org/spaces/${enc(id)}/sources/${enc(source)}/publish`, { classification: body.classification, department_id: body.department_id });
 export const updateSource = (id: string, source: string, body: { classification?: Classification; department_id?: string }) =>
   send('PATCH', `/org/spaces/${enc(id)}/sources/${enc(source)}`, body);
 export const shareSource = (id: string, source: string, target: { user_id?: string; department_id?: string }) =>
   post<{ share_id: string }>(`/org/spaces/${enc(id)}/sources/${enc(source)}/shares`, target);
 export const listShares = (id: string, source: string) => call<OrgShare[]>(`/org/spaces/${enc(id)}/sources/${enc(source)}/shares`);
 export const unshare = (id: string, share: string) => send('DELETE', `/org/spaces/${enc(id)}/shares/${enc(share)}`);
-export interface OrgAudience { counts: Partial<Record<Classification, number | null>>; total: number; unit_name: string | null }
+export interface OrgAudience { counts: Partial<Record<Classification, number | null>>; total: number; unit_name: string | null;
+  /** chỉ có với Ban giám đốc: được gắn tài liệu vào bất kỳ đơn vị nào */
+  units?: { department_id: string; name: string; counts: Record<'DEPARTMENT' | 'RESTRICTED', number> }[] }
 export const getAudience = (id: string) => call<OrgAudience>(`/org/spaces/${enc(id)}/audience`);
 export const getNotifications = () => call<{ unread: number; items: OrgNotification[] }>('/org/notifications?limit=200');
 export const markNotificationsRead = (ids: string[] | 'all') => post<{ marked: number }>('/org/notifications/read', ids === 'all' ? { all: true } : { ids });
@@ -1091,31 +1122,49 @@ export function classChoices(t: OrgTerms, options: Classification[], current?: C
 const RANK: Record<Classification, number> = { PRIVATE: 0, COMPANY: 1, DEPARTMENT: 2, RESTRICTED: 3, SECRET: 4 };
 /** Bản sao của can_change_classification (backend/app/core/access.py) chỉ để KHÔNG hiện mức người dùng chắc chắn bị từ chối.
  * Backend vẫn là nơi quyết định. unit = đơn vị tài liệu sẽ thuộc sau khi đổi (backend tự gắn khi tài liệu chưa có). */
-export function canChangeClass(me: { level: MemberLevel; department_id: string | null }, doc: { mine: boolean; department_id: string | null; current: Classification },
+export function canChangeClass(me: { level: MemberLevel; department_id: string | null }, doc: { mine: boolean; department_id: string | null; current: Classification; by_executive?: boolean },
   next: Classification, onlyUnit: string | null): boolean {
   if (next === doc.current) return true;
   if (!SETTABLE[me.level].includes(next)) return false;
   const bound = next === 'DEPARTMENT' || next === 'RESTRICTED';
-  // backend chỉ tự gắn đơn vị khi mức mới cần đơn vị
-  const unit = doc.department_id ?? (bound ? me.department_id ?? onlyUnit : null);
+  // backend chỉ tự gắn đơn vị khi mức mới cần đơn vị, và chỉ cho Ban giám đốc hoặc người đăng
+  const unit = doc.department_id ?? (bound && (me.level === 'EXECUTIVE' || doc.mine) ? me.department_id ?? onlyUnit : null);
   if (bound && !unit) return false;
   if (me.level === 'EXECUTIVE') return true;
   if (doc.current === 'SECRET' || next === 'SECRET') return false;
   if (next === 'PRIVATE') return doc.current === 'PRIVATE' && doc.mine;
-  if (me.level === 'MANAGER' && unit && unit === me.department_id) return true;
+  if (me.level === 'MANAGER' && unit && unit === me.department_id && !doc.by_executive) return true;
   return doc.mine && (doc.current === 'PRIVATE' || RANK[next] > RANK[doc.current]);
 }
 /** Câu kết quả cho thẻ chọn phạm vi: nói AI XEM ĐƯỢC thay vì tên mức. Thứ tự từ rộng đến hẹp. */
 export const SCOPE_ORDER: Classification[] = ['COMPANY', 'DEPARTMENT', 'RESTRICTED', 'SECRET', 'PRIVATE'];
 export function scopeTitle(t: OrgTerms, c: Classification, unitName?: string | null): string {
-  const unit = unitName ? `${t.unit} ${unitName}` : `${t.unit} của bạn`;
+  // đơn vị đã tên "Phòng Kinh doanh" thì không lặp chữ phòng; "Trưởng phòng" + "phòng Kinh doanh" thành "Trưởng phòng Kinh doanh"
+  const starts = (v: string) => v.toLowerCase().startsWith(`${t.unit.toLowerCase()} `);
+  const unit = !unitName ? `${t.unit} của bạn` : starts(unitName) ? unitName : `${t.unit} ${unitName}`;
+  const bare = unitName && starts(unitName) ? unitName.slice(t.unit.length + 1) : unitName;
+  const head = t.MANAGER.toLowerCase().endsWith(t.unit.toLowerCase()) ? `${t.MANAGER} ${bare}` : `${t.MANAGER} ${unit}`;
   switch (c) {
     case 'COMPANY': return `Mọi người trong ${t.org}`;
     case 'DEPARTMENT': return t.single ? `Mọi người trong ${t.org}` : `Mọi người trong ${unit}`;
-    case 'RESTRICTED': return t.single || !unitName ? `${t.MANAGER} và ${t.EXECUTIVE}` : `${t.MANAGER} ${unit} và ${t.EXECUTIVE}`;
+    case 'RESTRICTED': return t.single || !unitName ? `${t.MANAGER} và ${t.EXECUTIVE}` : `${head} và ${t.EXECUTIVE}`;
     case 'SECRET': return `Chỉ ${t.EXECUTIVE}`;
     default: return 'Chỉ mình tôi';
   }
+}
+export interface UploadScope { classification: Classification; department_id?: string | null }
+export interface ScopeChoice extends UploadScope { key: string; title: string; note: string; off?: string }
+/** Các phạm vi chọn được khi tải tài liệu. Ban giám đốc có nhiều đơn vị: mỗi đơn vị thành một dòng riêng, không đoán hộ. */
+export function uploadScopes(t: OrgTerms, level: MemberLevel, aud: OrgAudience | null): ScopeChoice[] {
+  const note = (c: Classification, n?: number | null) => c === 'PRIVATE' ? 'Bản nháp, công bố sau'
+    : typeof n === 'number' ? `${n} người xem được · ${t.cls[c]}` : t.cls[c];
+  return SCOPE_ORDER.filter(c => classChoices(t, SETTABLE[level]).includes(c)).flatMap((c): ScopeChoice[] => {
+    if ((c === 'DEPARTMENT' || c === 'RESTRICTED') && !t.single && aud?.units?.length)
+      return aud.units.map(u => ({ key: `${c}:${u.department_id}`, classification: c, department_id: u.department_id, title: scopeTitle(t, c, u.name), note: note(c, u.counts[c]) }));
+    return [{ key: c, classification: c, title: scopeTitle(t, c, aud?.unit_name), note: note(c, aud?.counts[c]),
+      off: !aud && level === 'EXECUTIVE' && !t.single && (c === 'DEPARTMENT' || c === 'RESTRICTED') ? `Đang tải danh sách ${t.unit}…`
+        : aud?.counts[c] === null ? (level === 'EXECUTIVE' ? `Chưa có ${t.unit} nào` : `Cần thuộc một ${t.unit} để chọn mức này`) : undefined }];
+  });
 }
 // mức mật mỗi cấp bậc được đặt (khớp SETTABLE ở backend; backend vẫn là nơi quyết định)
 export const SETTABLE: Record<MemberLevel, Classification[]> = {
@@ -1338,8 +1387,8 @@ export async function streamOfficeWorkSession(
 
 // ---- Trang Soạn thảo AI đa tài liệu (11 Agent thật, NDJSON stream) ----
 export type ComposerTemplateId = 'briefing' | 'announcement' | 'comparison' | 'plan' | 'report' | 'compliance' | 'custom'
-  | 'official_letter' | 'decision' | 'minutes' | 'email' | 'application' | 'proposal' | 'progress' | 'guide' | 'faq' | 'lesson';
-export type ComposerLayout = 'numbered' | 'letter';
+  | 'official_letter' | 'decision' | 'minutes' | 'email' | 'application' | 'petition' | 'proposal' | 'progress' | 'guide' | 'faq' | 'lesson';
+export type ComposerLayout = 'numbered' | 'letter' | 'petition';
 export type ComposerLength = 'short' | 'standard' | 'long';
 export type ComposerToneId = 'formal' | 'concise' | 'technical';
 export type ComposerRewriteMode = 'shorten' | 'expand' | 'table' | 'formal' | 'simple' | 'fix' | 'custom';
@@ -1394,7 +1443,7 @@ export interface ComposerSectionResult {
   agent_name: string;
   agent_title_vi: string;
   content: string;
-  status: 'COMPLETE' | 'PARTIAL' | 'NO_EVIDENCE';
+  status: 'COMPLETE' | 'PARTIAL' | 'NO_EVIDENCE' | 'USER_INPUT';
   citations: string[];
   sources: ComposerSourceRef[];
   missing_info: string[];
@@ -1405,23 +1454,33 @@ export interface ComposerSectionResult {
   latency_ms: number;
   total_tokens: number;
   edited?: boolean;
+  /** Căn cứ của từng câu; bài lưu trước 15/12 không có. */
+  evidence?: ComposerEvidence[];
+  /** Câu đã bỏ vì hồ sơ không có. */
+  removed?: string[];
 }
+/** source: có đoạn gốc; user: lời người dùng; wish: lời chào, nguyện vọng; none: chưa chỉ ra được. */
+export interface ComposerEvidence { text: string; kind: 'source' | 'user' | 'wish' | 'none'; chunk_id?: string; source_id?: string; source_name?: string; index?: number; quote?: string }
+export interface ComposerMatch { need: string; has: 'yes' | 'no' | 'unknown'; proof: string }
+export type ComposerNotes = Partial<Record<'deadline' | 'submit_to' | 'email_subject' | 'contact_person', string>>;
 
 export type ComposerStreamEvent =
   | { type: 'outline_thinking'; message: string }
   | { type: 'outline_ready'; title: string; sections: ComposerOutlineSection[] }
+  | { type: 'details'; title: string; details: Record<string, string>; filled: string[]; match: ComposerMatch[]; notes: ComposerNotes; has_profile: boolean }
   | { type: 'session_start'; title: string; template_id: ComposerTemplateId; docx_kind: string; tone: ComposerToneId; total_sections: number }
   | { type: 'section_thinking'; index: number; section_id: string; title: string; agent_id: string; agent_name: string; agent_title_vi: string }
   | { type: 'section_done'; index: number; section: ComposerSectionResult }
   | { type: 'section_error'; index: number; section_id: string; title: string; error: string }
+  | { type: 'section_skipped'; index: number; section_id: string }
   | { type: 'session_done'; completed_sections: number; total_sections: number; grounded_complete: number; total_tokens: number; total_latency_ms: number };
 
 export const getComposerTemplates = () =>
   call<{ templates: ComposerTemplate[]; tones: ComposerTone[]; specialists: ComposerSpecialist[] }>('/studio/composer/templates');
 
-export const pickComposerSources = (body: { instruction: string; template_id: ComposerTemplateId }) => post<{ source_ids: string[] }>('/studio/composer/pick-sources', body);
-export const checkComposerSection = (body: { section_title: string; content: string; template_id: ComposerTemplateId; source_ids: string[]; details?: Record<string, string> }) =>
-  post<Pick<ComposerSectionResult, 'status' | 'citations' | 'sources' | 'missing_info' | 'warnings' | 'unsupported_numbers' | 'unsupported_articles' | 'evidence_chunks'>>('/studio/composer/check-section', body);
+export const pickComposerSources = (body: { instruction: string; template_id: ComposerTemplateId; source_ids?: string[] }) => post<{ source_ids: string[] }>('/studio/composer/pick-sources', body);
+export const checkComposerSection = (body: { section_title: string; content: string; template_id: ComposerTemplateId; source_ids: string[]; details?: Record<string, string>; instruction?: string }) =>
+  post<Pick<ComposerSectionResult, 'status' | 'evidence' | 'citations' | 'sources' | 'missing_info' | 'warnings' | 'unsupported_numbers' | 'unsupported_articles' | 'evidence_chunks'>>('/studio/composer/check-section', body);
 export const rewriteComposerText = (body: { text: string; context: string; mode: 'shorten' | 'expand' | 'formal' | 'simple'; source_ids: string[] }) =>
   post<{ text: string; total_tokens: number }>('/studio/composer/rewrite-text', body);
 export const suggestComposerOutline = (body: { source_ids: string[]; template_id: ComposerTemplateId; instruction?: string; length?: ComposerLength; details?: Record<string, string> }) =>
@@ -1440,6 +1499,9 @@ export const rewriteComposerSection = (body: {
   tone: ComposerToneId;
   agent_id?: string;
   source_ids: string[];
+  template_id?: ComposerTemplateId;
+  instruction?: string;
+  details?: Record<string, string>;
 }) => post<ComposerSectionResult>('/studio/composer/rewrite-section', body);
 
 export const addComposerSection = (body: {
@@ -1452,6 +1514,7 @@ export const addComposerSection = (body: {
   agent_id?: string;
   source_ids: string[];
   existing_titles?: string[];
+  existing_text?: string;
   section_id?: string;
   length?: ComposerLength;
   details?: Record<string, string>;

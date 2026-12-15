@@ -3,7 +3,9 @@ import threading
 
 import hashlib
 import hmac
+import itertools
 import json
+import logging
 import re
 import os
 import secrets
@@ -46,6 +48,8 @@ from app.storage.postgres.models import (
     ConversationRecord,
     KnowledgeChunkRecord,
     KnowledgeSourceRecord,
+    OrgSecretAccessRecord,
+    OrgSourceShareRecord,
     PasswordResetTokenRecord,
     RunRecord,
     SessionRecord,
@@ -734,6 +738,49 @@ def page_fields(source: KnowledgeSourceRecord, pages: dict[str, list[int]]) -> d
     return out
 
 
+def move_into_space(db: Session, row: KnowledgeSourceRecord, space_id: str, department_id: str | None,
+                    classification: str) -> tuple[KnowledgeSourceRecord, tuple[str, list[str]] | None]:
+    """Đưa tài liệu cá nhân vào tổ chức. Trả (bản nằm trong tổ chức, (mã, mã vector) của bản thừa đã xóa hoặc None).
+
+    Cùng người tải lại đúng tệp đã có ở đó thì KHÔNG tạo bản thứ hai và KHÔNG đổi mức mật, đơn vị, chia sẻ đang đặt:
+    nếu không, tải lại sẽ thành cách hạ mức Mật. Bản cũ đang hỏng thì bản mới thay chỗ, giữ nguyên các thiết lập đó.
+    Nơi gọi commit xong phải gọi drop_derived cho bản thừa.
+    """
+    file_hash = (row.display_metadata or {}).get("source_hash")
+    twin = next((t for t in db.scalars(select(KnowledgeSourceRecord).where(
+        KnowledgeSourceRecord.owner_user_id == row.owner_user_id, KnowledgeSourceRecord.space_id == space_id,
+        KnowledgeSourceRecord.source_name == row.source_name, KnowledgeSourceRecord.source_id != row.source_id))
+        if file_hash and (t.display_metadata or {}).get("source_hash") == file_hash), None)
+    if twin is None:
+        row.space_id, row.department_id, row.classification = space_id, department_id, classification
+        return row, None
+    keep, drop = (row, twin) if twin.status != "READY" and row.status == "READY" else (twin, row)
+    if keep is row:
+        row.space_id, row.department_id, row.classification = space_id, twin.department_id, twin.classification
+        db.flush()
+        for model in (OrgSourceShareRecord, OrgSecretAccessRecord):
+            db.execute(sa_update(model).where(model.source_id == twin.source_id).values(source_id=row.source_id))
+    vectors = [f"{drop.owner_user_id}:{cid}" for cid in db.scalars(
+        select(KnowledgeChunkRecord.chunk_id).where(KnowledgeChunkRecord.source_id == drop.source_id))]
+    dropped = (drop.source_id, vectors)
+    db.execute(delete(KnowledgeSourceRecord).where(KnowledgeSourceRecord.source_id == drop.source_id))
+    return keep, dropped
+
+
+def drop_derived(dropped: tuple[str, list[str]] | None, vector_store: Any) -> None:
+    """Dọn tệp gốc và vector của bản thừa sau khi CSDL đã commit. Lỗi ở đây chỉ để lại rác, không lộ gì."""
+    if dropped is None:
+        return
+    source_files.remove([dropped[0]])
+    if dropped[1]:
+        try:
+            store = vector_store() if vector_store else None
+            if store is not None:
+                store.delete(dropped[1])
+        except Exception:
+            logging.getLogger(__name__).warning("Không dọn được vector của %s", dropped[0], exc_info=True)
+
+
 class PostgresSourceStore:
     """A source/chunk store bound to one authenticated user and one scope.
 
@@ -761,6 +808,18 @@ class PostgresSourceStore:
         allowed = self.scope_source_ids()
         return [KnowledgeSourceRecord.source_id.in_(sorted(allowed))] if allowed else [false()]
 
+    def _own_source_id(self, original: str) -> str:
+        """Mã ổn định theo người, tên và nội dung, riêng cho phạm vi này.
+
+        Bản đã nộp vào tổ chức giữ nguyên mã của nó; tải lại cùng tệp thì nhận mã khác, không ghi đè lên bản đó."""
+        with self.session_factory() as db:
+            for n in itertools.count():
+                seed = f"{self.owner_user_id}\0{original}" + (f"\0{n}" if n else "")
+                source_id = "src_" + hashlib.sha256(seed.encode("utf-8")).hexdigest()[:16]
+                row = db.get(KnowledgeSourceRecord, source_id)
+                if row is None or (row.owner_user_id == self.owner_user_id and row.space_id == self.space_id):
+                    return source_id
+
     def import_text(
         self,
         source_name: str,
@@ -776,9 +835,7 @@ class PostgresSourceStore:
         original_source_id = "src_" + hashlib.sha256(
             (str(source_name).strip() + "\0" + clean_text).encode("utf-8")
         ).hexdigest()[:16]
-        source_id = "src_" + hashlib.sha256(
-            f"{self.owner_user_id}\0{original_source_id}".encode("utf-8")
-        ).hexdigest()[:16]
+        source_id = self._own_source_id(original_source_id)
         metadata = {
             "storage": "postgresql",
             "indexing_version": "s2-lifecycle-v1",

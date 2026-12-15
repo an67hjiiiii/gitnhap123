@@ -79,8 +79,15 @@ _ASKS = (r"\bbao nhieu\b", r"\bai\b", r"\bbao lau\b", r"\bthe nao\b", r"\bnhung 
 _ENUM_PARTS = re.compile(r"(?:^|\s)(?:\(\s*[1-9]\s*\)|[1-9]\))\s+|^\s*[1-9]\.\s+", re.M)
 
 
+_INLINE_ENUM = re.compile(r"(?:^|[\s:;])([1-9])\.\s+(?=[^\W\d_])")
+
+
 def is_multi_part(text: str) -> bool:
     if len(_ENUM_PARTS.findall(text)) >= 2 or text.count("?") >= 2:
+        return True
+    # 15/12 (kiểm toán QA-01): "… ba việc: 1. Tính … 2. Đơn này … 3. Trước khi …" dán thành một dòng vẫn là ba việc
+    nums = _INLINE_ENUM.findall(text)
+    if any(nums[i:i + 2] == ["1", "2"] for i in range(len(nums))):
         return True
     spans = [m.span() for p in _ASKS if (m := re.search(p, text))]
     # 29/11: "có điều khoản nào bất lợi không" là MỘT câu hỏi: vế "nào" nằm trong vế "có … không" thì không tính riêng

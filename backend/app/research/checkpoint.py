@@ -13,8 +13,10 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any
 
-from sqlalchemy import select, update
+from sqlalchemy import or_, select
 
+from app.core.access import referenced_source_ids, visible_source_ids
+from app.research.planning_retrieval import planning_source_ids
 from app.storage.postgres.models import RunCheckpointRecord, RunRecord
 
 SNAPSHOT_TASK_ID = "__SNAPSHOT__"
@@ -122,6 +124,12 @@ def load_run_checkpoints(
                 raise PermissionError("forbidden")
         elif not is_admin and str(rows[0].owner_user_id) != str(owner_user_id):
             raise PermissionError("forbidden")
+        # mốc lưu chứa câu trả lời từng việc: mất quyền với tài liệu gốc thì ẩn như lượt chạy (PostgresRunStore.get)
+        if row_space_id is not None and not (
+            referenced_source_ids([r.payload for r in rows]) - planning_source_ids()
+            <= visible_source_ids(db, str(owner_user_id), row_space_id)
+        ):
+            raise PermissionError("source access revoked")
         snapshot = None
         verified_tasks: dict[str, dict[str, Any]] = {}
         max_attempt = 1
@@ -164,13 +172,15 @@ def mark_interrupted_runs(session_factory) -> int:
     if session_factory is None:
         return 0
     with session_factory() as db:
-        res = db.execute(
-            update(RunRecord)
-            .where(RunRecord.status.in_(("PENDING", "RUNNING")))
-            .values(status="INTERRUPTED")
-        )
+        # lượt đang chạy lưu status rỗng, trạng thái thật nằm ở extra_data.lifecycle_status (PostgresRunStore.save)
+        running = ("PENDING", "RUNNING")
+        rows = db.scalars(select(RunRecord).where(or_(
+            RunRecord.status.in_(running), RunRecord.extra_data["lifecycle_status"].as_string().in_(running)))).all()
+        for row in rows:
+            row.status = "INTERRUPTED"
+            row.extra_data = {**(row.extra_data or {}), "status": "INTERRUPTED", "lifecycle_status": "INTERRUPTED"}
         db.commit()
-        return int(res.rowcount or 0)
+        return len(rows)
 
 
 __all__ = [

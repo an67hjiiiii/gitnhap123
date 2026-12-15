@@ -1,7 +1,8 @@
 // Hộp thoại gọn để nạp tài liệu từ Đường dẫn Web (URL) công khai vào kho cục bộ.
-import React, { useMemo, useState } from 'react';
+import React, { useState } from 'react';
 import { AlertCircle, Link2, ShieldCheck } from 'lucide-react';
-import { Classification, OrgTerms } from '../services/api';
+import { Classification, OrgTerms, WorkspaceId, orgTerms } from '../services/api';
+import { ScopeSelect, useUploadScope } from './UploadScope';
 import { ImportShell } from './library/ImportShell';
 
 interface RemoteImportModalProps {
@@ -10,11 +11,10 @@ interface RemoteImportModalProps {
   onImport: (payload: { url: string; title?: string; classification?: Classification; department_id?: string | null }) => Promise<void>;
   onOpenGoogleDrive?: () => void;
   inOrg?: boolean;
+  workspaceId?: WorkspaceId;
   orgLevel?: 'STAFF' | 'MANAGER' | 'EXECUTIVE';
   terms?: OrgTerms;
 }
-
-const ORG_CLS_OPTIONS: Classification[] = ['PRIVATE', 'DEPARTMENT', 'COMPANY', 'RESTRICTED', 'SECRET'];
 
 export const RemoteImportModal: React.FC<RemoteImportModalProps> = ({
   open,
@@ -22,21 +22,15 @@ export const RemoteImportModal: React.FC<RemoteImportModalProps> = ({
   onImport,
   onOpenGoogleDrive,
   inOrg = false,
+  workspaceId,
   orgLevel,
   terms,
 }) => {
   const [url, setUrl] = useState('');
   const [title, setTitle] = useState('');
-  const [classification, setClassification] = useState<Classification>(inOrg ? 'DEPARTMENT' : 'PRIVATE');
+  const { scopes, scope, setKey: setScope } = useUploadScope(inOrg && open ? String(workspaceId) : undefined, inOrg ? orgLevel : undefined, terms ?? orgTerms());
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-
-  const allowedClasses = useMemo(() => {
-    if (!inOrg) return [];
-    if (orgLevel === 'STAFF') return ORG_CLS_OPTIONS.filter(c => c === 'PRIVATE' || c === 'DEPARTMENT');
-    if (orgLevel === 'MANAGER') return ORG_CLS_OPTIONS.filter(c => c !== 'SECRET');
-    return ORG_CLS_OPTIONS;
-  }, [inOrg, orgLevel]);
 
   if (!open) return null;
 
@@ -53,7 +47,7 @@ export const RemoteImportModal: React.FC<RemoteImportModalProps> = ({
       await onImport({
         url: cleaned,
         title: title.trim() || undefined,
-        classification: inOrg ? classification : undefined,
+        ...(inOrg && scope ? { classification: scope.classification, department_id: scope.department_id } : {}),
       });
       setUrl('');
       setTitle('');
@@ -71,9 +65,8 @@ export const RemoteImportModal: React.FC<RemoteImportModalProps> = ({
       <form className="imp-form" onSubmit={submit}>
         <label className="imp-in"><Link2 size={18} aria-hidden="true" /><span className="sr">Đường dẫn trang web hoặc tệp công khai</span>
           <input data-autofocus type="url" value={url} onChange={e => { setUrl(e.target.value); setError(''); }} placeholder="https://…" disabled={busy} required /></label>
-        {inOrg && allowedClasses.length > 0 && <label className="imp-in"><ShieldCheck size={18} aria-hidden="true" /><span className="sr">Mức mật khi nộp vào tổ chức</span>
-          <select value={classification} onChange={e => setClassification(e.target.value as Classification)} disabled={busy}>
-            {allowedClasses.map(cls => <option key={cls} value={cls}>{terms?.cls?.[cls] ?? cls}</option>)}</select></label>}
+        {inOrg && scopes.length > 0 && <label className="imp-in"><ShieldCheck size={18} aria-hidden="true" /><span className="sr">Ai được xem khi nộp vào tổ chức</span>
+          <ScopeSelect scopes={scopes} value={scope?.key} onPick={setScope} disabled={busy} /></label>}
         {error && <div className="note is-error" role="alert"><AlertCircle size={16} /><span>{error}</span></div>}
         <button type="submit" className="imp-go" disabled={busy || !url.trim()}>{busy ? <><span className="spin" />Đang nạp…</> : 'Thêm vào kho'}</button>
         <details><summary>Đặt tên khác</summary><label className="imp-in"><span className="sr">Tên lưu trong kho</span>

@@ -1,5 +1,6 @@
 import { motionAllowed } from './utils/motion';
 import { OcrReviewHost } from './components/OcrReviewHost';
+import { UploadScopeHost, askUploadScope } from './components/UploadScope';
 import { flushSync } from 'react-dom';
 import { percent } from './utils/measurement';
 import { safeNext, searchForTab, tabFromSearch } from './utils/tabUrl';
@@ -17,7 +18,7 @@ import React, { useState, useEffect, useRef, lazy, Suspense } from 'react';
 import { Routes, Route, Navigate, Link, useLocation, useNavigate } from 'react-router-dom';
 import { Scale, Wrench } from 'lucide-react';
 import { PageBoundary } from '../PageBoundary';
-import type { SavedReport } from './services/api';
+import type { SavedReport, UploadScope } from './services/api';
 import { NoticeCards } from './components/ux/NoticeCards';
 import { startLive, useLive } from './services/live';
 import { REPORT_TOOL, setPendingReport } from './utils/pendingReport';
@@ -334,12 +335,23 @@ function DashboardWorkspace({
 
   useEffect(() => forgetPages, []); // đổi tài khoản: quên tên và số trang tài liệu của người trước
 
-  const handleUpload = async (file: File, publish?: { classification: Classification; department_id?: string | null }) => {
+  const lastScope = useRef<{ ws: string; scope: UploadScope | null; at: number } | null>(null);
+  const handleUpload = async (file: File, publish?: UploadScope): Promise<string | undefined> => {
+    // ô chat, trang Tài liệu, Soạn thảo không có chỗ chọn người xem: Ban giám đốc được hỏi một lần cho cả loạt tệp
+    if (inOrg && !publish && currentWs?.level === 'EXECUTIVE') {
+      const ws = String(currentWorkspaceId), last = lastScope.current;
+      const scope = last?.ws === ws && Date.now() - last.at < 500 ? last.scope
+        : await askUploadScope({ name: file.name, spaceId: ws, level: currentWs.level, terms: orgTerms(currentWs) });
+      lastScope.current = { ws, scope, at: Date.now() };
+      if (!scope) throw new Error('Đã hủy, chưa tải tệp lên.');
+      publish = { classification: scope.classification, department_id: scope.department_id };
+    }
     setIsUploading(true);
     setRobotState('searching');
     robotSpeak(`Đang phân đoạn và lưu trữ bản sao ${file.name} vào CSDL & Vector DB...`);
     try {
       const up = await uploadDocument(file, currentWorkspaceId, publish);
+      if (up.already) setToast({ text: `${file.name} đã có trong tổ chức ở mức “${orgTerms(currentWs).cls[up.already]}”. Hệ thống giữ bản đó, không tạo bản trùng.`, tone: 'ok' });
       await refreshState();
       setRobotState('happy');
       robotSpeak(`Đã chỉ mục thành công tài liệu ${file.name}!`);
@@ -352,12 +364,14 @@ function DashboardWorkspace({
           if (bad.length) setToast({ text: `${file.name}: ${bad.map(i => i.message).join(' ')}`, tone: 'warn' });
         }).catch(() => {});
       }
+      return up.source_id;
     } catch (err: any) {
       setRobotState('error');
       robotSpeak(`Lỗi tải tệp: ${err.message}`);
       throw err; // để nơi gọi hiện lỗi, không báo "Đã thêm" khi máy chủ từ chối
     } finally {
       setIsUploading(false);
+      if (lastScope.current) lastScope.current.at = Date.now();
     }
   };
 
@@ -584,6 +598,7 @@ function DashboardWorkspace({
           run: () => { setActiveConversationId(c.conversation_id); setActiveTab('orchestration'); } })),
       ]} />
       <OcrReviewHost />
+      <UploadScopeHost />
       <Header
         health={health}
         activeTab={activeTab}
@@ -595,7 +610,7 @@ function DashboardWorkspace({
         onOpenAdmin={user?.role === 'admin' ? () => switchPortal('admin') : undefined}
         docCount={documents.length}
         chunkCount={totalChunks}
-        bottom={user ? <div className="sb-kbx"><LeftPanel documents={documents} onUpload={handleUpload} onClear={handleClearDocs} onInspectDocument={handleInspectDocument}
+        bottom={user ? <div className="sb-kbx"><LeftPanel documents={documents} onUpload={async (f, p) => { await handleUpload(f, p); }} onClear={handleClearDocs} onInspectDocument={handleInspectDocument}
             onOpenPlayground={() => handleOpenPlayground()} onDeleteDocument={handleDeleteSingleDoc} isUploading={isUploading} totalChunks={totalChunks} user={user}
             orgLevel={inOrg ? currentWs?.level : undefined} terms={inOrg ? orgTerms(currentWs) : undefined} softwareFilter={isSoftware} spaceId={inOrg ? String(currentWorkspaceId) : undefined} /></div> : undefined}
       />
@@ -616,11 +631,11 @@ function DashboardWorkspace({
         {activeTab === 'orchestration' && <WorkspaceView workspaceId={currentWorkspaceId} conversationId={activeConversationId} onConversation={setActiveConversationId} onChanged={refreshConversations} userName={user?.full_name}
           docCount={documents.length} chunkCount={totalChunks} modelOk={health?.ollama_status === 'CONNECTED'}
           workspaceName={workspaces.find(w => w.id === currentWorkspaceId)?.name} recent={conversations}
-          onSeed={handleSeedDocs} onUploadFile={handleUpload} docs={documents} prefill={prefill} freshDoc={freshDoc} onOpenToolkit={() => setActiveTab('toolkit')} />}
+          onSeed={handleSeedDocs} onUploadFile={async f => { await handleUpload(f); }} docs={documents} prefill={prefill} freshDoc={freshDoc} onOpenToolkit={() => setActiveTab('toolkit')} />}
         <PageBoundary key={activeTab}><Suspense fallback={<div className="page-loading" role="status">Đang mở trang…</div>}>
         {activeTab === 'composer' && <ComposerView key={`cmp-ai-${currentWorkspaceId}`} docs={documents} workspaceId={currentWorkspaceId}
           initialReportId={composerReportId} onClearInitialReport={() => setComposerReportId(null)}
-          onUploadFile={async f => { await handleUpload(f); }}
+          onUploadFile={f => handleUpload(f)}
           onImportRemote={handleImportRemote}
           onRefreshDocs={refreshState}
           remoteImportEnabled={health?.remote_import_enabled !== false}

@@ -540,6 +540,8 @@ async def answer_vanilla(provider, query: str, evidence: list[SourceChunk], metr
                 # sửa một lần vẫn bỏ qua kết quả máy tính: báo thẳng, không để kết luận ngược đứng một mình
                 answer += f"\n\n> **Cần kiểm tra lại:** bước tính bằng mã từ tài liệu cho kết quả {left_miss}, câu trả lời trên không dùng kết quả này."
             if cond_bad and (left_cond := condition_conflicts(answer, current_q, evidence_text)):
+                if status == "COMPLETE":
+                    status = "PARTIAL"  # 15/12 (QA-08)
                 answer += ("\n\n> **Cần kiểm tra lại:** máy so sánh " + "; ".join(left_cond[:2])
                            + " trong tài liệu, trái với kết luận ở trên. Hãy đối chiếu đoạn nguồn.")
             if pct_bad:

@@ -392,7 +392,7 @@ function SpaceManager({ spaceId, docs, onOpenSpace, onChanged, onAsk, onShowAll 
           {tab === 'units' && units}
 
           {tab === 'docs' && <DocumentPanel spaceId={spaceId} space={space} docs={docs} depName={depName} busy={busy}
-            onChange={(id, classification) => run(async () => { await updateSource(spaceId, id, { classification }); return `Đã đổi mức mật thành ${t.cls[classification]}.`; }, true)}
+            onChange={(id, classification, department_id) => run(async () => { await updateSource(spaceId, id, { classification, department_id }); return `Đã đổi mức mật thành ${t.cls[classification]}.${classification === 'SECRET' ? ' Các lượt chia sẻ trước đó đã được gỡ.' : ''}`; }, true)}
             onMove={(id, dep) => run(async () => { await updateSource(spaceId, id, { department_id: dep }); return `Đã chuyển tài liệu sang ${depName[dep] ?? t.unit}.`; }, true)}
             onShare={(id, target) => run(async () => { await shareSource(spaceId, id, target); return 'Đã chia sẻ. Người nhận được báo qua chuông thông báo.'; })} />}
           {tab === 'docs' && (exec || me.is_owner) && <SecretAccessPanel spaceId={spaceId} secretLabel={t.cls.SECRET} />}
@@ -678,7 +678,7 @@ function DepartmentPanel({ space, docs, exec, busy, onAdd, onRename, onDelete }:
 
 function DocumentPanel({ spaceId, space, docs, depName, busy, onChange, onMove, onShare }: {
   spaceId: string; space: OrgDetail; docs: DocumentInfo[]; depName: Record<string, string>; busy: boolean;
-  onChange: (id: string, c: Classification) => void; onMove: (id: string, dep: string) => void; onShare: (id: string, target: { user_id?: string; department_id?: string }) => void;
+  onChange: (id: string, c: Classification, dep?: string) => void; onMove: (id: string, dep: string) => void; onShare: (id: string, target: { user_id?: string; department_id?: string }) => void;
 }) {
   const [open, setOpen] = useState<string | null>(null);
   const [q, setQ] = useState('');
@@ -690,7 +690,7 @@ function DocumentPanel({ spaceId, space, docs, depName, busy, onChange, onMove, 
   const shown = docs.filter(d => (!f || d.classification === f) && (!q.trim() || d.source_file.toLowerCase().includes(q.trim().toLowerCase())));
   return <section className="dz-card">
     <header><h3><FileText size={16} />Tài liệu <span className="og-count">{docs.length}</span></h3></header>
-    <p className="is-muted og-small">Tải tài liệu ở thanh bên. Người tải lên chỉ được nâng mức; hạ mức do {t.MANAGER} hoặc {t.EXECUTIVE} làm.</p>
+    <p className="is-muted og-small">Tải tài liệu ở thanh bên. Người tải lên chỉ được nâng mức; hạ mức do {t.MANAGER} hoặc {t.EXECUTIVE} làm. Tài liệu do {t.EXECUTIVE} đăng thì chỉ {t.EXECUTIVE} được đổi mức, chia sẻ, xóa.</p>
     {!docs.length ? <p className="og-empty">Bạn chưa xem được tài liệu nào trong {t.org} này.</p> : <>
       <div className="og-toolbar">
         <label className="og-search"><Search size={15} /><input value={q} onChange={e => setQ(e.target.value)} placeholder="Tìm theo tên tài liệu" aria-label="Tìm tài liệu" /></label>
@@ -703,22 +703,26 @@ function DocumentPanel({ spaceId, space, docs, depName, busy, onChange, onMove, 
       {!shown.length ? <p className="og-empty">Không có tài liệu khớp bộ lọc.</p> :
       <div className="tbl tv-table"><table><thead><tr><th>Tài liệu</th><th>Mức mật</th>{!t.single && <th>{t.Unit}</th>}<th>Người tải lên</th><th aria-label="Thao tác" /></tr></thead><tbody>
         {shown.map(d => { const id = String(d.id); const current = d.classification as Classification;
-          const doc = { mine: !!d.mine, department_id: d.department_id ?? null, current };
-          const choices = classChoices(t, options, current).filter(c => canChangeClass(space.me, doc, c, onlyUnit(space)));
+          const doc = { mine: !!d.mine, department_id: d.department_id ?? null, current, by_executive: d.by_executive };
+          const choices = classChoices(t, options, current).filter(c => canChangeClass(space.me, doc, c, onlyUnit(space) ?? (exec ? space.departments[0]?.department_id ?? null : null)));
+          // tài liệu chưa gắn đơn vị: Ban giám đốc chọn luôn đơn vị khi đổi sang mức của đơn vị
+          const pick = exec && !doc.department_id && !onlyUnit(space);
           const bound = current === 'DEPARTMENT' || current === 'RESTRICTED';
           return <React.Fragment key={id}><tr>
             <td><span className="og-doc"><FileText size={15} /><b>{d.source_file}</b></span></td>
             <td>{choices.length < 2 ? <ClassBadge value={current} terms={t} />
               : <span className={`og-class-pick is-${current.toLowerCase()}`}>
                   <select className={`og-class-select is-${current.toLowerCase()}`} value={current} disabled={busy} aria-label={`Đổi mức mật của ${d.source_file}`}
-                    onChange={e => onChange(id, e.target.value as Classification)}>
-                    {choices.map(c => <option key={c} value={c}>{t.cls[c]}</option>)}</select><ChevronDown size={13} aria-hidden="true" /></span>}</td>
+                    onChange={e => { const [c, dep] = e.target.value.split(':'); onChange(id, c as Classification, dep); }}>
+                    {choices.flatMap(c => pick && (c === 'DEPARTMENT' || c === 'RESTRICTED')
+                      ? space.departments.map(x => <option key={`${c}:${x.department_id}`} value={`${c}:${x.department_id}`}>{t.cls[c]} · {x.name}</option>)
+                      : [<option key={c} value={c}>{t.cls[c]}</option>])}</select><ChevronDown size={13} aria-hidden="true" /></span>}</td>
             {!t.single && <td>{!bound ? <span className="is-muted" title={`Mức này không gắn với ${t.unit} nào`}>—</span>
               : exec ? <select className="og-unit-select" value={d.department_id ?? ''} disabled={busy} aria-label={`${t.Unit} của ${d.source_file}`} onChange={e => e.target.value && onMove(id, e.target.value)}>
                   {space.departments.map(x => <option key={x.department_id} value={x.department_id}>{x.name}</option>)}</select>
               : d.department_id ? depName[d.department_id] : <span className="is-muted">—</span>}</td>}
             <td><span className="og-owner">{d.mine ? 'Bạn' : d.owner}{d.created_at && <small>{new Date(d.created_at).toLocaleDateString('vi-VN')}</small>}</span></td>
-            <td className="ua-acts"><button className={`btn btn-ghost is-sm${open === id ? ' is-on' : ''}`} onClick={() => setOpen(open === id ? null : id)} aria-expanded={open === id} aria-label={`Chia sẻ ${d.source_file}`}><Share2 size={14} />Chia sẻ</button></td>
+            <td className="ua-acts">{d.can_share && <button className={`btn btn-ghost is-sm${open === id ? ' is-on' : ''}`} onClick={() => setOpen(open === id ? null : id)} aria-expanded={open === id} aria-label={`Chia sẻ ${d.source_file}`}><Share2 size={14} />Chia sẻ</button>}</td>
           </tr>{open === id && <tr className="og-share-row"><td colSpan={t.single ? 4 : 5}><SharePanel spaceId={spaceId} sourceId={id} space={space} depName={depName} busy={busy} onShare={t => onShare(id, t)} /></td></tr>}</React.Fragment>; })}
       </tbody></table></div>}
     </>}

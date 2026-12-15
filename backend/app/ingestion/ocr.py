@@ -9,7 +9,10 @@ import subprocess
 import tempfile
 import zlib
 import importlib.util
+import re
+import unicodedata
 import hashlib
+from difflib import SequenceMatcher
 from dataclasses import dataclass, field
 from importlib.metadata import version, PackageNotFoundError
 from functools import lru_cache
@@ -260,6 +263,49 @@ def _extract_pdf_xobject_images(page) -> list[tuple[bytes, str]]:
     return out
 
 
+# chữ một ký tự có dấu đứng một mình mà vẫn là từ thật ("ở", "ý", "à")
+_REAL_LONE = frozenset("ởýàôạừếéứồ")
+_ICONS = re.compile("[\ue000-\uf8ff\ufffe\uffff]")  # biểu tượng của phông chữ trong CV, trang giới thiệu: không phải chữ
+TRUSTED_WORDS = 40
+
+
+def broken_accents(text: str) -> bool:
+    """15/12: CV xuất từ TopCV, Canva bị pypdf tách rời chữ có dấu ("Ki ề u Đ ứ c Chung"): AI đọc sai cả tên người."""
+    tokens = text.split()
+    lone = sum(1 for t in tokens if len(t) == 1 and t.isalpha() and not t.isascii() and t.lower() not in _REAL_LONE)
+    return lone >= 5 and lone >= len(tokens) * .04
+
+
+def _pdfium_text(path: str, number: int) -> str:
+    import pypdfium2 as pdfium
+    doc = pdfium.PdfDocument(path)
+    try:
+        return doc[number - 1].get_textpage().get_text_range().replace('\r\n', '\n').strip()
+    finally:
+        doc.close()
+
+
+def _fold(text: str) -> str:
+    plain = unicodedata.normalize('NFD', text.casefold().replace('đ', 'd'))
+    return ' '.join(re.findall(r'[a-z0-9]+', ''.join(c for c in plain if not unicodedata.combining(c))))
+
+
+def add_new_lines(native: str, scanned: str) -> str:
+    """Trang có chữ thật kèm hình nền (CV thiết kế): giữ chữ thật, chỉ thêm dòng quét được mà chữ thật chưa có (chữ nằm trong hình).
+    Trước đây ghép cả hai nên mỗi dòng có hai bản, bản quét sai chính tả và sai số điện thoại."""
+    lines = [f for line in native.splitlines() if (f := _fold(line))]
+    words = set(' '.join(lines).split())
+    extra = []
+    for line in scanned.splitlines():
+        key = _fold(line)
+        parts = key.split()
+        if len(key) < 4 or sum(w in words for w in parts) >= .5 * len(parts) \
+                or any(SequenceMatcher(None, key, other).ratio() >= .6 for other in lines):
+            continue
+        extra.append(line.strip())
+    return native if not extra else native + '\n\n' + '\n'.join(extra)
+
+
 def recognize_pdf(data: bytes, max_pages: int = 50, *, engine: str | None = None) -> OcrResult:
     """Dựng toàn trang qua worker PDFium cô lập; không bỏ trang âm thầm."""
     from pypdf import PdfReader
@@ -285,6 +331,9 @@ def recognize_pdf(data: bytes, max_pages: int = 50, *, engine: str | None = None
                 native = (page.extract_text(visitor_operand_before=probe) or '').strip()
             except TypeError:  # đối tượng tối thiểu trong test
                 native = (page.extract_text() or '').strip()
+            if broken_accents(native):
+                native = _pdfium_text(str(path), number) or native
+            native = _ICONS.sub('', native).strip()
             if native and sum(share for _, share in probe.images) < .30:
                 native_pages.append((len(texts), number, page, native))
                 texts.append(f'[Trang {number}]\n{native}')
@@ -300,7 +349,9 @@ def recognize_pdf(data: bytes, max_pages: int = 50, *, engine: str | None = None
             warnings.extend(w for w in result.warnings if w not in warnings)
             if result.text.strip():
                 content = result.text
-                if native:
+                if native and not probe.hidden_text and len(native.split()) >= TRUSTED_WORDS:
+                    content = add_new_lines(native, content)
+                elif native:
                     existing = {line.strip().casefold() for line in content.splitlines()}
                     extra = [line for line in native.splitlines() if line.strip().casefold() not in existing]
                     content = '\n'.join(extra + [content])

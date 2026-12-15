@@ -349,6 +349,7 @@
 .og-scope-opt:hover:not(:disabled){background:var(--accent-soft)}
 .og-scope-opt.is-on{background:var(--accent-soft)}
 .og-scope-opt:disabled{opacity:.5;cursor:not-allowed}
+.og-ask-scope{display:flex;flex-direction:column;gap:4px}
 .og-scope-check{margin-left:auto;flex:none;color:var(--accent)}
 @media (max-width:760px){.og-orgs{grid-template-columns:1fr}}
 @media (prefers-reduced-motion:reduce){.og-org{transition:none}.og-org:hover{transform:none}}

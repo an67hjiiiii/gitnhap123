@@ -13,7 +13,7 @@ import httpx
 import uuid
 from dataclasses import asdict, replace
 from datetime import datetime, timezone
-from app.core.answer_checks import bracket_chunk_ids, expand_cross_refs, fix_doc_by_value, name_lettered_sections, fix_doc_numbers, fix_law_numbers, numbers, only_gap, restore_units, strip_question_echo, _verified_arithmetic_results
+from app.core.answer_checks import bracket_chunk_ids, expand_cross_refs, fix_doc_by_value, name_lettered_sections, fix_doc_numbers, fix_law_numbers, numbers, only_gap, unfounded_no, restore_units, strip_question_echo, _verified_arithmetic_results
 from app.core.config import RuntimeConfig
 from app.core.graph import topological_order, validate_tasks
 from app.core.telemetry import cpu_busy_percent, cpu_times, model_rss_mb, process_rss_mb, gpu_memory_mb
@@ -2662,7 +2662,8 @@ class ResearchPipeline:
             if task_results and all(r.status == "NO_EVIDENCE" for r in task_results):
                 status = "NO_EVIDENCE"
             if product_mode:
-                answer = strip_question_echo(answer, query)
+                from app.core.answer_checks import drop_duplicate_tables
+                answer = drop_duplicate_tables(strip_question_echo(answer, query))
                 _sel = {str(i) for ev in events if ev.get("stage") in ("vanilla_retrieval", "task_retrieval") for i in ev.get("selected") or []}
                 _sel_chunks = [c for c in all_chunks if c.chunk_id in _sel]
                 answer = restore_units(expand_cross_refs(answer, _sel_chunks), _sel_chunks)
@@ -2695,10 +2696,18 @@ class ResearchPipeline:
                       citations=linked["citations"], latency_ms=int((time.perf_counter() - g0) * 1000))
                 if linked["status"] == "ok":
                     answer = linked["answer"]
+                    if linked["unsourced"] and status == "COMPLETE":
+                        status = "PARTIAL"  # 15/12 (kiểm toán QA-08): đã ghi "Chưa thấy nguồn" thì nhãn không được là "Đủ bằng chứng"
                     if len(grounded) == 1:  # một tác tử: nguồn đã đối chiếu thay nguồn mô hình tự khai
                         grounded[0].citations = list(linked["citations"])
                     else:
                         grounded[0].citations = list(dict.fromkeys([*grounded[0].citations, *(c for c in linked["citations"] if c not in cited)]))
+            if product_mode and len(task_results) == 1 and (task_results[0].source == "documents" or space_id) and (
+                    _unknown := unfounded_no(query, answer, "\n".join(c.text for c in _sel_chunks), general=task_results[0].source != "documents")):
+                answer = task_results[0].answer = _unknown
+                status = task_results[0].status = "NO_EVIDENCE"
+                task_results[0].citations = []
+                event("unfounded_no_replaced")
             if product_mode and status != "NO_EVIDENCE":
                 from app.core.answer_checks import anchor_code_rows, backfill_code_rows
                 _anchor_srcs = {c.source_id for c in all_chunks if c.chunk_id in set(re.findall(r"src_[0-9a-f]+_c\d+", answer))}

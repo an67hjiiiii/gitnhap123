@@ -316,6 +316,7 @@ export const LibraryView: React.FC<Props> = ({ initialFind, docs, loading = fals
           onImport={onImportRemote}
           onOpenGoogleDrive={() => setDriveOpen(true)}
           inOrg={inOrg}
+          workspaceId={workspaceId}
           orgLevel={orgLevel}
           terms={terms}
         />

@@ -13,12 +13,12 @@ import re
 import json
 from collections import Counter
 import secrets
-from typing import Any, Callable, Literal
+from typing import Annotated, Any, Callable, Literal
 
 import httpx
 from fastapi import APIRouter, File, HTTPException, Query, Request, Response, UploadFile
 from app.core.rate_limit import SlidingLimiter
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, StringConstraints, field_validator
 from sqlalchemy import text
 
 from app.analysis.skill_suggest import suggest_skill
@@ -29,6 +29,7 @@ from app.retrieval.text import document_text
 from app.research.product_intents import is_library_question, is_source_question, product_help_response
 from app.research.knowledge_source import doc_bound
 from app.analysis.watch import replacement_pairs
+from app.core import access
 from app.core.secret_audit import log_secret_access
 from app.research.agent_selection import PACK_CLARIFY, PACK_DESCRIPTIONS, clarify_options, select_agents
 from app.analysis import versions
@@ -38,6 +39,7 @@ from app.research import attribution
 from app.analysis import blind_rating, casework, consistency, domain_tools, design, evaluation, grounding, insights, reading, req_quality, security_review
 from app.analysis.traceability import (Requirement, assign_agent, check_requirement, extract_checklist, extract_requirements, missing_term_groups,
                                        evidence_for, requirement_query)
+from app.ingestion import office_pdf
 from app.ingestion.documents import DocumentTypeError
 from app.research.registry import PACKS, use_pack
 from app.core.config import RuntimeConfig
@@ -296,7 +298,7 @@ class ExplainBody(BaseModel):
 
 class DocxTemplate(BaseModel):
     """Thể thức xuất Word: hành chính (Nghị định 30/2020) hoặc tiểu luận / báo cáo học thuật + biểu đồ OOXML."""
-    mode: Literal["admin", "academic"] = "admin"
+    mode: Literal["admin", "academic", "letter", "petition"] = "admin"
     org: str = Field(default="", max_length=160)
     unit: str = Field(default="", max_length=160)
     place: str = Field(default="", max_length=80)
@@ -305,6 +307,9 @@ class DocxTemplate(BaseModel):
     signer: str = Field(default="", max_length=120)
     advisor: str = Field(default="", max_length=120)
     include_charts: bool = True
+    # thư, đơn: người nhận, người ký, điện thoại, email, ngày sinh, địa danh, ngày…
+    details: dict[Annotated[str, StringConstraints(max_length=32)], Annotated[str, StringConstraints(max_length=300)]] = Field(default_factory=dict, max_length=16)
+    lang: Literal["vi", "en"] = "vi"
 
 
 class DocxBody(BaseModel):
@@ -961,13 +966,29 @@ def build_router(
         except ValueError as exc:
             raise HTTPException(502, str(exc)) from exc
 
+    def _docx_bytes(body: DocxBody) -> bytes:
+        tpl = body.template.model_dump() if body.template else None
+        include_charts = tpl.get("include_charts", body.include_charts) if tpl else body.include_charts
+        return reading.markdown_to_docx(body.markdown, tpl, include_charts=bool(include_charts))
+
+    @router.post("/export/pdf")
+    def export_pdf(body: DocxBody, request: Request) -> Response:
+        """Cùng bản Word đó đổi sang PDF. Máy chủ không có LibreOffice thì trả 503 để giao diện dùng hộp thoại in."""
+        current_user(request)
+        if not office_pdf.soffice():
+            raise HTTPException(503, "Máy chủ chưa có LibreOffice để tạo PDF.")
+        try:
+            pdf = office_pdf.to_pdf(_docx_bytes(body), ".docx")
+        except (RuntimeError, OSError, ValueError) as exc:
+            logging.getLogger(__name__).warning("Không tạo được PDF: %s", exc)
+            raise HTTPException(503, "Chưa tạo được PDF. Bạn thử lại hoặc tải Word.") from exc
+        return Response(pdf, media_type="application/pdf", headers={"Content-Disposition": 'attachment; filename="van-ban.pdf"'})
+
     @router.post("/export/docx")
     def export_docx(body: DocxBody, request: Request) -> Response:
         current_user(request)
-        tpl = body.template.model_dump() if body.template else None
-        include_charts = tpl.get("include_charts", body.include_charts) if tpl else body.include_charts
         return Response(
-            reading.markdown_to_docx(body.markdown, tpl, include_charts=bool(include_charts)),
+            _docx_bytes(body),
             media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
             headers={"Content-Disposition": 'attachment; filename="bao-cao.docx"'},
         )
@@ -1249,7 +1270,7 @@ def build_router(
         latency = [int(m["latency_ms"]) for m in measured if m.get("latency_ms")]
         with _db() as db:
             fb = {int(k): int(v) for k, v in db.execute(text("SELECT rating, COUNT(*) FROM studio_feedback WHERE owner_user_id = :o GROUP BY rating"), {"o": owner}).all()}
-            reports = {k: int(v) for k, v in db.execute(text("SELECT kind, COUNT(*) FROM studio_reports WHERE owner_user_id = :o GROUP BY kind"), {"o": owner}).all()}
+            reports = {k: int(v) for k, v in db.execute(text("SELECT kind, COUNT(*) FROM studio_reports WHERE owner_user_id = :o AND space_id IS NULL GROUP BY kind"), {"o": owner}).all()}
         return {
             "sources": len(sources), "chunks": sum(int(s.get("chunk_count") or 0) for s in sources), "runs": len(runs),
             "runs_by_condition": dict(Counter(r.get("condition") or "?" for r in runs)),
@@ -1268,20 +1289,43 @@ def build_router(
     def _report_sources(payload: str) -> str:
         return json.dumps(sorted(set(re.findall(r"src_[0-9a-f]{16}", payload))))
 
+    # Bài đang soạn của tổ chức chỉ hiện trong đúng tổ chức đó. Kết quả cá nhân của chính mình thì đang ở đâu cũng xem được, như trước.
+    _SCOPE = "owner_user_id = :o AND space_id IS NOT DISTINCT FROM CAST(:sp AS TEXT)"
+    _MINE = "owner_user_id = :o AND (space_id IS NULL OR space_id = CAST(:sp AS TEXT))"
+
+    def _scope(user: dict) -> dict[str, Any]:
+        return {"o": str(user["user_id"]), "sp": user.get("space_id")}
+
+    def _org_visible(user: dict) -> set[str] | None:
+        """None = cá nhân, không cần lọc. Trong tổ chức: bài chỉ mở được khi còn quyền với MỌI tài liệu nguồn."""
+        return {str(s["source_id"]) for s in owner_pipeline(user).source_store.list_sources()} if user.get("space_id") else None
+
     @router.get("/reports")
     def list_reports(request: Request, kind: str | None = None, q: str | None = Query(default=None, max_length=200),
                      offset: int = Query(default=0, ge=0)) -> list[dict]:
         """Ghim trước, mới trước; mỗi lần 100. q: tìm trong tiêu đề VÀ nội dung (không phân biệt hoa thường)."""
-        owner = str(current_user(request)["user_id"])
+        user = current_user(request)
+        if kind != "composer":
+            user = {**user, "space_id": None}
         like = "%" + re.sub(r"([\\%_])", r"\\\1", q.strip()) + "%" if q and q.strip() else None
         with _db() as db:
             rows = db.execute(text(
-                "SELECT report_id, workspace_id, kind, title, pinned, payload->>'tool' AS tool, created_at, updated_at FROM studio_reports "
-                "WHERE owner_user_id = :o AND (CAST(:k AS TEXT) IS NULL OR kind = :k) "
+                "SELECT report_id, workspace_id, kind, title, pinned, payload->>'tool' AS tool, payload->>'template_id' AS template_id, source_ids, created_at, updated_at FROM studio_reports "
+                f"WHERE {_SCOPE} AND (CAST(:k AS TEXT) IS NULL OR kind = :k) "
                 "AND (CAST(:q AS TEXT) IS NULL OR title ILIKE :q OR payload::text ILIKE :q) "
                 "ORDER BY pinned DESC, updated_at DESC, report_id LIMIT 100 OFFSET :f"),
-                {"o": owner, "k": kind, "q": like, "f": offset}).mappings().all()
-        return [{**dict(r), "created_at": r["created_at"].isoformat(), "updated_at": r["updated_at"].isoformat()} for r in rows]
+                {**_scope(user), "k": kind, "q": like, "f": offset}).mappings().all()
+        visible = _org_visible(user) if rows else None
+        out = []
+        for r in rows:
+            row = {**dict(r), "created_at": r["created_at"].isoformat(), "updated_at": r["updated_at"].isoformat()}
+            ids = row.pop("source_ids", None) or []
+            if visible is not None and not access.can_view_all(ids, visible):
+                if like:  # đang tìm theo nội dung: có mặt trong kết quả đã là lộ
+                    continue
+                row.update(title="(Đã ẩn do thay đổi quyền truy cập)", locked=True)
+            out.append({**row, "source_count": len(ids)})
+        return out
 
     @router.get("/reports-stale")
     def stale_reports(request: Request) -> dict:
@@ -1290,7 +1334,7 @@ def build_router(
         if user.get("space_id"):
             return {}
         with _db() as db:
-            rows = db.execute(text("SELECT report_id, source_ids FROM studio_reports WHERE owner_user_id = :o AND source_ids <> '[]'::jsonb"),
+            rows = db.execute(text("SELECT report_id, source_ids FROM studio_reports WHERE owner_user_id = :o AND space_id IS NULL AND source_ids <> '[]'::jsonb"),
                               {"o": str(user["user_id"])}).all()
         if not rows:
             return {}
@@ -1312,10 +1356,10 @@ def build_router(
     @router.patch("/reports/{report_id}/meta")
     def report_meta(report_id: str, body: ReportMeta, request: Request) -> dict:
         """Đổi tên, ghim; không đụng nội dung nên không đổi ngày cập nhật."""
-        owner = str(current_user(request)["user_id"])
+        user = current_user(request)
         with _db() as db:
-            n = db.execute(text("UPDATE studio_reports SET title = COALESCE(:t, title), pinned = COALESCE(:p, pinned) WHERE report_id = :r AND owner_user_id = :o"),
-                           {"t": body.title.strip() if body.title else None, "p": body.pinned, "r": report_id, "o": owner}).rowcount
+            n = db.execute(text(f"UPDATE studio_reports SET title = COALESCE(:t, title), pinned = COALESCE(:p, pinned) WHERE report_id = :r AND {_MINE}"),
+                           {"t": body.title.strip() if body.title else None, "p": body.pinned, "r": report_id, **_scope(user)}).rowcount
             db.commit()
         if not n:
             raise HTTPException(404, "Không tìm thấy báo cáo.")
@@ -1324,7 +1368,7 @@ def build_router(
     @router.post("/reports")
     def save_report(body: ReportBody, request: Request) -> dict:
         user = current_user(request)
-        if user.get("space_id"):  # báo cáo lưu là của cá nhân, không được giữ nội dung tổ chức sau khi rời đi
+        if user.get("space_id") and body.kind != "composer":  # 15/12: bài đang soạn được lưu TRONG không gian đó; loại khác vẫn chỉ lưu ở cá nhân
             raise HTTPException(400, "Kết quả trong không gian tổ chức không được lưu vào Kết quả đã lưu (để không giữ nội dung tổ chức sau khi rời đi). "
                                      "Chuyển sang không gian cá nhân để lưu, hoặc xuất Word/PDF.")
         owner = str(user["user_id"])
@@ -1337,34 +1381,36 @@ def build_router(
             if body.workspace_id and db.execute(text("SELECT 1 FROM studio_workspaces WHERE workspace_id = :w AND owner_user_id = :o"),
                                                 {"w": body.workspace_id, "o": owner}).scalar() is None:
                 raise HTTPException(404, "Không tìm thấy không gian làm việc.")
-            db.execute(text("INSERT INTO studio_reports (report_id, owner_user_id, workspace_id, kind, title, payload, source_ids) "
-                            "VALUES (:r, :o, :w, :k, :t, CAST(:p AS JSONB), CAST(:s AS JSONB))"),
-                       {"r": report_id, "o": owner, "w": body.workspace_id, "k": body.kind, "t": body.title.strip(), "p": payload, "s": _report_sources(payload)})
+            db.execute(text("INSERT INTO studio_reports (report_id, owner_user_id, space_id, workspace_id, kind, title, payload, source_ids) "
+                            "VALUES (:r, :o, :sp, :w, :k, :t, CAST(:p AS JSONB), CAST(:s AS JSONB))"),
+                       {"r": report_id, **_scope(user), "w": body.workspace_id, "k": body.kind, "t": body.title.strip(), "p": payload, "s": _report_sources(payload)})
             db.commit()
         return {"report_id": report_id}
 
     @router.get("/reports/{report_id}")
     def get_report(report_id: str, request: Request) -> dict:
-        owner = str(current_user(request)["user_id"])
+        user = current_user(request)
         with _db() as db:
-            row = db.execute(text("SELECT report_id, workspace_id, kind, title, payload, created_at FROM studio_reports "
-                                  "WHERE report_id = :r AND owner_user_id = :o"), {"r": report_id, "o": owner}).mappings().first()
+            row = db.execute(text("SELECT report_id, workspace_id, space_id, kind, title, payload, source_ids, created_at FROM studio_reports "
+                                  f"WHERE report_id = :r AND {_MINE}"), {"r": report_id, **_scope(user)}).mappings().first()
         if row is None:
             raise HTTPException(404, "Không tìm thấy báo cáo.")
-        return {**dict(row), "created_at": row["created_at"].isoformat()}
+        out = {**dict(row), "created_at": row["created_at"].isoformat()}
+        ids, visible = out.pop("source_ids", None) or [], _org_visible(user) if out.get("space_id") else None
+        if visible is not None and not access.can_view_all(ids, visible):
+            raise HTTPException(403, "Bài này dùng tài liệu bạn không còn quyền xem nên đã bị ẩn.")
+        return out
 
     @router.patch("/reports/{report_id}")
     def update_report(report_id: str, body: ReportUpdate, request: Request) -> dict:
         user = current_user(request)
-        _personal_only(user)
-        owner = str(user["user_id"])
         payload = json.dumps(body.payload, ensure_ascii=False)
         if len(payload.encode("utf-8")) > MAX_PAYLOAD_BYTES:
             raise HTTPException(413, "Báo cáo quá lớn để lưu.")
         with _db() as db:
             updated = db.execute(text("UPDATE studio_reports SET payload = CAST(:p AS JSONB), source_ids = CAST(:s AS JSONB), title = COALESCE(:t, title), updated_at = now() "
-                                      "WHERE report_id = :r AND owner_user_id = :o"),
-                                 {"p": payload, "s": _report_sources(payload), "t": body.title.strip() if body.title else None, "r": report_id, "o": owner}).rowcount
+                                      f"WHERE report_id = :r AND {_SCOPE}"),
+                                 {"p": payload, "s": _report_sources(payload), "t": body.title.strip() if body.title else None, "r": report_id, **_scope(user)}).rowcount
             db.commit()
         if not updated:
             raise HTTPException(404, "Không tìm thấy báo cáo.")
@@ -1372,10 +1418,10 @@ def build_router(
 
     @router.delete("/reports/{report_id}")
     def delete_report(report_id: str, request: Request) -> dict:
-        owner = str(current_user(request)["user_id"])
+        user = current_user(request)
         with _db() as db:
-            deleted = db.execute(text("DELETE FROM studio_reports WHERE report_id = :r AND owner_user_id = :o"),
-                                 {"r": report_id, "o": owner}).rowcount
+            deleted = db.execute(text(f"DELETE FROM studio_reports WHERE report_id = :r AND {_MINE}"),
+                                 {"r": report_id, **_scope(user)}).rowcount
             db.commit()
         if not deleted:
             raise HTTPException(404, "Không tìm thấy báo cáo.")

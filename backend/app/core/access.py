@@ -66,6 +66,7 @@ class Source:
     space_id: str | None
     department_id: str | None
     classification: str
+    by_executive: bool = False  # người đăng đang là Ban giám đốc của không gian này
 
 
 @dataclass(frozen=True)
@@ -76,6 +77,11 @@ class Department:
 
 def _in_space(member: Member | None, space_id: str | None) -> bool:
     return member is not None and member.active and space_id is not None and member.space_id == space_id
+
+
+def manages_source(member: Member, source: Source) -> bool:
+    """Trưởng phòng quản lý tài liệu của phòng mình, TRỪ tài liệu do Ban giám đốc đăng (chủ dự án duyệt 14/12): chỉ được xem."""
+    return member.manages(source.department_id) and not source.by_executive
 
 
 # ---- Xem tài liệu ----
@@ -158,7 +164,7 @@ def can_change_classification(member: Member | None, source: Source, new: str) -
         return False
     if new == "PRIVATE":  # rút tài liệu đã công bố về bản nháp = giấu khỏi tổ chức; muốn bỏ thì xóa
         return old == "PRIVATE" and source.owner_user_id == member.user_id
-    if member.manages(source.department_id):
+    if manages_source(member, source):
         return True
     if source.owner_user_id == member.user_id:
         # người tải lên chỉ được công bố bản nháp hoặc TĂNG mức; hạ mức là việc của Trưởng phòng/Ban giám đốc
@@ -175,7 +181,7 @@ def can_delete(user_id: str, member: Member | None, source: Source) -> bool:
         return True
     if source.classification == "SECRET":
         return False
-    return source.owner_user_id == user_id or member.manages(source.department_id)
+    return source.owner_user_id == user_id or manages_source(member, source)
 
 
 def can_share(
@@ -202,13 +208,23 @@ def can_share(
         return True
     if source.classification == "SECRET":
         return False
-    if member.manages(source.department_id):
+    if manages_source(member, source):
         return True
     # Nhân viên: chỉ tài liệu do mình tải lên, chỉ trong phòng mình
     return (
         source.owner_user_id == member.user_id
         and target_dept is not None and target_dept == member.department_id
     )
+
+
+def can_share_any(member: Member, source: Source) -> bool:
+    """Có ít nhất một đích chia sẻ được không: giao diện dựa vào đây để hiện nút Chia sẻ."""
+    if source.classification == "PRIVATE":
+        return False
+    if member.executive:
+        return True
+    return source.classification != "SECRET" and (
+        manages_source(member, source) or (source.owner_user_id == member.user_id and member.department_id is not None))
 
 
 # ---- Quản lý thành viên ----
@@ -272,6 +288,13 @@ def _member_from_row(row: OrgMemberRecord) -> Member:
 def load_member(db: Session, user_id: str, space_id: str) -> Member | None:
     row = db.get(OrgMemberRecord, (space_id, user_id))
     return None if row is None else _member_from_row(row)
+
+
+def source_from_row(db: Session, row: KnowledgeSourceRecord) -> Source:
+    """Dựng Source cho mọi phép kiểm đổi mức, chia sẻ, xóa. Không tự dựng ở nơi khác: sẽ quên cờ by_executive."""
+    owner = db.get(OrgMemberRecord, (row.space_id, row.owner_user_id)) if row.space_id else None
+    return Source(row.source_id, row.owner_user_id, row.space_id, row.department_id, row.classification,
+                  by_executive=owner is not None and owner.status == "ACTIVE" and owner.level == "EXECUTIVE")
 
 
 def require_active_member(db: Session, user_id: str, space_id: str) -> Member:
