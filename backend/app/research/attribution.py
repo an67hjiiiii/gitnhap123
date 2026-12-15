@@ -145,6 +145,15 @@ def _numbers(text: str, source: bool = False) -> set[str]:
     return out
 
 
+_SPELLED = {"một": "1", "hai": "2", "ba": "3", "bốn": "4", "năm": "5", "sáu": "6", "bảy": "7", "tám": "8", "chín": "9", "mười": "10"}
+_SPELLED_RE = re.compile(r"\b(" + "|".join(_SPELLED) + r")\s+(?:năm|tháng|tuần|ngày|giờ|phòng|người|lần|chi nhánh)\b", re.I)
+
+
+def _spelled(text: str) -> set[str]:
+    """"hoạt động năm năm", "ba phòng ban" → {"5", "3"}: chỉ số viết bằng chữ đứng trước đơn vị đếm."""
+    return {_SPELLED[m.group(1).lower()] for m in _SPELLED_RE.finditer(text)}
+
+
 def _plain(text: str) -> str:
     return re.sub(r"[\W_]+", " ", text).casefold().strip()
 
@@ -355,8 +364,9 @@ def _ids_out_of_paren(m: re.Match) -> str:
 
 
 async def attach_sources(provider, answer: str, chunks: list[SourceChunk], metrics: RunMetrics, language: str | None,
-                         extra_allowed: set[str] | None = None) -> dict:
-    """{"status": ok|skipped|error, "answer", "citations", "unsourced", "checked"}. Không ném lỗi ra ngoài."""
+                         extra_allowed: set[str] | None = None, given: str = "") -> dict:
+    """{"status": ok|skipped|error, "answer", "citations", "unsourced", "checked"}. Không ném lỗi ra ngoài.
+    given: lời người hỏi, kể cả chữ nhận dạng từ ảnh họ gửi; câu chỉ nhắc lại điều đó không bị ghi "Chưa thấy nguồn"."""
     keep = {"status": "skipped", "answer": answer, "citations": [], "unsourced": [], "checked": 0}
     body = _CITE_ASIDE.sub("", _SOURCES_LINE.sub("", answer)).rstrip()
     body = _SOURCE_TABLE.sub("", body).rstrip()
@@ -432,6 +442,12 @@ async def attach_sources(provider, answer: str, chunks: list[SourceChunk], metri
             and p_nums.issubset(allowed_squash)
         )
     ]
+    if given and unsourced:
+        # 15/12: "Giao tại trường, cách kho khoảng 9 km." chép từ ảnh khách gửi, "hoạt động 5 năm" người hỏi tự nêu: không phải câu thiếu nguồn.
+        # Không thành nguồn trích dẫn, chỉ không gắn cờ; vẫn cần gần đủ từ và đủ mọi con số như đối chiếu tài liệu.
+        said = [SourceChunk("given", "given", "", given, 0), *(SourceChunk("given", "given", "", given + "\n" + c.text, 0) for c in chunks)]
+        told = set(extra_allowed or ()) | _spelled(given)
+        unsourced = [u for u in unsourced if lexical_match(u, said, told) is None]
     # 09/12 (X11): câu bình luận chung không nguồn, không số ("This distinction affects how…", "Điều này giúp…") bị bỏ thay vì gắn cờ
     # 10/12 (Q05): mảnh câu cụt cuối câu trả lời ("Cụ thể, theo") cũng bỏ
     filler = [p for p in pieces if p.text in unsourced and not re.search(r"\d", p.text)

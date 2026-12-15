@@ -2690,7 +2690,7 @@ class ResearchPipeline:
                 # số là kết quả phép tính nêu rõ trong câu trả lời, mọi toán hạng có trong tài liệu (5.700.000 − 5.310.000 = 390.000):
                 # câu kết luận chứa số đó không bị ghi "Chưa thấy nguồn"
                 extra_allowed |= _verified_arithmetic_results(answer, numbers("\n".join(c.text for c in evidence)) | extra_allowed)
-                linked = await attach_sources(provider, answer, evidence, metrics, answer_language, extra_allowed=extra_allowed)
+                linked = await attach_sources(provider, answer, evidence, metrics, answer_language, extra_allowed=extra_allowed, given=query)
                 metrics.generation_latency_ms += int((time.perf_counter() - g0) * 1000)
                 event("sources_attached", attach_status=linked["status"], checked=linked["checked"], unsupported=len(linked["unsourced"]),
                       citations=linked["citations"], latency_ms=int((time.perf_counter() - g0) * 1000))

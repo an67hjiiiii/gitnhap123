@@ -277,3 +277,17 @@ def test_lone_star_is_dropped_but_markdown_stays():
     assert clean("*Chú thích: giá OQ_02.") == "Chú thích: giá OQ_02."
     for keep in ("*Chú thích.*", "* gạch đầu dòng", "**Đậm** rồi thường", "5 * 3"):
         assert clean(keep) == keep
+
+
+def test_cau_nhac_lai_loi_nguoi_hoi_hoac_anh_khong_bi_ghi_chua_thay_nguon():
+    """15/12: chữ trong ảnh khách gửi và điều người hỏi tự nêu không phải câu thiếu nguồn; câu bịa vẫn bị nêu."""
+    ch = [SourceChunk("src_bb_c0001", "src_bb", "So_tay.pdf", "Điều kiện đơn vị thực tập: thời gian hoạt động ≥ 3 năm, có ít nhất 2 phòng ban.", 1)]
+    q = ("Em định xin vào OQ Office: công ty có ba phòng ban và đã hoạt động năm năm. Đủ điều kiện không?\n\n"
+         "[Ảnh đính kèm, chữ nhận dạng được]:\nGiao tại trường, cách kho khoảng 9 km.\nNếu được thì giảm giá cho trường.")
+    ans = ("Giao tại trường, cách kho khoảng 9 km. Công ty đã hoạt động 5 năm và có 3 phòng ban. "
+           "Đơn vị thực tập cần hoạt động ít nhất 3 năm. Công ty được miễn thuế 12 tháng.")
+    before = asyncio.run(at.attach_sources(Provider([[], [], [1], []]), ans, ch, RunMetrics(), "vi"))
+    assert len(before["unsourced"]) == 3  # trước 15/12: cả câu chép từ ảnh và câu người hỏi tự nêu đều bị gắn cờ
+    out = asyncio.run(at.attach_sources(Provider([[], [], [1], []]), ans, ch, RunMetrics(), "vi", given=q))
+    assert out["unsourced"] == ["Công ty được miễn thuế 12 tháng."]
+    assert "given" not in out["citations"]

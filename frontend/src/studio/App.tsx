@@ -628,10 +628,10 @@ function DashboardWorkspace({
             <Link to="/login">Đăng nhập</Link>
           </div>
         )}
-        {activeTab === 'orchestration' && <WorkspaceView workspaceId={currentWorkspaceId} conversationId={activeConversationId} onConversation={setActiveConversationId} onChanged={refreshConversations} userName={user?.full_name}
+        {activeTab === 'orchestration' && <PageBoundary retry><WorkspaceView workspaceId={currentWorkspaceId} conversationId={activeConversationId} onConversation={setActiveConversationId} onChanged={refreshConversations} userName={user?.full_name}
           docCount={documents.length} chunkCount={totalChunks} modelOk={health?.ollama_status === 'CONNECTED'}
           workspaceName={workspaces.find(w => w.id === currentWorkspaceId)?.name} recent={conversations}
-          onSeed={handleSeedDocs} onUploadFile={async f => { await handleUpload(f); }} docs={documents} prefill={prefill} freshDoc={freshDoc} onOpenToolkit={() => setActiveTab('toolkit')} />}
+          onSeed={handleSeedDocs} onUploadFile={async f => { await handleUpload(f); }} docs={documents} prefill={prefill} freshDoc={freshDoc} onOpenToolkit={() => setActiveTab('toolkit')} /></PageBoundary>}
         <PageBoundary key={activeTab}><Suspense fallback={<div className="page-loading" role="status">Đang mở trang…</div>}>
         {activeTab === 'composer' && <ComposerView key={`cmp-ai-${currentWorkspaceId}`} docs={documents} workspaceId={currentWorkspaceId}
           initialReportId={composerReportId} onClearInitialReport={() => setComposerReportId(null)}
